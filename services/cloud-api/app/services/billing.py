@@ -656,12 +656,15 @@ def charge_ai_quota(tenant_id: UUID) -> tuple[bool, int, int]:
         limit = quotas_for(
             effective_tier(stored, billing_status=status, billing_grace_until=grace)
         ).ai_diagnoses
-        # First, roll the period if needed (no increment yet).
+        # First, roll the period if needed (no increment yet). The watermark is
+        # shared with schematic pages, so both counters roll together: moving it
+        # without zeroing pages would carry last month's pages into this one.
         session.execute(
             text(
                 """
                 UPDATE tenants
                    SET ai_diagnoses_used = 0,
+                       schematic_pages_used = 0,
                        ai_quota_period_start = :period
                  WHERE id = :id
                    AND (ai_quota_period_start IS NULL
@@ -818,6 +821,18 @@ def refund_schematic_pages(
         {"id": tenant_id, "pages": pages, "period": period},
     ).first()
     return pages if row is not None else 0
+
+
+def usage_this_period(tenant: Tenant) -> tuple[int, int]:
+    """(AI diagnoses, schematic pages) used this quota month.
+
+    The counters only roll when something is next charged, so a counter whose
+    watermark is from an earlier month is last month's usage: show it as 0.
+    """
+    start = tenant.ai_quota_period_start
+    if start is None or start < current_quota_period():
+        return 0, 0
+    return int(tenant.ai_diagnoses_used or 0), int(tenant.schematic_pages_used or 0)
 
 
 def schematic_pages_used(session: Session, tenant_id: UUID) -> int:

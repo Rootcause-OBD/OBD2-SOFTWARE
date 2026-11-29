@@ -20,7 +20,7 @@ from app.observability.metrics import inc
 from app.services import oidc
 from app.services.aasra import default_verifier
 from app.services.accreditation import is_platform_admin
-from app.services.billing import entitlement_for, maybe_expire_grace, schematic_pages_used
+from app.services.billing import entitlement_for, maybe_expire_grace, usage_this_period
 from app.services.flags import immo_feature_enabled
 from app.services.identity import (
     IdentityError,
@@ -487,9 +487,10 @@ def me(principal: RequirePrincipal) -> dict:
             raise HTTPException(status_code=401, detail="Unknown tenant")
         maybe_expire_grace(session, tenant)
         ent = entitlement_for(tenant)
+        ai_used, pages_used = usage_this_period(tenant)
         usage = {
-            "ai_diagnoses_used": int(tenant.ai_diagnoses_used or 0),
-            "schematic_pages_used": schematic_pages_used(session, principal.tenant_id),
+            "ai_diagnoses_used": ai_used,
+            "schematic_pages_used": pages_used,
             "quota_period_start": (
                 tenant.ai_quota_period_start.isoformat() if tenant.ai_quota_period_start else None
             ),

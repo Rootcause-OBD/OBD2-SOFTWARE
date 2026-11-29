@@ -223,6 +223,29 @@ def test_jobs_are_tenant_isolated(client: TestClient):
     assert client.get("/api/v1/jobs", headers=_auth(b["access_token"])).json()["jobs"] == []
 
 
+def test_clients_cannot_write_the_diagnosis(client: TestClient):
+    """Only POST /diagnose writes job.diagnosis (it feeds the customer report)."""
+    _require_db()
+    _, a = _signup(client)
+    h = _auth(a["access_token"])
+    job = client.post("/api/v1/jobs", headers=h, json={}).json()
+    forged = {"dtcs": ["P0300"], "result": {"ranked_causes": [{"dtc": "P0300"}]}, "at": "x"}
+    res = client.patch(f"/api/v1/jobs/{job['id']}", headers=h, json={"diagnosis": forged})
+    assert res.status_code == 200, res.text
+    assert res.json()["diagnosis"] is None
+    client.patch(
+        f"/api/v1/jobs/{job['id']}",
+        headers=h,
+        json={"dtcs": [{"code": "P0171", "module": "ENGINE"}]},
+    )
+    ran = client.post(f"/api/v1/diagnose/{job['id']}", headers=h, json={"dtcs": ["P0171"]})
+    assert ran.status_code == 200, ran.text
+    stored = client.get(f"/api/v1/jobs/{job['id']}", headers=h).json()["diagnosis"]
+    assert stored["dtcs"] == ["P0171"]
+    client.patch(f"/api/v1/jobs/{job['id']}", headers=h, json={"diagnosis": forged})
+    assert client.get(f"/api/v1/jobs/{job['id']}", headers=h).json()["diagnosis"] == stored
+
+
 def test_publish_case_needs_dtcs(client: TestClient):
     _require_db()
     _, body = _signup(client)
