@@ -51,6 +51,9 @@ pub const MAX_LIVE_OFFERS: usize = 3;
 pub const MAX_DEVICES: usize = 32;
 /// A TCP connection that hasn't finished TLS by then is dropped.
 pub const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+/// After TLS, the WebSocket upgrade request must arrive within this, so an idle
+/// connection can't hold one of the `MAX_LAN_CONNECTIONS` slots for ever.
+pub const UPGRADE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Network connections open at once (all phones together).
 pub const MAX_LAN_CONNECTIONS: usize = 16;
 /// New connections per minute from one address.
@@ -1032,6 +1035,8 @@ pub struct LanState {
     pub guard: LanGuard,
     /// Overrides interface detection (tests).
     pub addresses_override: Option<Vec<IpAddr>>,
+    /// Time allowed for the WebSocket upgrade after TLS ([`UPGRADE_TIMEOUT`]).
+    pub upgrade_timeout: Duration,
 }
 
 impl LanState {
@@ -1044,6 +1049,7 @@ impl LanState {
             offers: OfferStore::in_memory(),
             guard: LanGuard::default(),
             addresses_override: None,
+            upgrade_timeout: UPGRADE_TIMEOUT,
         }
     }
 
@@ -1073,6 +1079,7 @@ impl LanState {
             offers: OfferStore::at(offers_path(dir)),
             guard: LanGuard::default(),
             addresses_override: None,
+            upgrade_timeout: UPGRADE_TIMEOUT,
         })
     }
 

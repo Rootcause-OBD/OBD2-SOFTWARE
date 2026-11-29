@@ -561,7 +561,19 @@ where
     let ws_cfg = WebSocketConfig::default()
         .max_message_size(Some(cfg.max_message_bytes))
         .max_frame_size(Some(cfg.max_message_bytes));
-    let ws = match accept_hdr_async_with_config(stream, callback, Some(ws_cfg)).await {
+    let upgrade = accept_hdr_async_with_config(stream, callback, Some(ws_cfg));
+    let upgraded = match via {
+        // A network peer must send its upgrade promptly (it holds a connection slot).
+        Via::Lan(ip) => match tokio::time::timeout(cfg.lan.upgrade_timeout, upgrade).await {
+            Ok(r) => r,
+            Err(_) => {
+                tracing::info!(%ip, "WebSocket upgrade timed out");
+                return;
+            }
+        },
+        Via::Loopback => upgrade.await,
+    };
+    let ws = match upgraded {
         Ok(ws) => ws,
         Err(e) => {
             tracing::info!("WebSocket upgrade refused: {e}");

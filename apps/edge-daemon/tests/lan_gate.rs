@@ -771,3 +771,33 @@ async fn a_phone_from_another_workshop_does_not_borrow_this_pcs_lease() {
     .await;
     assert_eq!(reply(&mut pc, "s1").await["lease_tier"], "WORKSHOP");
 }
+
+#[tokio::test]
+async fn an_idle_network_connection_is_dropped_after_tls() {
+    use tokio::io::AsyncReadExt;
+    let d = start(true, |lan| lan.upgrade_timeout = Duration::from_millis(300)).await;
+    let offer = d.lan.issue_offer(None, None, None, unix_now()).unwrap();
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let tls = rustls::ClientConfig::builder_with_provider(Arc::clone(&provider))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(Pinned {
+            sha256_hex: offer.fingerprint.clone(),
+            provider,
+        }))
+        .with_no_client_auth();
+    let tcp = TcpStream::connect(("127.0.0.1", d.lan_port)).await.unwrap();
+    let ip: IpAddr = "127.0.0.1".parse().unwrap();
+    let mut stream = tokio_rustls::TlsConnector::from(Arc::new(tls))
+        .connect(ServerName::IpAddress(ip.into()), tcp)
+        .await
+        .unwrap();
+    // Send no upgrade request: the daemon hangs up instead of holding the slot.
+    let mut buf = [0u8; 64];
+    let read = tokio::time::timeout(Duration::from_secs(3), stream.read(&mut buf)).await;
+    assert!(
+        matches!(read, Ok(Ok(0)) | Ok(Err(_))),
+        "connection should be closed, got {read:?}"
+    );
+}
