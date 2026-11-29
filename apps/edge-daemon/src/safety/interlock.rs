@@ -222,6 +222,12 @@ impl SafetyInterlock {
         s.vehicle = vehicle;
     }
 
+    /// The vehicle now connected (its VIN), keeping the signed-in technician:
+    /// the audit log must still say who sent each gated command (A-CEO-4).
+    pub fn set_vehicle(&self, vehicle: Option<String>) {
+        self.lock().vehicle = vehicle;
+    }
+
     /// Bench mode replaces the vehicle-speed check only. It needs its own
     /// confirmation text, is audited, and lasts until `end_session`.
     pub fn set_bench_mode(&self, on: bool, confirmation: &str) {

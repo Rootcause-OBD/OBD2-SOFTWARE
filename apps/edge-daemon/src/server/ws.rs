@@ -1281,7 +1281,7 @@ impl Session {
         let battery = bus.with_vehicle(|v| v.battery_v);
         let vin = bus.with_vehicle(|v| v.vin.clone());
         self.interlock.update_battery(battery);
-        self.interlock.set_identity(None, Some(vin.clone()));
+        self.interlock.set_vehicle(Some(vin.clone()));
         if let Some(immo) = self.immo_lease.clone() {
             if let Err(refusal) =
                 self.interlock

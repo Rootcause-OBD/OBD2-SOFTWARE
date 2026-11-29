@@ -30,6 +30,7 @@ struct Daemon {
     port: u16,
     pairing: Arc<PairingStore>,
     cloud: SigningKey,
+    audit: Arc<MemoryAudit>,
     _task: tokio::task::JoinHandle<()>,
 }
 
@@ -38,7 +39,8 @@ async fn start(tweak: impl FnOnce(&mut ServerConfig, &SigningKey)) -> Daemon {
     let keys =
         KeyRing::from_raw([("cloud-test".to_owned(), cloud.verifying_key().to_bytes())]).unwrap();
     let pairing = Arc::new(PairingStore::in_memory());
-    let mut cfg = ServerConfig::new(keys, Arc::clone(&pairing), Arc::new(MemoryAudit::default()));
+    let audit = Arc::new(MemoryAudit::default());
+    let mut cfg = ServerConfig::new(keys, Arc::clone(&pairing), audit.clone());
     cfg.port = 0;
     tweak(&mut cfg, &cloud);
     let server = Server::bind(cfg).await.unwrap();
@@ -47,6 +49,7 @@ async fn start(tweak: impl FnOnce(&mut ServerConfig, &SigningKey)) -> Daemon {
         port,
         pairing,
         cloud,
+        audit,
         _task: tokio::spawn(server.run()),
     }
 }
@@ -635,4 +638,52 @@ async fn tester_present_sweep_finds_exactly_the_simulated_modules() {
     // The first channels were closed long ago by the cap; reopening one still works.
     send(&mut ws, &diag("again", 0x7E0, 0x7E8, "3E00")).await;
     assert_eq!(reply(&mut ws, "again").await["type"], "DiagCommandResponse");
+}
+
+/// A-CEO-4: every gated-command audit line names the signed-in technician and
+/// the vehicle. Connecting reads the VIN; it must not wipe who is working.
+#[tokio::test]
+async fn audit_lines_keep_the_technician_after_connect() {
+    let now = unix_now();
+    let d = start(|cfg, cloud| {
+        cfg.lease_token = Some(jws::sign(
+            &json!({"aud": "edge-daemon", "tenant_id": "t-1", "tier": "PRO",
+                    "features": ["UDS_ACTIVE"], "nbf": now - 60, "exp": now + 3_600}),
+            "cloud-test",
+            cloud,
+        ));
+    })
+    .await;
+    let mut ws = d.app().await;
+    send(&mut ws, &hello(&d.pairing_jwt(APP))).await;
+    assert_eq!(next(&mut ws).await.unwrap()["type"], "HelloResponse");
+    send(
+        &mut ws,
+        &json!({"type": "ConnectRequest", "request_id": "c1", "adapter_id": "virtual-generic-uds",
+                "protocol": "AUTO", "baud_rate": null, "safety_mode": "ACTIVE_CONFIRMED"}),
+    )
+    .await;
+    let c = reply(&mut ws, "c1").await;
+    assert_eq!(c["state"], "CONNECTED", "{c}");
+    send(
+        &mut ws,
+        &json!({"type": "SafetyConfirmRequest", "request_id": "s1", "tx_id": 0x7E0, "rx_id": 0x7E8,
+                "protocol": "UDS", "service_id": 0x14, "payload_hex": "14FFFFFF",
+                "user_ack_text": "Clear codes on ENGINE"}),
+    )
+    .await;
+    reply(&mut ws, "s1").await;
+    let entries = d.audit.entries();
+    let gated: Vec<_> = entries
+        .iter()
+        .filter(|e| e.service.contains("0x14"))
+        .collect();
+    assert!(
+        !gated.is_empty(),
+        "the clear request was audited: {entries:?}"
+    );
+    for e in gated {
+        assert_eq!(e.user.as_deref(), Some("u-1"), "{e:?}");
+        assert!(e.vehicle.as_deref().is_some_and(|v| !v.is_empty()), "{e:?}");
+    }
 }
