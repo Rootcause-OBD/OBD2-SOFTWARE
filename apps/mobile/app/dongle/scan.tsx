@@ -4,6 +4,7 @@ import type { Readiness } from "@obd2/core/obd-pids";
 import * as Print from "expo-print";
 import * as Sharing from "expo-sharing";
 import { useEffect, useState } from "react";
+import { View } from "react-native";
 import { ApiError, type Diagnosis } from "../../src/api/client";
 import { reportHtml } from "../../src/report";
 import { access } from "../../src/plan/access";
@@ -143,12 +144,21 @@ export default function Scan() {
           {diagError ? <Banner tone="danger" title="Diagnosis failed">{diagError}</Banner> : null}
           {diag ? (
             <>
+              {diag.analysis_label ? <Badge tone={diag.quota_charged ? "ok" : "muted"} label={diag.analysis_label} /> : null}
+              {diag.fallback_text ? <Body muted>{diag.fallback_text}</Body> : null}
               {diag.summary ? <Body>{diag.summary}</Body> : null}
-              {(diag.likely_causes ?? []).map((c) => <Row key={c.title} label={c.title} value={c.confidence ?? ""} />)}
-              {(diag.next_checks ?? []).map((n) => <Body key={n} muted>{`• ${n}`}</Body>)}
+              {diag.ranked_causes.length === 0 ? <Body muted>No likely causes for these codes yet.</Body> : null}
+              {diag.ranked_causes.map((c, i) => (
+                <View key={`${c.dtc}-${i}`}>
+                  <Row label={c.dtc} value={`${c.confidence_band} confidence`} />
+                  <Body>{c.hypothesis}</Body>
+                  {c.multimeter_test ? <Body muted>{`Meter test: ${c.multimeter_test}`}</Body> : null}
+                </View>
+              ))}
             </>
           ) : (
-            <Button label="Diagnose" busy={diagBusy} disabled={aiAccess.state !== "available" || codes.length === 0} onPress={() => void diagnose()} />
+            // Quota used up still diagnoses: the free built-in rules answer (as on the web).
+            <Button label="Diagnose" busy={diagBusy} disabled={aiAccess.state === "locked" || codes.length === 0} onPress={() => void diagnose()} />
           )}
         </Card>
       ) : null}

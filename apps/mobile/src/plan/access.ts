@@ -17,6 +17,16 @@ export type Access =
 export interface MeSummary {
   entitlements: { tier: Tier; ai_diagnoses: number; schematic_pages: number; immo_entitled: boolean };
   usage: { ai_diagnoses_used: number; schematic_pages_used: number };
+  /** Plans this server sells (Mobile only once PLAN_MOBILE_ENABLED is on). */
+  offered_tiers?: Tier[];
+}
+
+/**
+ * Plans the app may point people to. From the server when signed in; otherwise
+ * the server's default, which doesn't sell the Mobile plan yet.
+ */
+export function offeredTiers(me: Pick<MeSummary, "offered_tiers"> | null): Tier[] {
+  return me?.offered_tiers ?? (plans.tiers.map((t) => t.tier) as Tier[]).filter((t) => t !== "MOBILE");
 }
 
 const ORDER = [...plans.tiers].sort((a, b) => a.rank - b.rank);
@@ -33,10 +43,10 @@ export function featureInfo(key: FeatureKey) {
   return f;
 }
 
-/** The cheapest plan that includes a feature, e.g. "Mobile". */
-export function cheapestPlanFor(key: FeatureKey): string {
+/** The cheapest plan on sale that includes a feature, e.g. "Pro". */
+export function cheapestPlanFor(key: FeatureKey, offered: Tier[] = offeredTiers(null)): string {
   const f = featureInfo(key);
-  const t = ORDER.find((p) => (f.tiers as string[]).includes(p.tier));
+  const t = ORDER.find((p) => offered.includes(p.tier as Tier) && (f.tiers as string[]).includes(p.tier));
   return t ? t.display_name : "a higher plan";
 }
 
@@ -49,10 +59,10 @@ export function access(key: FeatureKey, me: MeSummary | null): Access {
       state: "desktop_only",
       why: included
         ? `${f.label} is on your plan. Use the desktop app, which runs the safety checks first.`
-        : `${f.label} needs ${cheapestPlanFor(key)} or higher and the desktop app.`,
+        : `${f.label} needs ${cheapestPlanFor(key, offeredTiers(me))} or higher and the desktop app.`,
     };
   }
-  if (!included) return { state: "locked", unlockWith: cheapestPlanFor(key) };
+  if (!included) return { state: "locked", unlockWith: cheapestPlanFor(key, offeredTiers(me)) };
   if ("quota" in f && f.quota === "ai_diagnoses" && me) {
     const limit = me.entitlements.ai_diagnoses;
     const used = me.usage.ai_diagnoses_used;

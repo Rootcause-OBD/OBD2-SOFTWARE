@@ -92,6 +92,10 @@ def period_start_adelaide(day: date | None = None) -> date:
     return d.replace(day=1)
 
 
+def tier_rank(tier: SubscriptionTier) -> int:
+    return _TIER_RANK[tier]
+
+
 def offered_tiers() -> frozenset[SubscriptionTier]:
     """Tiers a workspace can see and buy. MOBILE only once PLAN_MOBILE_ENABLED is on."""
     hidden = set() if get_settings().plan_mobile_enabled else {SubscriptionTier.MOBILE}

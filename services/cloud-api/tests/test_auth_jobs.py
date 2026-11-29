@@ -106,6 +106,8 @@ def test_signup_login_me_and_workspace_list(client: TestClient):
     assert data["entitlements"]["tier"] == "COMMUNITY"
     assert data["usage"]["ai_diagnoses_used"] == 0
     assert len(data["workspaces"]) == 1
+    # Apps name the plan to upgrade to from this list; Mobile isn't sold yet.
+    assert data["offered_tiers"] == ["COMMUNITY", "PRO", "WORKSHOP", "FLEET"]
 
     dup = client.post("/api/v1/auth/signup", json={"email": email, "password": PASSWORD})
     assert dup.status_code == 409
