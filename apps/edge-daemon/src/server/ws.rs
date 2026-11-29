@@ -1565,10 +1565,17 @@ async fn audit_alerts(
             "Check the ignition is on and each module is powered, then reconnect to re-run the audit.",
         ));
     } else if alerts.is_empty() {
+        // Only claim "not recently cleared" when the car reported how far it has
+        // gone since the last clear; otherwise we simply don't know.
+        let title = if status.0.is_some() {
+            "VIN and odometer agree across modules; codes not recently cleared"
+        } else {
+            "VIN and odometer agree across modules"
+        };
         alerts.push(heuristics::alert(
             "audit.consistent",
             m::Severity::Info,
-            "VIN and odometer agree across modules; codes not recently cleared",
+            title,
             json!({
                 "modules": modules,
                 "distance_since_clear_km": status.0,
