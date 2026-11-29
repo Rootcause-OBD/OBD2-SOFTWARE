@@ -94,7 +94,10 @@ phone: web view ──postMessage──▶ app (Kotlin, OkHttp) ══TLS, pinne
   the daemon uses that technician's own lease (per-technician leases stay
   intact). A phone is bound to the workshop (tenant) of whoever made its
   pairing code, or for `edge-daemon lan pair`, the first technician who uses
-  it. Technicians from another workshop are refused on it.
+  it. Technicians from another workshop are refused on it. A phone borrows
+  the PC's own lease (one that names no technician) only when that lease was
+  issued to the phone technician's workshop; otherwise it gets read-only
+  Community access.
 - **Management is PC-only.** `LanStatusRequest`, `LanPairOfferRequest` and
   `LanDeviceRevokeRequest` are answered only on loopback. A phone gets
   `LAN_UNAVAILABLE`.
@@ -166,8 +169,8 @@ rebuilt:
 - **The phone's own Bluetooth path stays read-only.** Its send guard
   allow-lists only reading services, whatever the plan. So there is no
   Bluetooth write left to gate with a licence.
-- **Offline use** is covered by the daemon's lease. It lasts up to 72 h and is
-  enforced on the PC.
+- **Offline use** is covered by the daemon's lease (12 h on a paid plan, 72 h
+  on Community), enforced on the PC.
 
 If a future release lets the phone change a car over its own Bluetooth dongle,
 the right home for that check is still the daemon (or an equivalent on-device

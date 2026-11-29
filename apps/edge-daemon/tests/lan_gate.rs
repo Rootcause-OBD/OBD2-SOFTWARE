@@ -61,6 +61,14 @@ fn lease(cloud: &SigningKey, user: &str, tier: &str, features: &[&str]) -> Strin
 }
 
 async fn start(enabled: bool, tweak: impl FnOnce(&mut LanState)) -> Daemon {
+    start_with(enabled, tweak, |_, _| {}).await
+}
+
+async fn start_with(
+    enabled: bool,
+    tweak: impl FnOnce(&mut LanState),
+    tweak_cfg: impl FnOnce(&mut ServerConfig, &SigningKey),
+) -> Daemon {
     let cloud = SigningKey::from_bytes(&[11; 32]);
     let keys =
         KeyRing::from_raw([("cloud-test".to_owned(), cloud.verifying_key().to_bytes())]).unwrap();
@@ -73,6 +81,7 @@ async fn start(enabled: bool, tweak: impl FnOnce(&mut LanState)) -> Daemon {
         .lock()
         .unwrap()
         .insert("u-1".into(), lease(&cloud, "u-1", "PRO", &["UDS_ACTIVE"]));
+    tweak_cfg(&mut cfg, &cloud);
     let mut lan = if enabled {
         LanState::enabled_in_memory(0).unwrap()
     } else {
@@ -694,4 +703,71 @@ async fn command_line_pairing_binds_the_first_workshop_and_plain_ws_is_refused()
             .await
             .map_or(true, |r| r.is_err())
     );
+}
+
+#[tokio::test]
+async fn a_phone_from_another_workshop_does_not_borrow_this_pcs_lease() {
+    // The PC holds a Workshop machine lease (no named technician) for t-1.
+    let d = start_with(
+        true,
+        |_| {},
+        |cfg, cloud| {
+            let now = unix_now();
+            cfg.lease_token = Some(jws::sign(
+                &json!({"aud": "edge-daemon", "tenant_id": "t-1", "tier": "WORKSHOP",
+                        "features": ["UDS_ACTIVE", "CAN_RE_PRO", "J2534"], "nbf": now - 60, "exp": now + 3_600}),
+                "cloud-test",
+                cloud,
+            ));
+        },
+    )
+    .await;
+    let pair_cli = || async {
+        let offer = d.lan.issue_offer(None, None, None, unix_now()).unwrap();
+        let token = link_field(&offer.uri, "t").to_owned();
+        let mut ws = Phone {
+            host: "127.0.0.1",
+            port: d.lan_port,
+            fingerprint: &offer.fingerprint,
+            origin: Some(APP),
+            authorization: Some(format!("RootCause-Pair {token}")),
+            host_header: None,
+        }
+        .connect()
+        .await
+        .unwrap();
+        send(&mut ws, &json!({"type": "LanPairRequest", "request_id": "p1", "device_name": "Tab", "client_version": "0.2.0"})).await;
+        let resp = next(&mut ws).await.unwrap();
+        let id = resp["device_id"].as_str().unwrap().to_owned();
+        Paired {
+            credential: format!("{id}.{}", resp["device_secret"].as_str().unwrap()),
+            fingerprint: offer.fingerprint.clone(),
+            device_id: id,
+        }
+    };
+
+    // Same workshop: the phone works under the PC's plan.
+    let own = pair_cli().await;
+    let mut ws = phone(&d, &own).connect().await.unwrap();
+    send(&mut ws, &hello(&d.pairing_jwt("u-7", "t-1"))).await;
+    let h = next(&mut ws).await.unwrap();
+    assert_eq!(h["lease_tier"], "WORKSHOP", "{h}");
+
+    // Another workshop's technician: read-only Community, not t-1's plan.
+    let other = pair_cli().await;
+    let mut ws = phone(&d, &other).connect().await.unwrap();
+    send(&mut ws, &hello(&d.pairing_jwt("u-8", "t-9"))).await;
+    let h = next(&mut ws).await.unwrap();
+    assert_eq!(h["type"], "HelloResponse", "{h}");
+    assert_eq!(h["lease_tier"], "COMMUNITY", "{h}");
+    assert_eq!(h["features"], json!([]), "{h}");
+
+    // The PC's own browser is unchanged (any signed-in technician here).
+    let mut pc = d.browser("u-8").await;
+    send(
+        &mut pc,
+        &json!({"type": "LeaseStatusRequest", "request_id": "s1"}),
+    )
+    .await;
+    assert_eq!(reply(&mut pc, "s1").await["lease_tier"], "WORKSHOP");
 }

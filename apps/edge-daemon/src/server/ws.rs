@@ -821,7 +821,9 @@ fn authenticate(
             }
         }
     }
-    let (lease, immo_lease) = leases_for(cfg, user.as_deref(), now);
+    // A phone only borrows this PC's lease when it works for the same workshop.
+    let lan_tenant = device.and(tenant.as_deref());
+    let (lease, immo_lease) = leases_for(cfg, user.as_deref(), lan_tenant, now);
     let session_id = random_session_id();
     let interlock = Arc::new(SafetyInterlock::new(
         session_id.clone(),
@@ -1006,7 +1008,16 @@ fn lan_pair(cfg: &ServerConfig, ip: std::net::IpAddr, token: &str, text: &str) -
 /// particular (an operator-provisioned lease). A native, code-paired client
 /// uses the machine lease. One technician's paid lease never carries over to
 /// another technician on the same machine.
-fn leases_for(cfg: &ServerConfig, user: Option<&str>, now: u64) -> (Lease, Option<ImmoLease>) {
+/// The leases a new session runs under. `lan_tenant` is set for a paired
+/// phone: the PC's own (machine) lease then applies only when it was issued to
+/// the phone user's workshop, so a phone signed in to another workshop gets
+/// read-only Community access rather than this workshop's plan.
+fn leases_for(
+    cfg: &ServerConfig,
+    user: Option<&str>,
+    lan_tenant: Option<&str>,
+    now: u64,
+) -> (Lease, Option<ImmoLease>) {
     let machine = cfg
         .live_lease
         .lock()
@@ -1017,8 +1028,10 @@ fn leases_for(cfg: &ServerConfig, user: Option<&str>, now: u64) -> (Lease, Optio
     let token = match (user, own) {
         (Some(_), Some(own)) => Some(own),
         (Some(u), None) => machine.filter(|t| {
-            lease::verify_lease(t.trim(), &cfg.keys, now)
-                .is_ok_and(|l| l.user_id.as_deref().is_none_or(|owner| owner == u))
+            lease::verify_lease(t.trim(), &cfg.keys, now).is_ok_and(|l| {
+                l.user_id.as_deref().is_none_or(|owner| owner == u)
+                    && lan_tenant.is_none_or(|t| l.tenant_id.as_deref() == Some(t))
+            })
         }),
         (None, _) => machine,
     };
