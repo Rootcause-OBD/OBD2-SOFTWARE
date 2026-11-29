@@ -1,5 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { PLAN_ORDER, TIER_LABEL, appExtras, featureAccess, planHas } from "@/lib/entitlements";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import {
+  ENDED_SUBSCRIPTION_STATUSES,
+  PLAN_ORDER,
+  TIER_LABEL,
+  appExtras,
+  canStartTrial,
+  featureAccess,
+  hasLiveSubscription,
+  leaseNeedsRenewal,
+  planHas,
+} from "@/lib/entitlements";
 import type { Me } from "@/lib/api";
 
 const me = (features: string[], immo = false) =>
@@ -32,5 +44,62 @@ describe("plan table", () => {
     expect(appExtras("COMMUNITY")).toEqual([]);
     expect(appExtras("MOBILE")).toEqual(["Live data recording and CSV export"]);
     expect(appExtras("FLEET")).toContain("Live data recording and CSV export");
+  });
+});
+
+describe("billing actions", () => {
+  const state = (has_stripe_customer: boolean, billing_status: string | null) => ({ has_stripe_customer, billing_status });
+
+  it("sends live subscriptions to the portal and ended ones to a fresh Checkout", () => {
+    expect(hasLiveSubscription(state(true, "active"))).toBe(true);
+    expect(hasLiveSubscription(state(true, "trialing"))).toBe(true);
+    expect(hasLiveSubscription(state(true, "past_due"))).toBe(true);
+    // Cancelled or unpaid: the portal can't restart it, and the API accepts a new Checkout.
+    for (const s of ["canceled", "unpaid", "incomplete_expired", "none", null]) {
+      expect(hasLiveSubscription(state(true, s))).toBe(false);
+    }
+    expect(hasLiveSubscription(state(false, "active"))).toBe(false);
+  });
+
+  it("matches the API's list of ended subscription statuses", () => {
+    const src = readFileSync(resolve(__dirname, "../../../services/cloud-api/app/api/v1/billing.py"), "utf8");
+    const m = src.match(/ENDED_SUBSCRIPTION_STATUSES = frozenset\(\{([^}]*)\}\)/);
+    expect(m).not.toBeNull();
+    const api = [...m![1].matchAll(/"([a-z_]+)"/g)].map((x) => x[1]).sort();
+    expect([...ENDED_SUBSCRIPTION_STATUSES].sort()).toEqual(api);
+  });
+
+  it("offers the trial on a stored Community plan only", () => {
+    expect(canStartTrial({ trial_used: false, stored_tier: "COMMUNITY" })).toBe(true);
+    expect(canStartTrial({ trial_used: true, stored_tier: "COMMUNITY" })).toBe(false);
+    // Past due and running as Community is still a paid subscription: the API refuses a trial.
+    expect(canStartTrial({ trial_used: false, stored_tier: "PRO" })).toBe(false);
+  });
+});
+
+describe("leaseNeedsRenewal", () => {
+  const H = 3600_000;
+  const now = Date.parse("2026-11-29T00:00:00Z");
+  const l = (lease_tier: string, hoursLeft: number | null, features: string[] = []) => ({
+    lease_tier: lease_tier as never,
+    expires_at: hoursLeft === null ? null : new Date(now + hoursLeft * H).toISOString(),
+    features: features as never,
+  });
+  const ws = { tier: "WORKSHOP" as const, immo_entitled: false };
+
+  it("renews a paid lease in its last six hours, not before", () => {
+    expect(leaseNeedsRenewal(l("WORKSHOP", 11), ws, now)).toBe(false);
+    expect(leaseNeedsRenewal(l("WORKSHOP", 5.9), ws, now)).toBe(true);
+    // The same lease, checked again later in the day (the PC stayed on).
+    expect(leaseNeedsRenewal(l("WORKSHOP", 11), ws, now + 6 * H)).toBe(true);
+    expect(leaseNeedsRenewal(l("WORKSHOP", -1), ws, now)).toBe(true);
+  });
+  it("replaces a lease for another plan, or one missing the IMMO add-on", () => {
+    expect(leaseNeedsRenewal(l("COMMUNITY", 70), ws, now)).toBe(true);
+    expect(leaseNeedsRenewal(l("WORKSHOP", 11), { ...ws, immo_entitled: true }, now)).toBe(true);
+    expect(leaseNeedsRenewal(l("WORKSHOP", 11, ["IMMO_PROGRAM"]), { ...ws, immo_entitled: true }, now)).toBe(false);
+  });
+  it("leaves Community alone", () => {
+    expect(leaseNeedsRenewal(l("COMMUNITY", 1), { tier: "COMMUNITY", immo_entitled: false }, now)).toBe(false);
   });
 });
