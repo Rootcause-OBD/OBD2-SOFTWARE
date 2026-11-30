@@ -43,6 +43,43 @@ jobs:
         if: steps.claim.outputs.has_job == 'true'
       - uses: extractions/setup-just@v2
         if: steps.claim.outputs.has_job == 'true'
+      - uses: oven-sh/setup-bun@v2
+        if: steps.claim.outputs.profile == 'gstack'
+        with:
+          bun-version: '1.4.2'
+      - uses: actions/cache/restore@v4
+        if: steps.claim.outputs.profile == 'gstack'
+        id: gstack-cache
+        with:
+          path: ~/.claude/skills/gstack
+          key: gstack-ubuntu24-bun142-12bd33b648db98b981b480572bec1ac9eae34177
+      - name: Install the pinned gstack runtime
+        if: steps.claim.outputs.profile == 'gstack' && steps.gstack-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          GSTACK_ROOT="$HOME/.claude/skills/gstack"
+          mkdir -p "$(dirname "$GSTACK_ROOT")"
+          git clone --no-checkout https://github.com/garrytan/gstack.git "$GSTACK_ROOT"
+          git -C "$GSTACK_ROOT" fetch --depth=1 origin 12bd33b648db98b981b480572bec1ac9eae34177
+          git -C "$GSTACK_ROOT" checkout --detach 12bd33b648db98b981b480572bec1ac9eae34177
+          cd "$GSTACK_ROOT"
+          ./setup --host claude --no-browser --no-harness-auto --quiet
+      - uses: actions/cache/save@v4
+        if: steps.claim.outputs.profile == 'gstack' && steps.gstack-cache.outputs.cache-hit != 'true'
+        with:
+          path: ~/.claude/skills/gstack
+          key: gstack-ubuntu24-bun142-12bd33b648db98b981b480572bec1ac9eae34177
+      - name: Configure the hosted gstack session
+        if: steps.claim.outputs.profile == 'gstack'
+        shell: bash
+        run: |
+          set -euo pipefail
+          GSTACK_ROOT="$HOME/.claude/skills/gstack"
+          test "$(git -C "$GSTACK_ROOT" rev-parse HEAD)" = 12bd33b648db98b981b480572bec1ac9eae34177
+          "$GSTACK_ROOT/bin/gstack-config" set telemetry off
+          "$GSTACK_ROOT/bin/gstack-config" set update_check off
+          "$GSTACK_ROOT/bin/gstack-config" set proactive off
       - name: Apply request and report verified results
         if: steps.claim.outputs.has_job == 'true'
         run: node "$RUNNER_TEMP/action-runner.mjs" execute
@@ -50,6 +87,18 @@ jobs:
           GH_TOKEN: ${{ secrets.JARVIS_GITHUB_TOKEN || github.token }}
           NEXT_TELEMETRY_DISABLED: '1'
           CI: '1'
+      - name: Report a runner setup failure
+        if: failure() && steps.claim.outputs.has_job == 'true'
+        run: node "$RUNNER_TEMP/action-runner.mjs" fail
+        env:
+          GH_TOKEN: ${{ secrets.JARVIS_GITHUB_TOKEN || github.token }}
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.claim.outputs.profile == 'gstack'
+        with:
+          name: jarvis-gstack-${{ github.run_id }}
+          path: ${{ runner.temp }}/jarvis-gstack-artifacts/
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Stop test infrastructure
         if: always() && steps.claim.outputs.has_job == 'true'
         run: docker compose -f infra/docker-compose.yml down --remove-orphans

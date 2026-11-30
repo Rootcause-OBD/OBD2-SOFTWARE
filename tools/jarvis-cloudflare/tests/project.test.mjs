@@ -12,6 +12,11 @@ import {applyText, applyEdits, safePath, run} from '../action-runner.mjs';
 import {sourceAllowed, codingRequest} from '../coding.mjs';
 import {ASSETS} from '../assets.mjs';
 import {menuEntries,filterEntries,slashQuery} from '../slash-menu.mjs';
+import {GSTACK_SCHEMA} from '../gstack-service.mjs';
+import {gstackAI,gstackContext} from '../gstack-service.mjs';
+import {GSTACK} from '../gstack-catalog.mjs';
+import {findGstackSkill,gstackRequest,normalizeGstackAnswer} from '../gstack-protocol.mjs';
+import {runGstack,redactGstack,boundedGstackContext} from '../gstack-agent.mjs';
 
 const SHA = 'a'.repeat(40);
 const base = 'https://jarvis-rootcause.rootcause669.workers.dev';
@@ -36,6 +41,7 @@ async function environment(t, {mode = 'autonomous', paused = 0} = {}) {
     INSERT INTO runner_config VALUES(1,1,NULL,NULL,NULL);
   `);
   db.prepare('INSERT INTO upgrade_control VALUES(1,?,?,?)').run(mode, paused, new Date().toISOString());
+  db.exec(GSTACK_SCHEMA);
   db.prepare('INSERT INTO sessions VALUES(?,?)').run(await digest('owner-session'), Date.now() + 60000);
   const wrap = (sql, params = []) => ({
     bind(...values) { return wrap(sql, values); },
@@ -290,4 +296,104 @@ test('a connected GitHub integration wakes the runner without exposing its token
   const data=await(await route(request('run command: git status'),env)).json();
   assert.equal(dispatched,true);
   assert.ok(!JSON.stringify(data).includes('test-repository-token'));
+});
+
+test('gstack imports the complete pinned skill catalog with canonical slash commands',()=>{
+  assert.equal(GSTACK.skills.length,63);
+  assert.equal(GSTACK.revision,'12bd33b648db98b981b480572bec1ac9eae34177');
+  for(const command of ['gstack','review','qa','ship','office-hours','plan-eng-review','browse','autoplan','ios-qa'])assert.ok(findGstackSkill(command),command);
+  assert.equal(findGstackSkill('gstack-review').command,'review');
+  assert.equal(findGstackSkill('build-check').command,'verify');
+  assert.match(findGstackSkill('ios-qa').requires,/iPhone/);
+  const menu=filterEntries(menuEntries(GSTACK.skills), 'review');
+  assert.equal(menu[0].command,'review');
+  assert.equal(menu[0].prefix,'/review ');
+  assert.match(ASSETS['/gstack-catalog.mjs'].body,/12bd33b648db98b981b480572bec1ac9eae34177/);
+  assert.match(ASSETS['/slash-menu.mjs'].body,/skill.origin==='gstack'/);
+});
+
+test('gstack requests preserve real slash invocation and owner question continuation',()=>{
+  assert.deepEqual(gstackRequest('/review src/auth.ts'),{skill:'review',message:'src/auth.ts'});
+  assert.deepEqual(gstackRequest('/gstack qa https://example.com'),{skill:'qa',message:'https://example.com'});
+  assert.deepEqual(gstackRequest('Inspect authentication','gstack-review'),{skill:'review',message:'Inspect authentication'});
+  const previous={id:'123',skill:'office-hours',status:'needs_input'};
+  assert.equal(gstackRequest('Workshops in Adelaide',null,previous).resume,'123');
+  assert.equal(gstackRequest('/unknown new task',null,previous),null);
+  assert.equal(gstackRequest('ordinary chat'),null);
+});
+
+test('gstack normalizes real Workers AI native and OpenAI-compatible tool calls',()=>{
+  const native=normalizeGstackAnswer({tool_calls:[{name:'Read',arguments:{path:'README.md'}}]});
+  assert.equal(native.calls[0].arguments.path,'README.md');
+  const openai=normalizeGstackAnswer({choices:[{message:{content:null,tool_calls:[{id:'call1',function:{name:'Read',arguments:'{"path":"README.md"}'}}]}}]});
+  assert.equal(openai.calls[0].id,'call1');
+  assert.throws(()=>normalizeGstackAnswer({tool_calls:[{name:'SendCredentials',arguments:{}}]}),/unsupported/);
+});
+
+test('gstack shell and transcript results redact credentials and preserve complete exchanges',()=>{
+  assert.equal(redactGstack('token-value-123 and ghp_abc123',['token-value-123']),'[redacted credential] and [redacted credential]');
+  assert.match(redactGstack('AUTHORIZATION: basic abcdef123'),/redacted/);
+  const context=boundedGstackContext([{role:'system',content:'instructions'},{role:'user',content:'task'},{role:'assistant',content:null,tool_calls:[{id:'1',function:{name:'Read',arguments:'{}'}}]},{role:'tool',tool_call_id:'1',content:'result'}]);
+  assert.equal(context.at(-2).role,'assistant');assert.equal(context.at(-1).tool_call_id,'1');
+});
+
+test('gstack jobs require full project access and retain reports in the originating chat',async t=>{
+  const {env,db}=await environment(t);
+  const job=await queueJob(env,{title:'gstack review',kind:'gstack',profile:'gstack',base_sha:SHA,edits:[{skill:'review',message:'Inspect authentication',thread:'legacy'}]});
+  const claims={run_id:'42',run_attempt:'1',workflow_sha:SHA};await claimJob(env,claims);
+  await assert.rejects(gstackAI(env,{...claims,run_id:'43'},{id:job.id,messages:[{role:'user',content:'task'}]}),/does not own/);
+  env.AI={async run(model,input){assert.ok(input.tools.some(x=>x.name==='Bash'));return {response:'What is the intended behavior?'};}};
+  assert.match((await gstackAI(env,claims,{id:job.id,messages:[{role:'user',content:'task'}]})).content,/intended/);
+  await finishJob(env,claims,{id:job.id,status:'needs_input',summary:'Owner input needed',checks:[{name:'gstack revision',exit_code:0}],report:'Which environment?',messages:[{role:'user',content:'Inspect authentication'}],files:[]});
+  assert.equal(db.prepare('SELECT status FROM gstack_runs').get().status,'needs_input');
+  assert.match(db.prepare('SELECT content FROM messages').get().content,/Which environment/);
+  const resumed=await queueJob(env,{title:'gstack continuation',kind:'gstack',profile:'gstack',base_sha:SHA,edits:[{skill:'review',message:'Staging',thread:'legacy',resume:job.id}]});
+  await claimJob(env,{...claims,run_id:'44'});
+  assert.equal((await gstackContext(env,{...claims,run_id:'44'},{id:resumed.id})).messages[0].content,'Inspect authentication');
+});
+
+test('gstack cannot resume someone else\'s conversation or bypass model-call budgets',async t=>{
+  const {env,db}=await environment(t);
+  await assert.rejects(queueJob(env,{title:'bad resume',kind:'gstack',profile:'gstack',base_sha:SHA,edits:[{skill:'review',message:'continue',thread:'legacy',resume:'a'.repeat(36)}]}),/cannot be resumed/);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM code_jobs').get().n,0);
+  const job=await queueJob(env,{title:'gstack budget',kind:'gstack',profile:'gstack',base_sha:SHA,edits:[{skill:'review',message:'Inspect',thread:'legacy'}]});
+  const claims={run_id:'42',run_attempt:'1',workflow_sha:SHA};await claimJob(env,claims);
+  db.prepare('INSERT INTO limits VALUES(?,?,?)').run('gstack-job:'+job.id,24,9999999999);
+  env.AI={run(){throw Error('Over-budget inference must not run.');}};
+  await assert.rejects(gstackAI(env,claims,{id:job.id,messages:[{role:'user',content:'task'}]}),/budget/);
+  db.exec("UPDATE upgrade_control SET mode='manual'");
+  await assert.rejects(queueJob(env,{title:'gstack blocked',kind:'gstack',profile:'gstack',base_sha:SHA,edits:[{skill:'review',message:'Inspect',thread:'legacy'}]}),/Full project access/);
+});
+
+test('a slash skill in chat queues actual gstack execution before normal chat inference',async t=>{
+  const {env,db}=await environment(t);github(t);
+  const data=await(await route(request('/review tools/jarvis-cloudflare/project-path.mjs'),env)).json();
+  assert.equal(data.gstack.skill,'review');
+  assert.equal(db.prepare('SELECT kind FROM code_jobs').get().kind,'gstack');
+  assert.equal(db.prepare('SELECT skill FROM gstack_runs').get().skill,'review');
+});
+
+test('the gstack agent reads real source, pauses a question, and leaves valid resumable tool context',async t=>{
+  const root=await mkdtemp(join(tmpdir(),'jarvis-gstack-test-'));t.after(()=>rm(root,{recursive:true,force:true}));
+  const runtime=join(root,'runtime'),repo=join(root,'repo');await mkdir(join(runtime,'review'),{recursive:true});await mkdir(repo);
+  await writeFile(join(runtime,'review/SKILL.md'),'Review actual source. Ask for the intended behavior if unclear.');
+  await writeFile(join(repo,'source.ts'),'export const actualEvidence = 42;\n');
+  let calls=0;const progress=[];
+  const api=async(path,body)=>{
+    if(path==='gstack/context')return {messages:[],files:[]};
+    if(path==='gstack/progress'){progress.push(body);return {ok:true};}
+    assert.equal(path,'gstack/ai');calls++;
+    if(calls===1)return {calls:[{id:'read1',name:'Read',arguments:{path:'source.ts'}}]};
+    assert.match(JSON.stringify(body.messages),/actualEvidence/);
+    return {calls:[{id:'question1',name:'AskUserQuestion',arguments:{question:'Should this value be configurable?',options:['Yes','No']}},{id:'unexecuted',name:'Bash',arguments:{command:'must not execute'}}]};
+  };
+  const runner=async(cmd,args)=>{
+    if(cmd==='git'&&args.includes('rev-parse'))return {code:0,output:GSTACK.revision};
+    if(cmd==='git')return {code:0,output:''};
+    return {code:0,output:'SESSION_ID: fixture\nTEL_START: 1\n'};
+  };
+  const outcome=await runGstack({job:{id:'fixture',base_sha:SHA,edits:[{skill:'review',message:'Review source.ts'}]},root:repo,api,run:runner,safePath,runtimeRoot:runtime});
+  assert.equal(outcome.status,'needs_input');assert.equal(outcome.modelCalls,2);assert.match(outcome.report,/configurable/);
+  assert.equal(progress.length,1);assert.equal(outcome.toolsRun[0].name,'Read');
+  assert.equal(outcome.messages.at(-1).tool_call_id,'unexecuted');assert.match(outcome.messages.at(-1).content,/Not executed/);
 });

@@ -38,6 +38,44 @@ the patch pipeline automatically. Deployment workflow requests use the repositor
 configured workflows and credentials. This setup does not create a production
 deployment target or grant access to unconnected provider accounts.
 
+## gstack in Jarvis
+
+The integration imports all 63 skills from the same gstack revision as the
+installed Claude setup: `1.101.0.0`, commit
+`12bd33b648db98b981b480572bec1ac9eae34177` of
+[garrytan/gstack](https://github.com/garrytan/gstack). The upstream MIT license is
+included in `GSTACK-LICENSE.txt`.
+
+Use `/review`, `/qa`, `/office-hours`, `/plan-eng-review`, `/ship`, or any other
+listed skill directly in chat, or choose it from the `/` menu. `/gstack review`
+and `/gstack-review` are accepted too. `/build-check` maps to this version's
+`/verify` skill. Generic Jarvis playbooks remain separate from the gstack group.
+
+These are executable workflows: GitHub Actions installs the pinned gstack runtime
+and its CLIs, runs `gstack-skill-start`, and provides real Bash, Read, Write, Skill,
+AskUserQuestion and bounded specialist Agent tools. The runner reads the actual
+upstream instructions and referenced sections. Jarvis's existing Workers AI model
+drives the loop; this does not use a Claude subscription or impersonate Claude.
+Browser work uses gstack's headless browser on the runner, with a fresh session.
+
+Reports appear automatically in the same chat. A workflow question pauses the
+task; reply in that chat to resume its saved transcript and text-file checkpoint
+at the original source revision. Source changes run the corresponding platform
+checks before the runner publishes a review branch. A run is limited to 24 model
+calls, 40 changed text files and a 180KB checkpoint. The separate gstack daily
+model budget is 96 calls; Cloudflare platform quotas also apply. Normal chat's
+30-request limit is unchanged. Telemetry and automatic upstream updates are off.
+
+iPhone/Xcode workflows, the owner's desktop cookies, authenticated Claude/Codex
+CLI reviews, image generation and other provider integrations require their own
+devices or credentials. Those requirements are shown in the menu. Listing a
+skill does not claim that these external dependencies are connected.
+
+Refresh the catalog deliberately with
+`node tools/jarvis-cloudflare/import-gstack.mjs <installed-gstack-directory>`.
+When changing the revision, update the pinned workflow checkout and cache key,
+run the integration tests, and verify a live workflow before deploying.
+
 ## Execution identity and provider access
 
 The workflow `.github/workflows/jarvis-code-runner.yml` uses short-lived GitHub OIDC

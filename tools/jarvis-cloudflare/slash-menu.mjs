@@ -15,7 +15,8 @@ export function menuEntries(skills = [], integrations = []) {
     ['memory', 'Memory'], ['approvals', 'Approvals'], ['plugins', 'Integrations'],
     ['activity', 'Activity'], ['settings', 'Settings'],
   ].map(([page, title]) => ({id: 'workspace-' + page, title, description: 'Open ' + title.toLowerCase(), page, kind: 'workspace', group: 'Workspaces'}));
-  return [...tools, ...skills.map(skill => ({id: 'skill-' + skill.id, skill: skill.id, title: skill.title, description: skill.category || 'Custom skill', kind: 'skill', group: 'Skills'})), ...workspaces,
+  const ordered=[...skills.filter(s=>s.origin==='gstack'),...skills.filter(s=>s.origin!=='gstack')];
+  return [...tools, ...ordered.map(skill => ({id: 'skill-' + skill.id, skill: skill.id, title: skill.title, command:skill.command, ...(skill.origin==='gstack'?{prefix:'/'+skill.command+' '}:{}), description:skill.origin==='gstack'?(skill.requires?'Requires: '+skill.requires:skill.description):(skill.category || 'Custom skill'), kind: 'skill', group: skill.origin==='gstack'?'gstack':'Skills'})), ...workspaces,
     ...integrations.filter(i => i.has_secret && !['github', 'stripe'].includes(i.id)).map(i => ({id: 'connection-' + i.id, connection: i.id, title: i.id.replace(/-/g, ' '), description: 'Review connected provider evidence', prefix: 'Review the connected ' + i.id + ' evidence.', kind: 'connection', group: 'Connections'}))];
 }
 
@@ -29,7 +30,7 @@ export function filterEntries(entries, query = '') {
   return entries.filter(entry => {
     const text = [entry.id, entry.title, entry.description, entry.group].join(' ').toLowerCase().replace(/[-_]/g, ' ');
     return words.every(word => text.includes(word));
-  });
+  }).sort((a,b)=>Number(b.command===query.toLowerCase())-Number(a.command===query.toLowerCase()));
 }
 
 export function attachSlashMenu({input, menu, trigger, getEntries, onSelect}) {
