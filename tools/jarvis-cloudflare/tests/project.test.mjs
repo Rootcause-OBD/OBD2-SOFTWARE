@@ -291,6 +291,7 @@ test('a connected GitHub integration wakes the runner without exposing its token
     assert.equal(options.headers.Authorization,'Bearer test-repository-token');
     if(String(url).endsWith('/commits/main'))return Response.json({sha:SHA});
     assert.ok(String(url).endsWith('/actions/workflows/jarvis-code-runner.yml/dispatches'));
+    assert.equal(options.redirect,'manual','Do not forward credentials on redirects; use a mode supported by the pinned Worker compatibility date.');
     assert.equal(options.method,'POST');dispatched=true;return new Response(null,{status:204});
   };
   const data=await(await route(request('run command: git status'),env)).json();

@@ -41,7 +41,7 @@ async function saveChatMessage(env,id,role,content){const time=now();if(id==='le
 async function queueAndWake(env,payload){
  const job=await queueJob(env,payload);
  const token=await brainToken(env);
- if(token){try{const response=await fetch('https://api.github.com/repos/'+REPO+'/actions/workflows/jarvis-code-runner.yml/dispatches',{method:'POST',headers:{Authorization:'Bearer '+token,'User-Agent':'RootCause-Jarvis','Accept':'application/vnd.github+json','Content-Type':'application/json'},body:JSON.stringify({ref:'main'}),redirect:'error',signal:AbortSignal.timeout(15000)});await response.body?.cancel();if(!response.ok)await audit(env,'code_job','Runner dispatch unavailable (HTTP '+response.status+'); queued job awaits scheduled contact.');}catch{await audit(env,'code_job','Runner dispatch unavailable; queued job awaits scheduled contact.');}}
+ if(token){try{const response=await fetch('https://api.github.com/repos/'+REPO+'/actions/workflows/jarvis-code-runner.yml/dispatches',{method:'POST',headers:{Authorization:'Bearer '+token,'User-Agent':'RootCause-Jarvis','Accept':'application/vnd.github+json','Content-Type':'application/json'},body:JSON.stringify({ref:'main'}),redirect:'manual',signal:AbortSignal.timeout(15000)});await response.body?.cancel();if(!response.ok)await audit(env,'code_job','Runner dispatch unavailable (HTTP '+response.status+'); queued job awaits scheduled contact.');}catch{await audit(env,'code_job','Runner dispatch unavailable; queued job awaits scheduled contact.');}}
  return job;
 }
 
@@ -49,7 +49,7 @@ async function proposeChange(env,job){const c=await control(env);const id=crypto
 async function approveUpgrade(env,id,auto=false){const p=await first(env,'SELECT * FROM upgrade_proposals WHERE id=?',id);if(!p||p.status!=='pending')fail(409,'Proposal unavailable or already processed.');const c=await control(env);if(c.paused)fail(409,'Upgrade execution is paused.');const job=JSON.parse(p.payload);if(auto&&!automaticAllowed(c,job))fail(409,'Automatic execution not permitted.');return queueAndWake(env,{...job,proposalId:id,automatic:auto});}
 
 export async function route(req,env,ctx){const url=new URL(req.url),path=url.pathname,method=req.method;
- if(path==='/health')return json({ok:true,version:'3.5.0'});
+ if(path==='/health')return json({ok:true,version:'3.5.1'});
  if(!path.startsWith('/api/')){if(method!=='GET'&&method!=='HEAD')fail(405,'Method not allowed.');const a=ASSETS[path]||(path.startsWith('/dashboard')||path==='/'||path==='/chat'?ASSETS['/index.html']:null);if(!a)fail(404,'Not found.');return new Response(method==='HEAD'?null:a.body,{headers:{'content-type':a.type,'cache-control':'no-cache'}});}
  if(['/api/runner/claim','/api/runner/result','/api/runner/gstack/ai','/api/runner/gstack/progress','/api/runner/gstack/context'].includes(path)&&method==='POST'){
   const claims=await verifyRunnerToken(req.headers.get('authorization')?.replace(/^Bearer /,''));
