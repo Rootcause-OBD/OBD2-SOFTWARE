@@ -22,6 +22,11 @@ close hardware, staging, production setup, or unrelated historical audit items.
   serialport dependency when `/sys/class/tty` is unavailable. Discovery now skips
   unavailable serial enumeration and keeps virtual and SocketCAN discovery.
   The existing virtual-vehicle discovery test and a missing-sysfs regression pass.
+- **Service-function completion:** a refused or unanswered return-to-default
+  request previously produced a successful completion and a successful audit
+  entry. Completion now requires a positive module response. ECU refusals retain
+  their NRC; timeouts/disconnects are recorded as unconfirmed, with a warning to
+  verify module state. The original safety confirmations remain in place.
 
 ## Local verification
 
@@ -30,11 +35,11 @@ close hardware, staging, production setup, or unrelated historical audit items.
 | RC-003 API regression tests | 10 passed |
 | Cloud API full suite | 200 passed; 154 database tests skipped because PostgreSQL is unavailable |
 | Cloud API lint and format | Passed, 100 files checked |
-| Rust workspace tests | 176 passed; 2 physical-device tests ignored |
+| Rust workspace tests | 176 passed; 2 environment/hardware tests ignored |
 | Rust clippy, all targets, warnings denied | Passed |
 | Rust and TypeScript generated-code drift | Passed |
 | Web typecheck, eslint, production build | Passed |
-| Web unit/component tests | 163 passed, including 5 diagnosis-evidence tests |
+| Web unit/component tests | 170 passed, including 5 diagnosis-evidence tests, 4 session-exit tests and 3 service-page tests |
 | Shared core typecheck/tests | Passed, 23 tests |
 | Mobile typecheck/tests | Passed, 190 tests |
 | AI worker tests, lint and format | Passed, 11 tests |
@@ -62,3 +67,16 @@ GitHub Actions before this remediation is accepted.
 
 These are outstanding gates, not completed work. No production deployment or
 database mutation was performed by this remediation.
+
+## Completed CI verification of the first remediation
+
+Commit `08b8d553bc3fff115bd53c33da8dea429626b470` passed
+[quickstart](https://github.com/fadedyouth987/OBD2-SOFTWARE/actions/runs/46494849526)
+and [package](https://github.com/fadedyouth987/OBD2-SOFTWARE/actions/runs/46494849481).
+The database suite ran all 354 tests successfully; all 29 Chromium browser tests
+passed, including the new three-view diagnosis regression. Linux and Windows
+installer gates and the 32-bit bridge gate passed. Signing jobs were skipped
+because this was not a release tag.
+
+The service-function changes were made only after those gates passed. Their
+final source revision must pass the same CI gates before the PR is accepted.
