@@ -28,7 +28,8 @@ async function reserve(env,key,max){
 export async function gstackAI(env,claims,body){
   await activeGstackJob(env,claims,body.id);
   if(!env.AI)fail(503,'The Jarvis AI provider is not connected.');
-  const messages=validateGstackMessages(body.messages);
+  // Workers AI's native message schema requires string content even for tool calls.
+  const messages=validateGstackMessages(body.messages).map(message=>({...message,content:message.content??''}));
   await reserve(env,'gstack-job:'+body.id,GSTACK_MAX_STEPS);
   await reserve(env,'gstack-ai:'+now().slice(0,10),GSTACK_DAILY_CALLS);
   let result;try{result=await env.AI.run(MODEL,{messages,tools:GSTACK_TOOLS,max_tokens:1800,temperature:0.1});}catch{fail(503,'The gstack AI provider is unavailable or its platform quota is exhausted. The latest checkpoint is preserved.');}

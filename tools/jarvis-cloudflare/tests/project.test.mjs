@@ -343,8 +343,8 @@ test('gstack jobs require full project access and retain reports in the originat
   const job=await queueJob(env,{title:'gstack review',kind:'gstack',profile:'gstack',base_sha:SHA,edits:[{skill:'review',message:'Inspect authentication',thread:'legacy'}]});
   const claims={run_id:'42',run_attempt:'1',workflow_sha:SHA};await claimJob(env,claims);
   await assert.rejects(gstackAI(env,{...claims,run_id:'43'},{id:job.id,messages:[{role:'user',content:'task'}]}),/does not own/);
-  env.AI={async run(model,input){assert.ok(input.tools.some(x=>x.name==='Bash'));return {response:'What is the intended behavior?'};}};
-  assert.match((await gstackAI(env,claims,{id:job.id,messages:[{role:'user',content:'task'}]})).content,/intended/);
+  env.AI={async run(model,input){assert.ok(input.tools.some(x=>x.name==='Bash'));assert.ok(input.messages.every(m=>typeof m.content==='string'),'Workers AI requires string content during a tool-call round trip.');return {response:'What is the intended behavior?'};}};
+  assert.match((await gstackAI(env,claims,{id:job.id,messages:[{role:'user',content:'task'},{role:'assistant',content:null,tool_calls:[{id:'read',function:{name:'Read',arguments:'{}'}}]},{role:'tool',tool_call_id:'read',content:'source'}]})).content,/intended/);
   await finishJob(env,claims,{id:job.id,status:'needs_input',summary:'Owner input needed',checks:[{name:'gstack revision',exit_code:0}],report:'Which environment?',messages:[{role:'user',content:'Inspect authentication'}],files:[]});
   assert.equal(db.prepare('SELECT status FROM gstack_runs').get().status,'needs_input');
   assert.match(db.prepare('SELECT content FROM messages').get().content,/Which environment/);
@@ -397,4 +397,15 @@ test('the gstack agent reads real source, pauses a question, and leaves valid re
   assert.equal(outcome.status,'needs_input');assert.equal(outcome.modelCalls,2);assert.match(outcome.report,/configurable/);
   assert.equal(progress.length,1);assert.equal(outcome.toolsRun[0].name,'Read');
   assert.equal(outcome.messages.at(-1).tool_call_id,'unexecuted');assert.match(outcome.messages.at(-1).content,/Not executed/);
+});
+
+test('gstack questions use their own workflow budget rather than exhausting ordinary code jobs',async t=>{
+  const {env,db}=await environment(t);
+  for(let i=0;i<8;i++)db.prepare("INSERT INTO code_jobs(id,title,kind,profile,base_sha,edits,status,created_at) VALUES(?,?,'check','docs',?,'[]','passed',?)").run('old-'+i,'ordinary check',SHA,new Date().toISOString());
+  const job=await queueJob(env,{title:'gstack office hours',kind:'gstack',profile:'gstack',base_sha:SHA,edits:[{skill:'office-hours',message:'Plan the workshop app',thread:'legacy'}]});
+  assert.equal(job.status,'queued');
+  const claims={run_id:'42',run_attempt:'1',workflow_sha:SHA};await claimJob(env,claims);
+  await finishJob(env,claims,{id:job.id,status:'needs_input',summary:'Question',checks:[],report:'Who is the customer?',messages:[{role:'user',content:'Plan the workshop app'}],files:[]});
+  const resumed=await queueJob(env,{title:'gstack answer',kind:'gstack',profile:'gstack',base_sha:SHA,edits:[{skill:'office-hours',message:'Australian workshops',thread:'legacy',resume:job.id}]});
+  assert.equal(resumed.status,'queued');
 });

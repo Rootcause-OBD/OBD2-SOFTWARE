@@ -63,7 +63,8 @@ task; reply in that chat to resume its saved transcript and text-file checkpoint
 at the original source revision. Source changes run the corresponding platform
 checks before the runner publishes a review branch. A run is limited to 24 model
 calls, 40 changed text files and a 180KB checkpoint. The separate gstack daily
-model budget is 96 calls; Cloudflare platform quotas also apply. Normal chat's
+model budget is 96 calls across up to four new workflows; answers and continuations
+do not consume another new-workflow allowance. Cloudflare platform quotas also apply. Normal chat's
 30-request limit is unchanged. Telemetry and automatic upstream updates are off.
 
 iPhone/Xcode workflows, the owner's desktop cookies, authenticated Claude/Codex
