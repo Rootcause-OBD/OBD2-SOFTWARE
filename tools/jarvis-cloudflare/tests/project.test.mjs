@@ -4,13 +4,14 @@ import {DatabaseSync} from 'node:sqlite';
 import {mkdtemp, writeFile, readFile, mkdir, symlink, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
-import worker, {route, digest} from '../worker.mjs';
+import worker, {route, digest, seal} from '../worker.mjs';
 import {automaticAllowed} from '../upgrade-policy.mjs';
 import {projectPath} from '../project-path.mjs';
 import {validateEdits, queueJob, claimJob, finishJob, verifyRunnerToken, AUDIENCE, WORKFLOW} from '../runner.mjs';
 import {applyText, applyEdits, safePath, run} from '../action-runner.mjs';
 import {sourceAllowed, codingRequest} from '../coding.mjs';
 import {ASSETS} from '../assets.mjs';
+import {menuEntries,filterEntries,slashQuery} from '../slash-menu.mjs';
 
 const SHA = 'a'.repeat(40);
 const base = 'https://jarvis-rootcause.rootcause669.workers.dev';
@@ -240,4 +241,53 @@ test('UI exposes accurate full-access controls and allows queueing while offline
   const app = ASSETS['/app.js'].body;
   assert.match(app, /Full project access/);
   assert.doesNotMatch(app, /Autonomous \(bounded preview\)|!r.enabled\|\|!r.connected\|\|busy/);
+});
+
+test('slash menu includes every saved skill, custom skills and supported tools', () => {
+  const entries=menuEntries([{id:'custom-check',title:'My custom check',category:'Engineering'}],[{id:'cloudflare',has_secret:1},{id:'sentry',has_secret:0}]);
+  assert.equal(entries.find(e=>e.skill==='custom-check').title,'My custom check');
+  assert.equal(entries.find(e=>e.id==='tool-command').prefix,'run command: ');
+  assert.ok(entries.some(e=>e.id==='tool-merge'));
+  assert.ok(entries.some(e=>e.connection==='cloudflare'));
+  assert.ok(!entries.some(e=>e.connection==='sentry'));
+  assert.deepEqual(filterEntries(entries,'custom-check').map(e=>e.skill),['custom-check']);
+  assert.equal(filterEntries(entries,'no-such-tool').length,0);
+});
+
+test('slash query detects typing at a word boundary without mistaking repository paths', () => {
+  assert.deepEqual(slashQuery('/'),{query:'',start:0,end:1});
+  assert.deepEqual(slashQuery('Please /debug'),{query:'debug',start:7,end:13});
+  assert.equal(slashQuery('apps/web/src/page.tsx'),null);
+  assert.equal(slashQuery('https://example.com'),null);
+  assert.equal(slashQuery('/debug\n'),null);
+  assert.deepEqual(slashQuery('/debug after',6),{query:'debug',start:0,end:6});
+});
+
+test('authenticated repository reads verify a published branch result', async t => {
+  const {env,db}=await environment(t);
+  const id=crypto.randomUUID(),patch={title:'Published docs',profile:'docs',base_sha:SHA,edits:[{path:'docs/a.md',find:'a',replace:'b'}]};
+  db.prepare('INSERT INTO upgrade_proposals VALUES(?,?,?,?,?)').run(id,patch.title,JSON.stringify(patch),'pending',new Date().toISOString());
+  await queueJob(env,{...patch,proposalId:id,automatic:true});
+  const claims={run_id:'42',run_attempt:'1',workflow_sha:SHA};
+  await claimJob(env,claims);
+  const previous=globalThis.fetch;t.after(()=>{globalThis.fetch=previous;});
+  globalThis.fetch=async(url,options)=>{assert.match(String(url),/git\/ref\/heads\/jarvis\//);assert.equal(options.headers.Authorization,'Bearer scoped-runner-token');return Response.json({object:{sha:'c'.repeat(40)}});};
+  await finishJob(env,claims,{id,status:'published',summary:'Pushed after passing checks.',branch:'jarvis/'+id,commit_sha:'c'.repeat(40),checks:[{name:'git diff --check',exit_code:0}]},{token:'scoped-runner-token'});
+  assert.equal(db.prepare('SELECT status FROM code_jobs').get().status,'published');
+});
+
+test('a connected GitHub integration wakes the runner without exposing its token', async t => {
+  const {env,db}=await environment(t);
+  env.ENCRYPTION_KEY='12'.repeat(32);
+  db.prepare('INSERT INTO integrations VALUES(?,?,?,?)').run('github','{}',await seal('test-repository-token',env.ENCRYPTION_KEY),new Date().toISOString());
+  const previous=globalThis.fetch;t.after(()=>{globalThis.fetch=previous;});let dispatched=false;
+  globalThis.fetch=async(url,options)=>{
+    assert.equal(options.headers.Authorization,'Bearer test-repository-token');
+    if(String(url).endsWith('/commits/main'))return Response.json({sha:SHA});
+    assert.ok(String(url).endsWith('/actions/workflows/jarvis-code-runner.yml/dispatches'));
+    assert.equal(options.method,'POST');dispatched=true;return new Response(null,{status:204});
+  };
+  const data=await(await route(request('run command: git status'),env)).json();
+  assert.equal(dispatched,true);
+  assert.ok(!JSON.stringify(data).includes('test-repository-token'));
 });

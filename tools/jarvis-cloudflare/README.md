@@ -18,6 +18,12 @@ modes remain available, as does the pause switch.
 
 Examples in chat:
 
+Type `/` in the chat composer (or click its `/` button) to browse every saved
+skill, custom skills, project tools, workspaces and connected provider tools.
+Keep typing to filter, use the arrow keys to move, Enter or Tab to choose, and
+Escape to close. Selecting an execution tool fills the message; it does not
+execute anything until you send it.
+
 * `Fix the login error in apps/web/src/...`
 * `Run the web tests`
 * `run command: git status --short`
@@ -46,6 +52,11 @@ files may require additional permissions. For those operations, configure the
 optional `JARVIS_GITHUB_TOKEN` repository secret with access only to this repository
 and Contents, Pull requests, Actions and Workflows write permissions. The workflow
 uses that token when present. Never paste its value into chat.
+
+When a GitHub credential is connected in Jarvis's encrypted integration, new jobs
+also dispatch the runner immediately. Without it, scheduled polling still works.
+Result callbacks authenticate repository verification with the runner's
+short-lived repository token; the callback does not store that token.
 
 Cloudflare and other provider credentials belong in the deployment workflow's
 secrets. Existing encrypted read-only business integrations remain read-only.

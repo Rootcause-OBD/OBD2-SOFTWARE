@@ -49,6 +49,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.JARVIS_GITHUB_TOKEN || github.token }}
           NEXT_TELEMETRY_DISABLED: '1'
+          CI: '1'
       - name: Stop test infrastructure
         if: always() && steps.claim.outputs.has_job == 'true'
         run: docker compose -f infra/docker-compose.yml down --remove-orphans

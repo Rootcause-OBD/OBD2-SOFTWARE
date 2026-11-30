@@ -48,7 +48,7 @@ export async function claimJob(env,claims){
  const job=await q(env,"UPDATE code_jobs SET status='running',started_at=?,run_id=?,run_attempt=?,lease_until=? WHERE id=(SELECT id FROM code_jobs WHERE status='queued' ORDER BY created_at LIMIT 1) AND status='queued' AND EXISTS(SELECT 1 FROM upgrade_control WHERE id=1 AND paused=0) AND NOT EXISTS(SELECT 1 FROM code_jobs WHERE status='running') RETURNING *",now(),claims.run_id,claims.run_attempt,Date.now()+50*60*1000).first();
  return {job:job?visibleJob(job):null};
 }
-export async function finishJob(env,claims,body){
+export async function finishJob(env,claims,body,{token=''}={}){
  if(typeof body.id!=='string'||!['passed','published','failed'].includes(body.status)||typeof body.summary!=='string'||body.summary.length>2500||!Array.isArray(body.checks)||body.checks.length>40)fail(400,'Invalid runner result.');
  const job=await q(env,'SELECT * FROM code_jobs WHERE id=?',body.id).first();if(!job||job.status!=='running'||job.run_id!==claims.run_id||job.run_attempt!==claims.run_attempt||job.lease_until<Date.now())fail(409,'This run does not own an active job.');
  const checks=body.checks.map(c=>({name:String(c.name).slice(0,180),exit_code:Number.isInteger(c.exit_code)?c.exit_code:-1}));
@@ -57,8 +57,8 @@ export async function finishJob(env,claims,body){
  let branch=null,pr=null,commit=null;
  if(body.status==='published'){
   branch='jarvis/'+job.id;if(job.kind!=='patch'||body.branch!==branch||! /^[a-f0-9]{40}$/.test(body.commit_sha||''))fail(400,'Invalid result branch.');
-  const remote=await githubRead('/git/ref/heads/'+branch);if(remote.object?.sha!==body.commit_sha)fail(409,'Published branch revision could not be verified.');commit=body.commit_sha;
-  if(body.pr_url){const match=String(body.pr_url).match(/^https:\/\/github\.com\/fadedyouth987\/OBD2-SOFTWARE\/pull\/(\d+)$/);if(!match)fail(400,'Invalid pull request URL.');const pull=await githubRead('/pulls/'+match[1]);if(pull.head?.ref!==branch||pull.head?.sha!==commit||pull.base?.ref!=='main')fail(409,'Pull request source could not be verified.');pr=body.pr_url;}
+  const remote=await githubRead('/git/ref/heads/'+branch,token);if(remote.object?.sha!==body.commit_sha)fail(409,'Published branch revision could not be verified.');commit=body.commit_sha;
+  if(body.pr_url){const match=String(body.pr_url).match(/^https:\/\/github\.com\/fadedyouth987\/OBD2-SOFTWARE\/pull\/(\d+)$/);if(!match)fail(400,'Invalid pull request URL.');const pull=await githubRead('/pulls/'+match[1],token);if(pull.head?.ref!==branch||pull.head?.sha!==commit||pull.base?.ref!=='main')fail(409,'Pull request source could not be verified.');pr=body.pr_url;}
  }else if(body.status==='passed'&&!['check','command'].includes(job.kind))fail(400,'A code change needs a published branch or a failure result.');
  const updated=await q(env,"UPDATE code_jobs SET status=?,completed_at=?,summary=?,branch=?,pr_url=?,commit_sha=?,checks=? WHERE id=? AND status='running' AND run_id=? AND run_attempt=?",body.status,now(),body.summary,branch,pr,commit,JSON.stringify(checks),job.id,claims.run_id,claims.run_attempt).run();if(!updated.meta.changes)fail(409,'Job already finished.');
  await q(env,'INSERT INTO activity VALUES(?,?,?,?)',crypto.randomUUID(),'code_job',body.status+': '+job.title,now()).run();return {ok:true};

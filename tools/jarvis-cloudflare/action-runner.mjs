@@ -25,7 +25,14 @@ const profiles = {
     ['uv', ['run', 'pytest', '-q'], 'services/ai-worker'],
   ],
   rust: [['cargo', ['test', '--workspace', '--locked']]],
-  mobile: [['bash', ['./gradlew', 'testDebugUnitTest', 'lintDebug'], 'apps/mobile']],
+  mobile: [
+    ['pnpm', ['install', '--frozen-lockfile']],
+    ['pnpm', ['typecheck'], 'packages/core'],
+    ['pnpm', ['test'], 'packages/core'],
+    ['pnpm', ['typecheck'], 'apps/mobile'],
+    ['pnpm', ['test', '--runInBand'], 'apps/mobile'],
+    ['pnpm', ['exec', 'expo', 'export', '--platform', 'android', '--output-dir', 'dist'], 'apps/mobile'],
+  ],
   full: [
     ['just', ['bootstrap']], ['just', ['infra-gate']], ['just', ['lint']],
     ['just', ['test']], ['just', ['build']],
@@ -114,7 +121,7 @@ async function identity() {
 
 async function api(path, body) {
   const r = await fetch(ORIGIN + '/api/runner/' + path, {
-    method: 'POST', headers: {Authorization: 'Bearer ' + await identity(), 'Content-Type': 'application/json'},
+    method: 'POST', headers: {Authorization: 'Bearer ' + await identity(), 'Content-Type': 'application/json', ...(process.env.GH_TOKEN ? {'X-Jarvis-Github-Token': process.env.GH_TOKEN} : {})},
     body: JSON.stringify(body), redirect: 'error', signal: AbortSignal.timeout(30000),
   });
   const data = await r.json();
@@ -154,6 +161,10 @@ async function execute() {
       checks.push({name: 'Owner project command', exit_code: commandResult.code});
       if (commandResult.code !== 0) throw Error('Project command failed with exit code ' + commandResult.code + '. See the Actions log.');
     } else {
+      if (job.profile === 'api') {
+        try { await copyFile(resolve(root, '.env.example'), resolve(root, '.env'), 1); }
+        catch (e) { if (e.code !== 'EEXIST') throw e; }
+      }
       for (const [command, args, subdir] of profiles[job.profile] || []) {
         const check = await run(command, args, {cwd: subdir ? resolve(root, subdir) : root});
         checks.push({name: [command, ...args].join(' '), exit_code: check.code});

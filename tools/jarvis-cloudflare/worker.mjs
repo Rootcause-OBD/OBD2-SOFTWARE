@@ -34,15 +34,23 @@ async function listThreads(env){const list=await rows(env,'SELECT id,title,updat
 async function saveChatMessage(env,id,role,content){const time=now();if(id==='legacy')return run(env,'INSERT INTO messages VALUES (?,?,?,?)',crypto.randomUUID(),role,content,time);const title=content.replace(/\s+/g,' ').trim().slice(0,72)||'New chat';await env.DB.batch([query(env,'INSERT INTO chat_thread_messages (id,thread_id,role,content,created_at) VALUES (?,?,?,?,?)',crypto.randomUUID(),id,role,content,time),query(env,"UPDATE chat_threads SET updated_at=?,title=CASE WHEN title='New chat' AND ?='user' THEN ? ELSE title END WHERE id=?",time,role,title,id)]);}
 
 
+
+async function queueAndWake(env,payload){
+ const job=await queueJob(env,payload);
+ const token=await brainToken(env);
+ if(token){try{const response=await fetch('https://api.github.com/repos/'+REPO+'/actions/workflows/jarvis-code-runner.yml/dispatches',{method:'POST',headers:{Authorization:'Bearer '+token,'User-Agent':'RootCause-Jarvis','Accept':'application/vnd.github+json','Content-Type':'application/json'},body:JSON.stringify({ref:'main'}),redirect:'error',signal:AbortSignal.timeout(15000)});await response.body?.cancel();if(!response.ok)await audit(env,'code_job','Runner dispatch unavailable (HTTP '+response.status+'); queued job awaits scheduled contact.');}catch{await audit(env,'code_job','Runner dispatch unavailable; queued job awaits scheduled contact.');}}
+ return job;
+}
+
 async function proposeChange(env,job){const c=await control(env);const id=crypto.randomUUID();await run(env,'INSERT INTO upgrade_proposals(id,title,payload,status,created_at) VALUES(?,?,?,?,?)',id,job.title,JSON.stringify(job),'pending',now());if(automaticAllowed(c,job))return {id,job:await approveUpgrade(env,id,true)};return {id,job:null};}
-async function approveUpgrade(env,id,auto=false){const p=await first(env,'SELECT * FROM upgrade_proposals WHERE id=?',id);if(!p||p.status!=='pending')fail(409,'Proposal unavailable or already processed.');const c=await control(env);if(c.paused)fail(409,'Upgrade execution is paused.');const job=JSON.parse(p.payload);if(auto&&!automaticAllowed(c,job))fail(409,'Automatic execution not permitted.');return queueJob(env,{...job,proposalId:id,automatic:auto});}
+async function approveUpgrade(env,id,auto=false){const p=await first(env,'SELECT * FROM upgrade_proposals WHERE id=?',id);if(!p||p.status!=='pending')fail(409,'Proposal unavailable or already processed.');const c=await control(env);if(c.paused)fail(409,'Upgrade execution is paused.');const job=JSON.parse(p.payload);if(auto&&!automaticAllowed(c,job))fail(409,'Automatic execution not permitted.');return queueAndWake(env,{...job,proposalId:id,automatic:auto});}
 
 export async function route(req,env,ctx){const url=new URL(req.url),path=url.pathname,method=req.method;
- if(path==='/health')return json({ok:true,version:'3.3.0'});
+ if(path==='/health')return json({ok:true,version:'3.4.0'});
  if(!path.startsWith('/api/')){if(method!=='GET'&&method!=='HEAD')fail(405,'Method not allowed.');const a=ASSETS[path]||(path.startsWith('/dashboard')||path==='/'||path==='/chat'?ASSETS['/index.html']:null);if(!a)fail(404,'Not found.');return new Response(method==='HEAD'?null:a.body,{headers:{'content-type':a.type,'cache-control':'no-cache'}});}
  if((path==='/api/runner/claim'||path==='/api/runner/result')&&method==='POST'){
   const claims=await verifyRunnerToken(req.headers.get('authorization')?.replace(/^Bearer /,''));
-  return json(path.endsWith('/claim')?await claimJob(env,claims):await finishJob(env,claims,await body(req)));
+  return json(path.endsWith('/claim')?await claimJob(env,claims):await finishJob(env,claims,await body(req),{token:req.headers.get('x-jarvis-github-token')||await brainToken(env)}));
  }
  if(method!=='GET'){const origin=req.headers.get('origin');if(origin!==url.origin)fail(403,'This action must come from Jarvis.');if(req.headers.get('x-jarvis-request')!=='1')fail(403,'Missing request confirmation.');}
  if(path==='/api/session'&&method==='GET')return json({authenticated:await signedIn(req,env),setup:!await first(env,'SELECT id FROM owner WHERE id=1')});
@@ -77,7 +85,7 @@ export async function route(req,env,ctx){const url=new URL(req.url),path=url.pat
  if(path==='/api/runner'&&method==='GET')return json(await runnerState(env));
  if(path==='/api/runner/settings'&&method==='POST'){const b=await body(req);if(typeof b.enabled!=='boolean')fail(400,'Choose whether to enable the runner.');await run(env,'UPDATE runner_config SET enabled=? WHERE id=1',b.enabled?1:0);return json({ok:true});}
  if(path==='/api/runner/cancel'&&method==='POST'){const b=await body(req);const result=await run(env,"UPDATE code_jobs SET status='cancelled',completed_at=?,summary='Cancelled by owner before execution.' WHERE id=? AND status='queued'",now(),String(b.id));if(!result.meta.changes)fail(409,'Only queued jobs can be cancelled here. Stop an active job in GitHub Actions.');return json({ok:true});}
- if(path==='/api/runner/check'&&method==='POST'){const b=await body(req);const commit=await githubRead('/commits/main',await brainToken(env));return json(await queueJob(env,{title:'RootCause '+String(b.profile||'smoke')+' checks',kind:'check',profile:b.profile||'smoke',base_sha:commit.sha}));}
+ if(path==='/api/runner/check'&&method==='POST'){const b=await body(req);const commit=await githubRead('/commits/main',await brainToken(env));return json(await queueAndWake(env,{title:'RootCause '+String(b.profile||'smoke')+' checks',kind:'check',profile:b.profile||'smoke',base_sha:commit.sha}));}
  if(path==='/api/brain'&&method==='GET')return json(await brainState(env));
  if(path==='/api/brain/settings'&&method==='POST'){const b=await body(req);if(typeof b.enabled!=='boolean')fail(400,'Choose whether the brain should be enabled.');await run(env,'UPDATE brain_config SET enabled=?,updated_at=? WHERE id=1',b.enabled?1:0,now());await audit(env,'brain',b.enabled?'Owner enabled RootCause autonomous research and planning.':'Owner paused autonomous research and planning.');return json({ok:true,enabled:b.enabled});}
  if(path==='/api/brain/run'&&method==='POST'){await quota(env,'brain-manual',6,3600);if(!(await first(env,'SELECT enabled FROM brain_config WHERE id=1'))?.enabled)fail(409,'Enable the brain before running a review.');const config=await first(env,'SELECT lease_until FROM brain_control WHERE id=1');if(config?.lease_until>Date.now())fail(409,'A review is already running.');return json(await runBrain(env,{force:true,trigger:'owner',getToken:()=>brainToken(env)}));}
@@ -102,14 +110,14 @@ export async function route(req,env,ctx){const url=new URL(req.url),path=url.pat
   if(commandRequest||mergeRequest||workflowRequest){
    const command=commandRequest?commandRequest[1]:mergeRequest?'gh pr merge '+mergeRequest[1]+' --squash':'gh workflow run '+workflowRequest[1]+' --ref main';
    const revision=await githubRead('/commits/main',await brainToken(env));
-   const job=await queueJob(env,{title:content.replace(/\s+/g,' ').slice(0,180),kind:'command',profile:'project',base_sha:revision.sha,edits:[{command}]});
+   const job=await queueAndWake(env,{title:content.replace(/\s+/g,' ').slice(0,180),kind:'command',profile:'project',base_sha:revision.sha,edits:[{command}]});
    const reply='Queued project command '+job.id+'. GitHub Actions will execute it in the RootCause repository and report its exit status. It has not run yet.';
    await saveChatMessage(env,thread,'user',content);await saveChatMessage(env,thread,'assistant',reply);return json({reply,job,source:null});
   }
   if(!env.AI)fail(503,'AI is not connected. Tasks, memory and playbooks remain available.');await quota(env,'ai:'+now().slice(0,10),30,86400);
   if(!b.connection&&/\b(run|execute)\b.{0,80}\b(tests?|checks|typecheck|build)\b/i.test(content)&&!/\b(fix|implement|change|add|remove|refactor)\b/i.test(content)){
    const profile=/\b(web|website|frontend)\b/i.test(content)?'web':/\b(mobile|android)\b/i.test(content)?'mobile':/\b(api|backend|python)\b/i.test(content)?'api':/\b(rust|cargo|daemon)\b/i.test(content)?'rust':/\b(self.check|smoke)\b/i.test(content)?'smoke':'full';
-   const revision=await githubRead('/commits/main',await brainToken(env));const job=await queueJob(env,{title:'RootCause '+profile+' checks',kind:'check',profile,base_sha:revision.sha});const reply='Queued '+profile+' checks as code job '+job.id+'. The workflow will report results in Code runner. These checks have not run yet.';
+   const revision=await githubRead('/commits/main',await brainToken(env));const job=await queueAndWake(env,{title:'RootCause '+profile+' checks',kind:'check',profile,base_sha:revision.sha});const reply='Queued '+profile+' checks as code job '+job.id+'. The workflow will report results in Code runner. These checks have not run yet.';
    await saveChatMessage(env,thread,'user',content);await saveChatMessage(env,thread,'assistant',reply);return json({reply,job,source:null});
   }
   const [history,tasks,memories]=await Promise.all([threadMessages(env,thread,10),rows(env,"SELECT title,status,priority FROM tasks WHERE status!='done' LIMIT 30"),rows(env,'SELECT title,content FROM memories ORDER BY created_at DESC LIMIT 10')]);
