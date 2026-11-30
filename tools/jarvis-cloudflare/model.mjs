@@ -1,7 +1,18 @@
 import {MODEL} from './catalog.mjs';
+import {unseal} from './credentials.mjs';
+export const OLLAMA_ENDPOINT='https://ollama.com/v1/messages';
+const fail=(status,message)=>{throw Object.assign(Error(message),{status});};
+const savedKey=env=>env.DB?.prepare("SELECT secret FROM integrations WHERE id='ollama'").first();
+export async function modelConfigured(env){return !!(env.OLLAMA_API_KEY||(await savedKey(env))?.secret);}
+async function modelKey(env){
+  if(env.OLLAMA_API_KEY)return env.OLLAMA_API_KEY;
+  const row=await savedKey(env);
+  if(!row?.secret)fail(503,'Connect your Ollama API key in Integrations, then retry or continue this workflow.');
+  try{return await unseal(row.secret,env.ENCRYPTION_KEY);}catch{fail(503,'The saved Ollama key could not be opened. Reconnect Ollama in Integrations.');}
+}
 
-// Keep the runner's provider-neutral transcript; translate only at the AI boundary.
-export function sonnetInput({messages,tools,max_tokens=2000}){
+// Translate the provider-neutral runner transcript to Ollama's Anthropic API.
+export function ollamaInput({messages,tools,max_tokens=2000}){
   const system=messages.filter(m=>m.role==='system').map(m=>m.content).join('\n\n');
   const turns=[];
   for(const message of messages){
@@ -9,10 +20,10 @@ export function sonnetInput({messages,tools,max_tokens=2000}){
     let role=message.role,content;
     if(role==='tool'){
       role='user';content=[{type:'tool_result',tool_use_id:message.tool_call_id,content:message.content||''}];
-    }else if(role==='assistant'&&Array.isArray(message.provider_content)){
-      // Includes signed thinking/progress blocks: do not reconstruct or redact them.
+    }else if(role==='assistant'&&Array.isArray(message.provider_content)&&message.provider_model===MODEL){
       content=message.provider_content;
     }else{
+      // Legacy Sonnet checkpoints retain visible tool evidence, not signed reasoning.
       content=message.content?[{type:'text',text:message.content}]:[];
       for(const call of message.tool_calls||[]){
         const fn=call.function||call;
@@ -23,26 +34,42 @@ export function sonnetInput({messages,tools,max_tokens=2000}){
     if(turns.at(-1)?.role===role)turns.at(-1).content.push(...content);
     else turns.push({role,content:[...content]});
   }
-  return {system,messages:turns,max_tokens,thinking:{type:'between_tools'},output_config:{effort:'medium'},
+  return {model:MODEL,system,messages:turns,max_tokens,stream:false,thinking:{type:'enabled'},output_config:{effort:'low'},
     ...(tools?.length?{tools:tools.map(t=>({name:t.name,description:t.description,input_schema:t.parameters}))}:{})};
 }
 
 export function modelError(error){
-  // Classify provider diagnostics, but never return raw errors that can contain credentials.
   const detail=String(error?.message||error||'');
-  if(/credit|balance|billing|payment|\b402\b|2044|no.*(?:credential|key)|credential.*(?:missing|not found)/i.test(detail))
-    return Object.assign(Error('Claude Sonnet needs AI Gateway credits. Add credits in the Rootcause Cloudflare account, then retry or continue this workflow.'),{status:503});
-  if(/429|rate.?limit|quota/i.test(detail))return Object.assign(Error('Claude Sonnet capacity or quota was reached. Retry or continue when capacity is available.'),{status:503});
-  if(/400|invalid_request|unsupported|schema|tool_use|tool_result/i.test(detail))return Object.assign(Error('Claude Sonnet rejected the model context. The workflow checkpoint is preserved for diagnosis.'),{status:502});
-  return Object.assign(Error('Claude Sonnet is temporarily unavailable. Retry or continue from the saved workflow checkpoint.'),{status:503});
+  const status=error?.providerStatus;
+  if(status===401||status===403)return Object.assign(Error('Ollama rejected the API key. Reconnect Ollama in Integrations with a valid cloud API key.'),{status:503});
+  if(status===402||/credit|balance|billing|payment/i.test(detail))return Object.assign(Error('Ollama Cloud needs available usage or credits. Check your Ollama account, then retry or continue this workflow.'),{status:503});
+  if(status===429||/rate.?limit|quota/i.test(detail))return Object.assign(Error('Ollama Cloud capacity or quota was reached. Retry or continue when capacity is available.'),{status:503});
+  if(status===400||/invalid_request|unsupported|schema|tool_use|tool_result/i.test(detail))return Object.assign(Error('Ollama rejected the model context. The workflow checkpoint is preserved for diagnosis.'),{status:502});
+  if(status===404)return Object.assign(Error('GLM-5.3 is unavailable through Ollama Cloud. Check model access in your Ollama account.'),{status:503});
+  return Object.assign(Error('Ollama Cloud is temporarily unavailable. Retry or continue from the saved workflow checkpoint.'),{status:503});
 }
-
-export async function runModel(env,input){
-  if(!env.AI)throw Object.assign(Error('The Cloudflare AI binding is not connected.'),{status:503});
-  let result;
-  try{result=await env.AI.run(MODEL,sonnetInput(input));}catch(error){throw modelError(error);}
-  // Some gateways return errors in a successful HTTP envelope.
-  if(result?.error||result?.success===false)throw modelError(Error(JSON.stringify(result.error||result.errors||{})));
-  const response=Array.isArray(result?.content)?result.content.filter(b=>b.type==='text').map(b=>b.text).join('\n'):result?.response||'';
-  return {...result,response};
+async function requestOllama(key,input,request){
+  let response;
+  try{response=await request(OLLAMA_ENDPOINT,{method:'POST',headers:{Authorization:'Bearer '+key,'Content-Type':'application/json','anthropic-version':'2023-06-01'},body:JSON.stringify(input),redirect:'manual',signal:AbortSignal.timeout(90000)});}catch{throw modelError(Error('network'));}
+  if(!response.ok){await response.body?.cancel();throw modelError({providerStatus:response.status});}
+  const reader=response.body?.getReader();if(!reader)throw modelError(Error('empty response'));
+  const chunks=[];let size=0;
+  try{while(true){const {done,value}=await reader.read();if(done)break;size+=value.length;if(size>1000000){await reader.cancel();fail(502,'Ollama returned an oversized response.');}chunks.push(value);}}catch(error){if(error.status)throw error;throw modelError(Error('network'));}
+  const bytes=new Uint8Array(size);let offset=0;for(const part of chunks){bytes.set(part,offset);offset+=part.length;}
+  let result;try{result=JSON.parse(new TextDecoder().decode(bytes));}catch{fail(502,'Ollama returned an invalid response.');}
+  if(result.error||result.type==='error')throw modelError(Error(JSON.stringify(result.error||{})));
+  if(!Array.isArray(result.content)||result.type!=='message')fail(502,'Ollama returned an invalid message.');
+  return result;
+}
+export async function inspectOllama(key,request=fetch){
+  if(typeof key!=='string'||!key.trim()||key.length>1000||/[\s\u0000-\u001f]/.test(key))fail(400,'Enter a valid Ollama cloud API key.');
+  await requestOllama(key,ollamaInput({messages:[{role:'user',content:'Connection check. Reply OK only.'}],max_tokens:64}),request);
+  return {provider:'ollama',scope:{model:MODEL},fetchedAt:new Date().toISOString(),result:{model:MODEL,verified:true,tools:'Anthropic-compatible function calling'}};
+}
+export async function runModel(env,input,request=fetch){
+  const key=await modelKey(env);
+  const result=await requestOllama(key,ollamaInput(input),request);
+  if(result.stop_reason==='max_tokens')fail(503,'GLM-5.3 reached the response limit before completing its action. Retry from the saved checkpoint.');
+  const response=result.content.filter(b=>b.type==='text').map(b=>b.text).join('\n');
+  return {...result,response,providerModel:MODEL};
 }

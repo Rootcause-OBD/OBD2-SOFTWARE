@@ -13,11 +13,12 @@ import {sourceAllowed, codingRequest} from '../coding.mjs';
 import {ASSETS} from '../assets.mjs';
 import {menuEntries,filterEntries,slashQuery} from '../slash-menu.mjs';
 import {GSTACK_SCHEMA} from '../gstack-service.mjs';
-import {gstackAI,gstackContext} from '../gstack-service.mjs';
+import {gstackAI,gstackContext,gstackProgress,gstackRuns} from '../gstack-service.mjs';
 import {GSTACK} from '../gstack-catalog.mjs';
-import {findGstackSkill,gstackRequest,normalizeGstackAnswer} from '../gstack-protocol.mjs';
+import {findGstackSkill,gstackRequest,normalizeGstackAnswer,validatePlan} from '../gstack-protocol.mjs';
+import {projectTool} from '../project-tools.mjs';
 import {runGstack,redactGstack,boundedGstackContext} from '../gstack-agent.mjs';
-import {sonnetInput,runModel,modelError} from '../model.mjs';
+import {ollamaInput,runModel,modelError,modelConfigured,OLLAMA_ENDPOINT} from '../model.mjs';
 import {MODEL} from '../catalog.mjs';
 
 const SHA = 'a'.repeat(40);
@@ -37,7 +38,7 @@ async function environment(t, {mode = 'autonomous', paused = 0} = {}) {
     CREATE TABLE messages(id TEXT,role TEXT,content TEXT,created_at TEXT);
     CREATE TABLE tasks(id TEXT,title TEXT,status TEXT,priority TEXT,created_at TEXT);
     CREATE TABLE memories(id TEXT,title TEXT,content TEXT,created_at TEXT);
-    CREATE TABLE integrations(id TEXT,config TEXT,secret TEXT,updated_at TEXT);
+    CREATE TABLE integrations(id TEXT PRIMARY KEY,config TEXT,secret TEXT,updated_at TEXT);
     CREATE TABLE repo_snapshot(id INTEGER PRIMARY KEY,repo TEXT,head_sha TEXT,snapshot TEXT,captured_at TEXT);
     CREATE TABLE repo_documents(path TEXT PRIMARY KEY,sha TEXT,commit_sha TEXT,url TEXT,content TEXT,captured_at TEXT);
     INSERT INTO runner_config VALUES(1,1,NULL,NULL,NULL);
@@ -51,7 +52,7 @@ async function environment(t, {mode = 'autonomous', paused = 0} = {}) {
     async all() { return {results: db.prepare(sql).all(...params)}; },
     async run() { return {meta: {changes: Number(db.prepare(sql).run(...params).changes)}}; },
   });
-  const env = {DB: {prepare: sql => wrap(sql), async batch(statements) {
+  const env = {OLLAMA_API_KEY:'test-only-ollama-key',DB: {prepare: sql => wrap(sql), async batch(statements) {
     db.exec('BEGIN');
     try { const results = []; for (const statement of statements) results.push(await statement.run()); db.exec('COMMIT'); return results; }
     catch (e) { db.exec('ROLLBACK'); throw e; }
@@ -66,16 +67,22 @@ function request(message, {authenticated = true, origin = base} = {}) {
   }, body: JSON.stringify({message})});
 }
 
-function github(t) {
+function github(t,modelReply) {
   const previous = globalThis.fetch;
   t.after(() => { globalThis.fetch = previous; });
-  globalThis.fetch = async url => {
+  globalThis.fetch = async (url,options) => {
+    if(url===OLLAMA_ENDPOINT&&modelReply)return Response.json({type:'message',...await modelReply(JSON.parse(options.body),options)});
     assert.ok(String(url).startsWith('https://api.github.com/repos/fadedyouth987/OBD2-SOFTWARE/'));
     if (String(url).includes('/commits/')) return Response.json({sha: SHA});
     if (String(url).includes('/git/trees/')) return Response.json({tree: [{type: 'blob', path: 'docs/example.md', sha: 'b'.repeat(40), size: 14}]});
     if (String(url).includes('/git/blobs/')) return Response.json({encoding: 'base64', content: btoa('Original text\n')});
     throw Error('Unexpected GitHub request: ' + url);
   };
+}
+
+function ollama(t,handler){
+  const previous=globalThis.fetch;t.after(()=>{globalThis.fetch=previous;});
+  globalThis.fetch=async(url,options)=>{assert.equal(url,OLLAMA_ENDPOINT);return handler(JSON.parse(options.body),options);};
 }
 
 test('full project access covers owner code requests; other modes preserve their limits', () => {
@@ -196,13 +203,12 @@ test('merge requests translate only explicit owner PR numbers into commands', as
 });
 
 test('implementation chat reads current source and queues concrete edits in full mode', async t => {
-  const {env, db} = await environment(t); github(t);
-  env.AI = {async run(model, args) {
-    assert.equal(model,MODEL);
+  const {env, db} = await environment(t); github(t,args=>{
+    assert.equal(args.model,MODEL);
     assert.match(args.system, /CAN queue your concrete edits/);
     assert.match(args.system, /Original text/);
     return {content:[{type:'text',text:JSON.stringify({reply: 'Prepared the requested change.', title: 'Correct example', profile: 'docs', edits: [{path: 'docs/example.md', find: 'Original text', replace: 'Corrected text'}]})}]};
-  }};
+  });
   const data = await (await route(request('Fix docs/example.md'), env)).json();
   assert.equal(data.job.status, 'queued');
   assert.equal(db.prepare('SELECT status FROM upgrade_proposals').get().status, 'queued');
@@ -211,8 +217,7 @@ test('implementation chat reads current source and queues concrete edits in full
 });
 
 test('manual implementation still saves a reviewable proposal', async t => {
-  const {env, db} = await environment(t, {mode: 'manual'}); github(t);
-  env.AI = {async run() { return {response: JSON.stringify({reply: 'Prepared.', title: 'Correct example', profile: 'docs', edits: [{path: 'docs/example.md', find: 'Original text', replace: 'Corrected text'}]})}; }};
+  const {env, db} = await environment(t, {mode: 'manual'}); github(t,()=>({content:[{type:'text',text:JSON.stringify({reply: 'Prepared.', title: 'Correct example', profile: 'docs', edits: [{path: 'docs/example.md', find: 'Original text', replace: 'Corrected text'}]})}]}));
   const data = await (await route(request('Fix docs/example.md'), env)).json();
   assert.equal(data.job, null);
   assert.equal(db.prepare('SELECT status FROM upgrade_proposals').get().status, 'pending');
@@ -346,7 +351,7 @@ test('gstack jobs require full project access and retain reports in the originat
   const job=await queueJob(env,{title:'gstack review',kind:'gstack',profile:'gstack',base_sha:SHA,edits:[{skill:'review',message:'Inspect authentication',thread:'legacy'}]});
   const claims={run_id:'42',run_attempt:'1',workflow_sha:SHA};await claimJob(env,claims);
   await assert.rejects(gstackAI(env,{...claims,run_id:'43'},{id:job.id,messages:[{role:'user',content:'task'}]}),/does not own/);
-  env.AI={async run(model,input){assert.equal(model,MODEL);assert.ok(input.tools.some(x=>x.name==='Bash'&&x.input_schema));assert.ok(input.messages.every(m=>Array.isArray(m.content)));assert.equal(input.messages.at(-1).content[0].type,'tool_result');assert.equal(input.temperature,undefined);return {content:[{type:'text',text:'What is the intended behavior?'}]};}};
+  ollama(t,input=>{assert.equal(input.model,MODEL);assert.ok(input.tools.some(x=>x.name==='Bash'&&x.input_schema));assert.ok(input.messages.every(m=>Array.isArray(m.content)));assert.equal(input.messages.at(-1).content[0].type,'tool_result');assert.equal(input.temperature,undefined);return Response.json({type:'message',content:[{type:'text',text:'What is the intended behavior?'}]});});
   assert.match((await gstackAI(env,claims,{id:job.id,messages:[{role:'user',content:'task'},{role:'assistant',content:null,tool_calls:[{id:'read',function:{name:'Read',arguments:'{}'}}]},{role:'tool',tool_call_id:'read',content:'source'}]})).content,/intended/);
   await finishJob(env,claims,{id:job.id,status:'needs_input',summary:'Owner input needed',checks:[{name:'gstack revision',exit_code:0}],report:'Which environment?',messages:[{role:'user',content:'Inspect authentication'}],files:[]});
   assert.equal(db.prepare('SELECT status FROM gstack_runs').get().status,'needs_input');
@@ -363,7 +368,7 @@ test('gstack cannot resume someone else\'s conversation or bypass model-call bud
   const job=await queueJob(env,{title:'gstack budget',kind:'gstack',profile:'gstack',base_sha:SHA,edits:[{skill:'review',message:'Inspect',thread:'legacy'}]});
   const claims={run_id:'42',run_attempt:'1',workflow_sha:SHA};await claimJob(env,claims);
   db.prepare('INSERT INTO limits VALUES(?,?,?)').run('gstack-job:'+job.id,24,9999999999);
-  env.AI={run(){throw Error('Over-budget inference must not run.');}};
+  ollama(t,()=>{throw Error('Over-budget inference must not run.');});
   await assert.rejects(gstackAI(env,claims,{id:job.id,messages:[{role:'user',content:'task'}]}),/budget/);
   db.exec("UPDATE upgrade_control SET mode='manual'");
   await assert.rejects(queueJob(env,{title:'gstack blocked',kind:'gstack',profile:'gstack',base_sha:SHA,edits:[{skill:'review',message:'Inspect',thread:'legacy'}]}),/Full project access/);
@@ -413,24 +418,25 @@ test('gstack questions use their own workflow budget rather than exhausting ordi
   assert.equal(resumed.status,'queued');
 });
 
-test('Sonnet translates parallel tool results and retains signed assistant blocks unchanged',async()=>{
+test('Ollama translates parallel tool results and retains its assistant blocks unchanged',async()=>{
   const blocks=[{type:'thinking',thinking:'',signature:'opaque-signed-progress'},{type:'tool_use',id:'read1',name:'Read',input:{path:'README.md'}},{type:'tool_use',id:'bash1',name:'Bash',input:{command:'git status --short'}}];
   const answer=normalizeGstackAnswer({content:blocks,stop_reason:'tool_use'});
   assert.equal(answer.calls.length,2);assert.equal(answer.providerContent,blocks);
-  const input=sonnetInput({messages:[{role:'system',content:'Stable instructions'},{role:'user',content:'Review the source'},{role:'assistant',content:null,provider_content:answer.providerContent},{role:'tool',tool_call_id:'read1',content:'read evidence'},{role:'tool',tool_call_id:'bash1',content:'clean'}],tools:[{name:'Read',description:'Read source',parameters:{type:'object',properties:{}}}]});
+  const input=ollamaInput({messages:[{role:'system',content:'Stable instructions'},{role:'user',content:'Review the source'},{role:'assistant',content:null,provider_content:answer.providerContent,provider_model:MODEL},{role:'tool',tool_call_id:'read1',content:'read evidence'},{role:'tool',tool_call_id:'bash1',content:'clean'}],tools:[{name:'Read',description:'Read source',parameters:{type:'object',properties:{}}}]});
   assert.equal(input.system,'Stable instructions');assert.deepEqual(input.messages[1].content,blocks);
   assert.deepEqual(input.messages[2].content.map(b=>b.tool_use_id),['read1','bash1']);
   assert.equal(input.tools[0].input_schema.type,'object');assert.equal(input.temperature,undefined);
-  assert.deepEqual(input.thinking,{type:'between_tools'});
-  const reply=await runModel({AI:{async run(model,body){assert.equal(model,'anthropic/claude-sonnet-5.5');assert.equal(body.messages[0].role,'user');return {content:[{type:'text',text:'Verified answer'}],stop_reason:'end_turn'};}}},{messages:[{role:'user',content:'Hello'}]});
+  assert.deepEqual(input.thinking,{type:'enabled'});assert.equal(input.output_config.effort,'low');
+  const reply=await runModel({OLLAMA_API_KEY:'test-only-key'},{messages:[{role:'user',content:'Hello'}]},async(url,options)=>{const body=JSON.parse(options.body);assert.equal(url,OLLAMA_ENDPOINT);assert.equal(options.headers.Authorization,'Bearer test-only-key');assert.equal(options.redirect,'manual');assert.equal(body.model,'glm-5.3');assert.equal(body.messages[0].role,'user');return Response.json({type:'message',content:[{type:'text',text:'Verified answer'}],stop_reason:'end_turn'});});
   assert.equal(reply.response,'Verified answer');
 });
 
-test('Sonnet never runs a truncated tool action and exposes safe actionable provider errors',async()=>{
+test('Ollama never runs a truncated tool action and exposes safe actionable provider errors',async()=>{
   assert.throws(()=>normalizeGstackAnswer({content:[{type:'tool_use',id:'w',name:'Write',input:{path:'a.ts',content:'partial'}}],stop_reason:'max_tokens'}),/response limit/);
   const error=modelError(Error('HTTP 402 insufficient credit secret=do-not-echo'));
-  assert.equal(error.status,503);assert.match(error.message,/AI Gateway credits/);assert.doesNotMatch(error.message,/do-not-echo/);
-  await assert.rejects(runModel({AI:{async run(){return {error:{message:'insufficient balance'}};}}},{messages:[{role:'user',content:'task'}]}),/credits/);
+  assert.equal(error.status,503);assert.match(error.message,/Ollama Cloud/);assert.doesNotMatch(error.message,/do-not-echo/);
+  await assert.rejects(runModel({OLLAMA_API_KEY:'test-only-key'},{messages:[{role:'user',content:'task'}]},async()=>Response.json({error:{message:'insufficient balance'}})),/credits/);
+  await assert.rejects(runModel({OLLAMA_API_KEY:'test-only-key'},{messages:[{role:'user',content:'task'}]},async()=>Response.json({type:'message',content:[{type:'tool_use',id:'partial',name:'Write',input:{}}],stop_reason:'max_tokens'})),/response limit/);
 });
 
 test('gstack compaction preserves the original task, latest answer and complete tool groups',()=>{
@@ -445,10 +451,98 @@ test('gstack compaction preserves the original task, latest answer and complete 
 });
 
 test('gstack provider funding failures leave a resumable workflow with its original task',async t=>{
-  const root=await mkdtemp(join(tmpdir(),'jarvis-sonnet-funding-'));t.after(()=>rm(root,{recursive:true,force:true}));
+  const root=await mkdtemp(join(tmpdir(),'jarvis-ollama-funding-'));t.after(()=>rm(root,{recursive:true,force:true}));
   const runtime=join(root,'runtime'),repo=join(root,'repo');await mkdir(join(runtime,'review'),{recursive:true});await mkdir(repo);await writeFile(join(runtime,'review/SKILL.md'),'Read actual source.');
-  const api=async path=>{if(path==='gstack/context')return {messages:[],files:[]};throw Error('Jarvis runner: HTTP 503 Claude Sonnet needs AI Gateway credits.');};
+  const api=async path=>{if(path==='gstack/context')return {messages:[],files:[]};throw Error('Jarvis runner: HTTP 503 Ollama Cloud needs available usage or credits.');};
   const runner=async(cmd,args)=>({code:0,output:cmd==='git'&&args.includes('rev-parse')?GSTACK.revision:cmd==='git'?'':'SESSION_ID: fixture\nTEL_START: 1\n'});
   const outcome=await runGstack({job:{id:'funding',base_sha:SHA,edits:[{skill:'review',message:'Review authentication'}]},root:repo,api,run:runner,safePath,runtimeRoot:runtime});
-  assert.equal(outcome.status,'needs_input');assert.match(outcome.report,/AI Gateway credits/);assert.ok(outcome.messages.some(m=>m.content?.includes('Owner task: Review authentication')));assert.equal(outcome.toolsRun.length,0);
+  assert.equal(outcome.status,'needs_input');assert.match(outcome.report,/Ollama Cloud/);assert.ok(outcome.messages.some(m=>m.content?.includes('Owner task: Review authentication')));assert.equal(outcome.toolsRun.length,0);
+});
+
+test('legacy Sonnet checkpoints transfer visible evidence without foreign signed thinking',()=>{
+  const input=ollamaInput({messages:[{role:'user',content:'Review source'},{role:'assistant',content:'Reading source',tool_calls:[{id:'read1',function:{name:'Read',arguments:'{"path":"a.ts"}'}}],provider_content:[{type:'thinking',thinking:'',signature:'foreign-sonnet-signature'},{type:'tool_use',id:'read1',name:'Read',input:{path:'a.ts'}}]},{role:'tool',tool_call_id:'read1',content:'Actual source'}]});
+  assert.doesNotMatch(JSON.stringify(input),/foreign-sonnet-signature/);
+  assert.equal(input.messages[1].content[1].id,'read1');assert.equal(input.messages[2].content[0].content,'Actual source');
+});
+
+test('owner can verify, encrypt and remove an Ollama key without exposing it',async t=>{
+  const {env,db}=await environment(t);delete env.OLLAMA_API_KEY;env.ENCRYPTION_KEY='ab'.repeat(32);
+  const key='test-only-saved-ollama-key';let requests=0;
+  ollama(t,(body,options)=>{requests++;assert.equal(options.headers.Authorization,'Bearer '+key);assert.equal(body.model,MODEL);return Response.json({type:'message',content:[{type:'text',text:'OK'}],stop_reason:'end_turn'});});
+  const ownerRequest=(path,body,authenticated=true)=>new Request(base+path,{method:'POST',headers:{'Content-Type':'application/json',Origin:base,'X-Jarvis-Request':'1',...(authenticated?{Cookie:'__Host-jarvis=owner-session'}:{})},body:JSON.stringify(body)});
+  assert.equal(await modelConfigured(env),false);
+  await assert.rejects(route(ownerRequest('/api/connections',{id:'ollama',secret:key},false),env),/Sign in/);assert.equal(requests,0);
+  const saved=await(await route(ownerRequest('/api/connections',{id:'ollama',secret:key}),env)).json();
+  assert.equal(saved.result.verified,true);assert.doesNotMatch(JSON.stringify(saved),new RegExp(key));
+  const row=db.prepare("SELECT secret FROM integrations WHERE id='ollama'").get();assert.notEqual(row.secret,key);assert.equal(await modelConfigured(env),true);
+  assert.equal((await runModel(env,{messages:[{role:'user',content:'Hello'}]})).response,'OK');
+  assert.equal(requests,2);
+  await route(ownerRequest('/api/connections/disconnect',{id:'ollama'}),env);assert.equal(await modelConfigured(env),false);
+  await assert.rejects(runModel(env,{messages:[{role:'user',content:'Hello'}]}),/Connect your Ollama API key/);assert.equal(requests,2);
+});
+
+test('bad Ollama credentials do not replace an existing encrypted connection',async t=>{
+  const {env,db}=await environment(t);delete env.OLLAMA_API_KEY;env.ENCRYPTION_KEY='ab'.repeat(32);
+  db.prepare('INSERT INTO integrations VALUES(?,?,?,?)').run('ollama','{}',await seal('existing-key',env.ENCRYPTION_KEY),'now');
+  const old=db.prepare('SELECT secret FROM integrations').get().secret;
+  ollama(t,()=>new Response('must-not-echo-secret',{status:401}));
+  const req=new Request(base+'/api/connections',{method:'POST',headers:{'Content-Type':'application/json',Origin:base,'X-Jarvis-Request':'1',Cookie:'__Host-jarvis=owner-session'},body:JSON.stringify({id:'ollama',secret:'invalid-test-key'})});
+  await assert.rejects(route(req,env),error=>error.status===503&&/Ollama rejected the API key/.test(error.message)&&!/must-not-echo/.test(error.message));
+  assert.equal(db.prepare('SELECT secret FROM integrations').get().secret,old);
+});
+
+test('agent slash command queues the real tool loop and appears in the tool menu',async t=>{
+  const {env,db}=await environment(t);github(t);
+  const result=await(await route(request('/agent Add a project feature and test it'),env)).json();
+  assert.equal(result.gstack.skill,'gstack');assert.equal(db.prepare('SELECT kind FROM code_jobs').get().kind,'gstack');
+  assert.ok(menuEntries().some(e=>e.prefix==='/agent '));
+  assert.equal(gstackRequest('/code inspect this project').skill,'gstack');
+});
+
+test('project search excludes secrets and exact edits reject ambiguous matches and traversal',async t=>{
+  const root=await mkdtemp(join(tmpdir(),'jarvis-project-tools-'));t.after(()=>rm(root,{recursive:true,force:true}));
+  await writeFile(join(root,'source.ts'),'const answer = 42;\n');await writeFile(join(root,'.env'),'TOP_SECRET=42\n');await writeFile(join(root,'duplicate.ts'),'same same\n');
+  const options={root,safePath,clean:redactGstack,command:(cmd,args)=>run(cmd,args,{cwd:root,capture:true,captureError:true})};
+  const files=await projectTool('ListFiles',{},options);assert.ok(files.files.includes('source.ts'));assert.ok(!files.files.includes('.env'));
+  const search=await projectTool('SearchText',{pattern:'42'},options);assert.deepEqual(search.matches.map(m=>m.path),['source.ts']);assert.equal(search.matches[0].line,1);
+  await projectTool('Edit',{path:'source.ts',find:'answer = 42',replace:'answer = 43'},options);assert.match(await readFile(join(root,'source.ts'),'utf8'),/43/);
+  await assert.rejects(projectTool('Edit',{path:'duplicate.ts',find:'same',replace:'different'},options),/exactly once/);
+  await assert.rejects(projectTool('ListFiles',{path:'../'},options),/Unsupported/);
+  await assert.rejects(projectTool('Edit',{path:'.env',find:'42',replace:'43'},options),/Unsupported/);
+});
+
+test('agent task plans persist through progress, chat polling and saved workflow continuation',async t=>{
+  const {env}=await environment(t);
+  const plan=[{step:'Inspect actual source',status:'completed'},{step:'Implement and test',status:'in_progress'}];
+  assert.deepEqual(validatePlan(plan),plan);assert.throws(()=>validatePlan([{step:'a',status:'in_progress'},{step:'b',status:'in_progress'}]),/at most one/);
+  const job=await queueJob(env,{title:'agent plan',kind:'gstack',profile:'gstack',base_sha:SHA,edits:[{skill:'gstack',message:'Implement feature',thread:'legacy'}]});
+  const claims={run_id:'42',run_attempt:'1',workflow_sha:SHA};await claimJob(env,claims);
+  const messages=[{role:'system',content:'Stable instructions',plan},{role:'user',content:'Implement feature'}];
+  await gstackProgress(env,claims,{id:job.id,messages,files:[]});assert.deepEqual((await gstackRuns(env,'legacy'))[0].plan,plan);
+  await finishJob(env,claims,{id:job.id,status:'needs_input',summary:'Owner question',checks:[],report:'Which environment?',messages,files:[]});
+  const next=await queueJob(env,{title:'agent answer',kind:'gstack',profile:'gstack',base_sha:SHA,edits:[{skill:'gstack',message:'Staging',thread:'legacy',resume:job.id}]});
+  const nextClaims={...claims,run_id:'43'};await claimJob(env,nextClaims);assert.deepEqual((await gstackContext(env,nextClaims,{id:next.id})).plan,plan);
+});
+
+test('Ollama bounds provider responses and retains safe authentication and rate-limit errors',async()=>{
+  const input={messages:[{role:'user',content:'Hello'}]},env={OLLAMA_API_KEY:'test-only-key'};
+  await assert.rejects(runModel(env,input,async()=>new Response('x'.repeat(1000001))),/oversized/);
+  await assert.rejects(runModel(env,input,async()=>new Response('raw secret diagnostic',{status:429})),error=>error.status===503&&/quota/.test(error.message)&&!/raw secret/.test(error.message));
+  await assert.rejects(runModel({},input,()=>{throw Error('must not run');}),/Connect your Ollama API key/);
+});
+
+test('the coding agent performs exact edits and checkpoints its published plan',async t=>{
+  const root=await mkdtemp(join(tmpdir(),'jarvis-agent-edit-'));t.after(()=>rm(root,{recursive:true,force:true}));
+  const runtime=join(root,'runtime'),repo=join(root,'repo');await mkdir(join(runtime,'review'),{recursive:true});await mkdir(repo);await writeFile(join(runtime,'review/SKILL.md'),'Inspect and fix source.');await writeFile(join(repo,'source.ts'),'const answer = 42;\n');
+  let calls=0;const progress=[];
+  const api=async(path,body)=>{
+    if(path==='gstack/context')return {messages:[],files:[]};
+    if(path==='gstack/progress'){progress.push(body);return {ok:true};}
+    calls++;if(calls===1)return {calls:[{id:'plan',name:'UpdatePlan',arguments:{steps:[{step:'Fix the source',status:'in_progress'}]}},{id:'edit',name:'Edit',arguments:{path:'source.ts',find:'answer = 42',replace:'answer = 43'}}]};
+    assert.match(JSON.stringify(body.messages),/edited/);
+    return {content:'Changed the source; external checks were not requested in this fixture.',calls:[]};
+  };
+  const runner=async(cmd,args)=>({code:0,output:cmd==='git'&&args.includes('rev-parse')?GSTACK.revision:cmd==='git'?'':'SESSION_ID: fixture\nTEL_START: 1\n'});
+  const result=await runGstack({job:{id:'agent-edit',base_sha:SHA,edits:[{skill:'review',message:'Fix answer in source.ts'}]},root:repo,api,run:runner,safePath,runtimeRoot:runtime});
+  assert.equal(result.status,'passed');assert.equal(progress[0].messages[0].plan[0].step,'Fix the source');assert.match(result.files[0].content,/43/);assert.match(await readFile(join(repo,'source.ts'),'utf8'),/43/);
 });

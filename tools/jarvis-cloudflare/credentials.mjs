@@ -1,0 +1,4 @@
+const enc=new TextEncoder();
+const hex=a=>Array.from(new Uint8Array(a),b=>b.toString(16).padStart(2,'0')).join('');
+export async function seal(value,secret){const key=await crypto.subtle.importKey('raw',Uint8Array.from(secret.match(/../g),x=>parseInt(x,16)),{name:'AES-GCM'},false,['encrypt']);const iv=crypto.getRandomValues(new Uint8Array(12));const data=await crypto.subtle.encrypt({name:'AES-GCM',iv},key,enc.encode(value));return hex(iv)+'.'+hex(data);}
+export async function unseal(value,secret){const [iv,data]=value.split('.');const from=s=>Uint8Array.from(s.match(/../g),x=>parseInt(x,16));const key=await crypto.subtle.importKey('raw',from(secret),{name:'AES-GCM'},false,['decrypt']);return new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:from(iv)},key,from(data)));}

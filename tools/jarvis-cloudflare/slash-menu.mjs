@@ -1,5 +1,6 @@
 export function menuEntries(skills = [], integrations = []) {
   const tools = [
+    ['agent', 'Coding agent', 'Find files, plan, edit and test a multi-step project task', '/agent '],
     ['fix', 'Fix or implement code', 'Prepare and execute a repository change', 'Fix '],
     ['command', 'Run project command', 'Execute an explicit command in RootCause', 'run command: '],
     ['web-tests', 'Run web checks', 'Types, tests, lint and build', 'Run web tests'],
@@ -17,7 +18,7 @@ export function menuEntries(skills = [], integrations = []) {
   ].map(([page, title]) => ({id: 'workspace-' + page, title, description: 'Open ' + title.toLowerCase(), page, kind: 'workspace', group: 'Workspaces'}));
   const ordered=[...skills.filter(s=>s.origin==='gstack'),...skills.filter(s=>s.origin!=='gstack')];
   return [...tools, ...ordered.map(skill => ({id: 'skill-' + skill.id, skill: skill.id, title: skill.title, command:skill.command, ...(skill.origin==='gstack'?{prefix:'/'+skill.command+' '}:{}), description:skill.origin==='gstack'?(skill.requires?'Requires: '+skill.requires:skill.description):(skill.category || 'Custom skill'), kind: 'skill', group: skill.origin==='gstack'?'gstack':'Skills'})), ...workspaces,
-    ...integrations.filter(i => i.has_secret && !['github', 'stripe'].includes(i.id)).map(i => ({id: 'connection-' + i.id, connection: i.id, title: i.id.replace(/-/g, ' '), description: 'Review connected provider evidence', prefix: 'Review the connected ' + i.id + ' evidence.', kind: 'connection', group: 'Connections'}))];
+    ...integrations.filter(i => i.has_secret && !['github', 'stripe', 'ollama'].includes(i.id)).map(i => ({id: 'connection-' + i.id, connection: i.id, title: i.id.replace(/-/g, ' '), description: 'Review connected provider evidence', prefix: 'Review the connected ' + i.id + ' evidence.', kind: 'connection', group: 'Connections'}))];
 }
 
 export function slashQuery(value, caret = value.length) {

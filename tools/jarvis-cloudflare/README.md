@@ -54,12 +54,15 @@ and `/gstack-review` are accepted too. `/build-check` maps to this version's
 These are executable workflows: GitHub Actions installs the pinned gstack runtime
 and its CLIs, runs `gstack-skill-start`, and provides real Bash, Read, Write, Skill,
 AskUserQuestion and bounded specialist Agent tools. The runner reads the actual
-upstream instructions and referenced sections. Claude Sonnet 5.5 drives chat,
-planning and the gstack loop through the existing Cloudflare AI binding using
-`anthropic/claude-sonnet-5.5`. This uses Cloudflare AI Gateway credits, separately
-from a Claude subscription. Add credits to the Rootcause account's AI Gateway
-dashboard before use; the integration does not purchase credits or enable top-ups.
-There is no fallback to Llama when Sonnet is unavailable.
+upstream instructions and referenced sections. GLM-5.3 drives chat, planning and
+the gstack loop through Ollama Cloud's `https://ollama.com/v1/messages` endpoint.
+In **Integrations → Ollama Cloud**, create an API key at
+<https://ollama.com/settings/keys> and use **Verify & save**. This makes one small
+inference request to verify model access before encrypting the key in the existing
+owner-only integration store. Keys are never returned to the browser or runner.
+The optional `OLLAMA_API_KEY` Worker secret takes precedence over a saved key.
+Ollama account usage/credits apply; Cloudflare AI Gateway credits and Claude
+subscriptions are not used. There is no silent fallback to another provider.
 Browser work uses gstack's headless browser on the runner, with a fresh session.
 
 Reports appear automatically in the same chat. A workflow question pauses the
@@ -68,18 +71,37 @@ at the original source revision. Source changes run the corresponding platform
 checks before the runner publishes a review branch. A run is limited to 24 model
 calls, 40 changed text files and a 180KB checkpoint. The separate gstack daily
 model budget is 96 calls across up to four new workflows; answers and continuations
-do not consume another new-workflow allowance. Cloudflare platform quotas also apply. Normal chat's
+do not consume another new-workflow allowance. Ollama account limits also apply. Normal chat's
 30-request limit is unchanged. Telemetry and automatic upstream updates are off.
 
-The Sonnet adapter translates parallel tool calls/results to Anthropic Messages
-and preserves native signed progress blocks during ordinary tool round trips.
+The Ollama adapter translates parallel tool calls/results to Anthropic Messages
+and preserves the current model's native blocks during ordinary tool round trips.
+Legacy Sonnet checkpoints retain visible text/tool evidence and discard foreign
+signed reasoning when moved to Ollama.
 Compaction retains the original task and latest owner answer, keeps complete
 tool exchanges, and clears stale signed reasoning when the conversation prefix
 changes. Resumption rebuilds the host instructions and resets signed reasoning
 while preserving source evidence and saved edits. Runner inference requests allow
 up to two minutes. Billing/capacity failures pause tasks with the checkpoint saved;
 truncated tool responses are never executed. Funding is required for a live
-Sonnet workflow verification.
+Ollama workflow verification. Missing keys, invalid credentials and capacity
+failures have distinct setup/retry messages and preserve resumable tasks.
+
+## Coding agent tools and permissions
+
+Use `/agent <task>` (also `/code <task>`) to run a multi-step project task with the
+real gstack router and tool loop. The slash menu includes Coding agent. The runner
+has Bash, ListFiles, SearchText, Read, Edit, Write, UpdatePlan, AskUserQuestion,
+Skill and bounded specialist Agent tools. Search excludes secret paths, Edit
+requires one exact unique match, and plans survive checkpoints/resumption and
+appear in chat while the workflow runs. Plans alone do not count as execution
+evidence. Existing test profiles and branch/PR publication rules still apply.
+
+**Settings → Agent tools and permissions** describes the active project mode and
+scope. Full project access covers the fixed Rootcause GitHub repository and its
+runner, including owner-requested merges and configured deployment workflows.
+Local PC files, native desktop control and Codex-connected apps require separate
+connections; Codex's built-in product features are not inherited by this app.
 
 iPhone/Xcode workflows, the owner's desktop cookies, authenticated Claude/Codex
 CLI reviews, image generation and other provider integrations require their own

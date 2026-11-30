@@ -1,5 +1,5 @@
-import {GSTACK_MAX_STEPS,GSTACK_DAILY_CALLS,GSTACK_TOOLS,normalizeGstackAnswer,findGstackSkill} from './gstack-protocol.mjs';
-import {runModel} from './model.mjs';
+import {GSTACK_MAX_STEPS,GSTACK_DAILY_CALLS,GSTACK_TOOLS,normalizeGstackAnswer,findGstackSkill,validatePlan} from './gstack-protocol.mjs';
+import {runModel,modelConfigured} from './model.mjs';
 import {control} from './upgrade-policy.mjs';
 import {projectPath} from './project-path.mjs';
 const q=(env,sql,...args)=>env.DB.prepare(sql).bind(...args);
@@ -18,7 +18,7 @@ export async function activeGstackJob(env,claims,id){
 }
 export function validateGstackMessages(messages){
   if(!Array.isArray(messages)||!messages.length||messages.length>60||JSON.stringify(messages).length>100000)fail(400,'gstack context exceeded its bounded window.');
-  for(const message of messages){if(!message||!['system','user','assistant','tool'].includes(message.role)||message.content!==null&&typeof message.content!=='string'||message.tool_calls&&!Array.isArray(message.tool_calls))fail(400,'Invalid gstack model context.');}
+  for(const message of messages){if(!message||!['system','user','assistant','tool'].includes(message.role)||message.content!==null&&typeof message.content!=='string'||message.tool_calls&&!Array.isArray(message.tool_calls))fail(400,'Invalid gstack model context.');if(message.plan)try{validatePlan(message.plan);}catch{fail(400,'Invalid agent task plan.');}}
   return messages;
 }
 async function reserve(env,key,max){
@@ -27,7 +27,7 @@ async function reserve(env,key,max){
 }
 export async function gstackAI(env,claims,body){
   await activeGstackJob(env,claims,body.id);
-  if(!env.AI)fail(503,'The Jarvis AI provider is not connected.');
+  if(!await modelConfigured(env))fail(503,'Connect your Ollama API key in Integrations, then continue this workflow.');
   const messages=validateGstackMessages(body.messages);
   await reserve(env,'gstack-job:'+body.id,GSTACK_MAX_STEPS);
   await reserve(env,'gstack-ai:'+now().slice(0,10),GSTACK_DAILY_CALLS);
@@ -50,9 +50,10 @@ export async function gstackContext(env,claims,body){
   if(!payload.resume)return {messages:[],files:[]};
   const prior=await q(env,'SELECT * FROM gstack_runs WHERE id=? AND thread_id=? AND skill=?',payload.resume,payload.thread,payload.skill).first();
   if(!prior||prior.status!=='needs_input')fail(409,'The saved gstack conversation is unavailable.');
-  return {messages:JSON.parse(prior.messages),files:JSON.parse(prior.files)};
+  const messages=JSON.parse(prior.messages);
+  return {messages,files:JSON.parse(prior.files),plan:messages.find(m=>m.role==='system')?.plan||[]};
 }
-export async function gstackRuns(env,thread){return (await q(env,'SELECT id,skill,status,report,updated_at FROM gstack_runs WHERE thread_id=? ORDER BY updated_at DESC LIMIT 8',thread).all()).results;}
+export async function gstackRuns(env,thread){return (await q(env,'SELECT id,skill,status,report,messages,updated_at FROM gstack_runs WHERE thread_id=? ORDER BY updated_at DESC LIMIT 8',thread).all()).results.map(({messages,...run})=>({...run,plan:JSON.parse(messages).find(m=>m.role==='system')?.plan||[]}));}
 export function gstackResultStatements(env,job,body){
   if(typeof body.report!=='string'||!body.report.trim()||body.report.length>20000)fail(400,'A gstack report is required.');
   const state=snapshot(body),payload=JSON.parse(job.edits)[0];

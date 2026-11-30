@@ -9,6 +9,7 @@ export function gstackRequest(message,selected,previous){
   const text=String(message||'').trim();
   const command=text.match(/^\/([a-z0-9-]+)(?:\s+([\s\S]*))?$/i);
   if(command){
+    if(['agent','code'].includes(command[1].toLowerCase()))return {skill:'gstack',message:command[2]||'Inspect the RootCause project and ask what work the owner wants completed.'};
     const skill=findGstackSkill(command[1]);
     if(skill){
       if(skill.command==='gstack'){
@@ -29,6 +30,10 @@ export function validateGstackPayload(edits){
   return [{skill:findGstackSkill(p.skill).command,message:p.message.trim(),thread:p.thread,...(p.resume?{resume:p.resume}:{})}];
 }
 export const GSTACK_TOOLS=[
+  {name:'ListFiles',description:'Find repository files by optional glob and directory. Excludes secret paths and Git internals.',parameters:{type:'object',properties:{path:{type:'string'},glob:{type:'string'}}}},
+  {name:'SearchText',description:'Search repository source with a ripgrep regular expression and optional file glob/directory. Returns source paths, line numbers and matching text.',parameters:{type:'object',properties:{pattern:{type:'string'},path:{type:'string'},glob:{type:'string'}},required:['pattern']}},
+  {name:'Edit',description:'Replace an exact unique text block in a project file. Read the file first. Refuses missing or ambiguous matches.',parameters:{type:'object',properties:{path:{type:'string'},find:{type:'string'},replace:{type:'string'}},required:['path','find','replace']}},
+  {name:'UpdatePlan',description:'Publish a short task plan and progress to the owner. Keep at most one step in progress and mark steps complete only after verified work.',parameters:{type:'object',properties:{steps:{type:'array',items:{type:'object',properties:{step:{type:'string'},status:{type:'string',enum:['pending','in_progress','completed']}},required:['step','status']}}},required:['steps']}},
   {name:'Bash',description:'Run a command in the RootCause checkout. Includes git, rg, tests and the installed gstack CLI/browser. Never print credentials or entire environments.',parameters:{type:'object',properties:{command:{type:'string'},timeout_ms:{type:'integer'}},required:['command']}},
   {name:'Read',description:'Read a repository file or installed gstack instructions. Line-numbered and paginated.',parameters:{type:'object',properties:{path:{type:'string'},offset:{type:'integer'},limit:{type:'integer'}},required:['path']}},
   {name:'Write',description:'Create or update a text file in the RootCause checkout. Changes are checked and published on a separate branch.',parameters:{type:'object',properties:{path:{type:'string'},content:{type:'string'}},required:['path','content']}},
@@ -36,6 +41,10 @@ export const GSTACK_TOOLS=[
   {name:'Skill',description:'Load another installed gstack skill by name, with the real instruction file and its path.',parameters:{type:'object',properties:{name:{type:'string'}},required:['name']}},
   {name:'Agent',description:'Delegate a bounded specialist review required by the current skill. Child specialists cannot spawn more agents.',parameters:{type:'object',properties:{prompt:{type:'string'}},required:['prompt']}},
 ];
+export function validatePlan(steps){
+  if(!Array.isArray(steps)||steps.length>12||steps.some(s=>!s||typeof s.step!=='string'||!s.step.trim()||s.step.length>200||!['pending','in_progress','completed'].includes(s.status))||steps.filter(s=>s.status==='in_progress').length>1)throw Error('Use up to 12 plan steps with at most one step in progress.');
+  return steps.map(s=>({step:s.step.trim(),status:s.status}));
+}
 export function normalizeGstackAnswer(result){
   const message=result?.choices?.[0]?.message;
   const blocks=Array.isArray(result?.content)?result.content:null;
@@ -47,6 +56,6 @@ export function normalizeGstackAnswer(result){
     if(!GSTACK_TOOLS.some(t=>t.name===name)||!args||typeof args!=='object'||Array.isArray(args))throw Error('AI returned an unsupported tool call.');
     return {id:call.id||'tool-'+index,name,arguments:args};
   });
-  if(result?.stop_reason==='max_tokens')throw Object.assign(Error('Claude Sonnet reached the response limit before completing its action. Retry from the saved checkpoint.'),{status:503});
-  return {content:blocks?blocks.filter(b=>b.type==='text').map(b=>b.text).join('\n'):typeof message?.content==='string'?message.content:typeof result?.response==='string'?result.response:'',calls,...(blocks?{providerContent:blocks}:{})};
+  if(result?.stop_reason==='max_tokens')throw Object.assign(Error('The coding model reached the response limit before completing its action. Retry from the saved checkpoint.'),{status:503});
+  return {content:blocks?blocks.filter(b=>b.type==='text').map(b=>b.text).join('\n'):typeof message?.content==='string'?message.content:typeof result?.response==='string'?result.response:'',calls,...(blocks?{providerContent:blocks,providerModel:result.providerModel}:{})};
 }

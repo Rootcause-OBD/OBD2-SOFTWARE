@@ -43,5 +43,5 @@ const definitions = [
 ["diagnostic-qa","Vehicle diagnostics evidence","Product","Distinguish protocol support from vehicle-specific capabilities; use authorized bench tests and safety gates."]
 ];
 export const CATALOG=definitions.map(([id,title,category,content])=>({id,title,category,content}));
-export const MODEL='anthropic/claude-sonnet-5.5';
+export const MODEL='glm-5.3';
 
