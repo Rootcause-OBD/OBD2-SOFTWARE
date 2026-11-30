@@ -125,7 +125,7 @@ async function identity() {
 async function api(path, body) {
   const r = await fetch(ORIGIN + '/api/runner/' + path, {
     method: 'POST', headers: {Authorization: 'Bearer ' + await identity(), 'Content-Type': 'application/json', ...(process.env.GH_TOKEN ? {'X-Jarvis-Github-Token': process.env.GH_TOKEN} : {})},
-    body: JSON.stringify(body), redirect: 'error', signal: AbortSignal.timeout(30000),
+    body: JSON.stringify(body), redirect: 'error', signal: AbortSignal.timeout(path === 'gstack/ai' ? 120000 : 30000),
   });
   const data = await r.json();
   if (!r.ok) throw Error('Jarvis runner: HTTP ' + r.status + ' ' + (data.error || 'Request failed.'));

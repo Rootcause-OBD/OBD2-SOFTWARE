@@ -17,6 +17,8 @@ import {gstackAI,gstackContext} from '../gstack-service.mjs';
 import {GSTACK} from '../gstack-catalog.mjs';
 import {findGstackSkill,gstackRequest,normalizeGstackAnswer} from '../gstack-protocol.mjs';
 import {runGstack,redactGstack,boundedGstackContext} from '../gstack-agent.mjs';
+import {sonnetInput,runModel,modelError} from '../model.mjs';
+import {MODEL} from '../catalog.mjs';
 
 const SHA = 'a'.repeat(40);
 const base = 'https://jarvis-rootcause.rootcause669.workers.dev';
@@ -196,9 +198,10 @@ test('merge requests translate only explicit owner PR numbers into commands', as
 test('implementation chat reads current source and queues concrete edits in full mode', async t => {
   const {env, db} = await environment(t); github(t);
   env.AI = {async run(model, args) {
-    assert.match(args.messages[0].content, /CAN queue your concrete edits/);
-    assert.match(args.messages[0].content, /Original text/);
-    return {response: JSON.stringify({reply: 'Prepared the requested change.', title: 'Correct example', profile: 'docs', edits: [{path: 'docs/example.md', find: 'Original text', replace: 'Corrected text'}]})};
+    assert.equal(model,MODEL);
+    assert.match(args.system, /CAN queue your concrete edits/);
+    assert.match(args.system, /Original text/);
+    return {content:[{type:'text',text:JSON.stringify({reply: 'Prepared the requested change.', title: 'Correct example', profile: 'docs', edits: [{path: 'docs/example.md', find: 'Original text', replace: 'Corrected text'}]})}]};
   }};
   const data = await (await route(request('Fix docs/example.md'), env)).json();
   assert.equal(data.job.status, 'queued');
@@ -343,7 +346,7 @@ test('gstack jobs require full project access and retain reports in the originat
   const job=await queueJob(env,{title:'gstack review',kind:'gstack',profile:'gstack',base_sha:SHA,edits:[{skill:'review',message:'Inspect authentication',thread:'legacy'}]});
   const claims={run_id:'42',run_attempt:'1',workflow_sha:SHA};await claimJob(env,claims);
   await assert.rejects(gstackAI(env,{...claims,run_id:'43'},{id:job.id,messages:[{role:'user',content:'task'}]}),/does not own/);
-  env.AI={async run(model,input){assert.ok(input.tools.some(x=>x.name==='Bash'));assert.ok(input.messages.every(m=>typeof m.content==='string'),'Workers AI requires string content during a tool-call round trip.');return {response:'What is the intended behavior?'};}};
+  env.AI={async run(model,input){assert.equal(model,MODEL);assert.ok(input.tools.some(x=>x.name==='Bash'&&x.input_schema));assert.ok(input.messages.every(m=>Array.isArray(m.content)));assert.equal(input.messages.at(-1).content[0].type,'tool_result');assert.equal(input.temperature,undefined);return {content:[{type:'text',text:'What is the intended behavior?'}]};}};
   assert.match((await gstackAI(env,claims,{id:job.id,messages:[{role:'user',content:'task'},{role:'assistant',content:null,tool_calls:[{id:'read',function:{name:'Read',arguments:'{}'}}]},{role:'tool',tool_call_id:'read',content:'source'}]})).content,/intended/);
   await finishJob(env,claims,{id:job.id,status:'needs_input',summary:'Owner input needed',checks:[{name:'gstack revision',exit_code:0}],report:'Which environment?',messages:[{role:'user',content:'Inspect authentication'}],files:[]});
   assert.equal(db.prepare('SELECT status FROM gstack_runs').get().status,'needs_input');
@@ -408,4 +411,44 @@ test('gstack questions use their own workflow budget rather than exhausting ordi
   await finishJob(env,claims,{id:job.id,status:'needs_input',summary:'Question',checks:[],report:'Who is the customer?',messages:[{role:'user',content:'Plan the workshop app'}],files:[]});
   const resumed=await queueJob(env,{title:'gstack answer',kind:'gstack',profile:'gstack',base_sha:SHA,edits:[{skill:'office-hours',message:'Australian workshops',thread:'legacy',resume:job.id}]});
   assert.equal(resumed.status,'queued');
+});
+
+test('Sonnet translates parallel tool results and retains signed assistant blocks unchanged',async()=>{
+  const blocks=[{type:'thinking',thinking:'',signature:'opaque-signed-progress'},{type:'tool_use',id:'read1',name:'Read',input:{path:'README.md'}},{type:'tool_use',id:'bash1',name:'Bash',input:{command:'git status --short'}}];
+  const answer=normalizeGstackAnswer({content:blocks,stop_reason:'tool_use'});
+  assert.equal(answer.calls.length,2);assert.equal(answer.providerContent,blocks);
+  const input=sonnetInput({messages:[{role:'system',content:'Stable instructions'},{role:'user',content:'Review the source'},{role:'assistant',content:null,provider_content:answer.providerContent},{role:'tool',tool_call_id:'read1',content:'read evidence'},{role:'tool',tool_call_id:'bash1',content:'clean'}],tools:[{name:'Read',description:'Read source',parameters:{type:'object',properties:{}}}]});
+  assert.equal(input.system,'Stable instructions');assert.deepEqual(input.messages[1].content,blocks);
+  assert.deepEqual(input.messages[2].content.map(b=>b.tool_use_id),['read1','bash1']);
+  assert.equal(input.tools[0].input_schema.type,'object');assert.equal(input.temperature,undefined);
+  assert.deepEqual(input.thinking,{type:'between_tools'});
+  const reply=await runModel({AI:{async run(model,body){assert.equal(model,'anthropic/claude-sonnet-5.5');assert.equal(body.messages[0].role,'user');return {content:[{type:'text',text:'Verified answer'}],stop_reason:'end_turn'};}}},{messages:[{role:'user',content:'Hello'}]});
+  assert.equal(reply.response,'Verified answer');
+});
+
+test('Sonnet never runs a truncated tool action and exposes safe actionable provider errors',async()=>{
+  assert.throws(()=>normalizeGstackAnswer({content:[{type:'tool_use',id:'w',name:'Write',input:{path:'a.ts',content:'partial'}}],stop_reason:'max_tokens'}),/response limit/);
+  const error=modelError(Error('HTTP 402 insufficient credit secret=do-not-echo'));
+  assert.equal(error.status,503);assert.match(error.message,/AI Gateway credits/);assert.doesNotMatch(error.message,/do-not-echo/);
+  await assert.rejects(runModel({AI:{async run(){return {error:{message:'insufficient balance'}};}}},{messages:[{role:'user',content:'task'}]}),/credits/);
+});
+
+test('gstack compaction preserves the original task, latest answer and complete tool groups',()=>{
+  const messages=[{role:'system',content:'instructions'},{role:'user',content:'Original task: fix authentication'}];
+  for(let i=0;i<30;i++)messages.push({role:'assistant',content:null,tool_calls:[{id:'c'+i,function:{name:'Read',arguments:'{}'}}],provider_content:[{type:'thinking',thinking:'',signature:'s'+i},{type:'tool_use',id:'c'+i,name:'Read',input:{}}]},{role:'tool',tool_call_id:'c'+i,content:'evidence '.repeat(400)});
+  messages.push({role:'user',content:'Latest answer: staging only'});
+  const bounded=boundedGstackContext(messages);
+  assert.ok(bounded.length<=58);assert.ok(JSON.stringify(bounded).length<62000);
+  assert.equal(bounded[1].content,'Original task: fix authentication');assert.equal(bounded.at(-1).content,'Latest answer: staging only');
+  assert.ok(bounded.every(m=>!m.provider_content?.some(b=>b.type==='thinking')));
+  for(let i=0;i<bounded.length;i++)if(bounded[i].role==='tool')assert.equal(bounded[i-1].tool_calls[0].id,bounded[i].tool_call_id);
+});
+
+test('gstack provider funding failures leave a resumable workflow with its original task',async t=>{
+  const root=await mkdtemp(join(tmpdir(),'jarvis-sonnet-funding-'));t.after(()=>rm(root,{recursive:true,force:true}));
+  const runtime=join(root,'runtime'),repo=join(root,'repo');await mkdir(join(runtime,'review'),{recursive:true});await mkdir(repo);await writeFile(join(runtime,'review/SKILL.md'),'Read actual source.');
+  const api=async path=>{if(path==='gstack/context')return {messages:[],files:[]};throw Error('Jarvis runner: HTTP 503 Claude Sonnet needs AI Gateway credits.');};
+  const runner=async(cmd,args)=>({code:0,output:cmd==='git'&&args.includes('rev-parse')?GSTACK.revision:cmd==='git'?'':'SESSION_ID: fixture\nTEL_START: 1\n'});
+  const outcome=await runGstack({job:{id:'funding',base_sha:SHA,edits:[{skill:'review',message:'Review authentication'}]},root:repo,api,run:runner,safePath,runtimeRoot:runtime});
+  assert.equal(outcome.status,'needs_input');assert.match(outcome.report,/AI Gateway credits/);assert.ok(outcome.messages.some(m=>m.content?.includes('Owner task: Review authentication')));assert.equal(outcome.toolsRun.length,0);
 });

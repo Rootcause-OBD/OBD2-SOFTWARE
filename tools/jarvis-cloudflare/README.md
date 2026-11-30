@@ -54,8 +54,12 @@ and `/gstack-review` are accepted too. `/build-check` maps to this version's
 These are executable workflows: GitHub Actions installs the pinned gstack runtime
 and its CLIs, runs `gstack-skill-start`, and provides real Bash, Read, Write, Skill,
 AskUserQuestion and bounded specialist Agent tools. The runner reads the actual
-upstream instructions and referenced sections. Jarvis's existing Workers AI model
-drives the loop; this does not use a Claude subscription or impersonate Claude.
+upstream instructions and referenced sections. Claude Sonnet 5.5 drives chat,
+planning and the gstack loop through the existing Cloudflare AI binding using
+`anthropic/claude-sonnet-5.5`. This uses Cloudflare AI Gateway credits, separately
+from a Claude subscription. Add credits to the Rootcause account's AI Gateway
+dashboard before use; the integration does not purchase credits or enable top-ups.
+There is no fallback to Llama when Sonnet is unavailable.
 Browser work uses gstack's headless browser on the runner, with a fresh session.
 
 Reports appear automatically in the same chat. A workflow question pauses the
@@ -66,6 +70,16 @@ calls, 40 changed text files and a 180KB checkpoint. The separate gstack daily
 model budget is 96 calls across up to four new workflows; answers and continuations
 do not consume another new-workflow allowance. Cloudflare platform quotas also apply. Normal chat's
 30-request limit is unchanged. Telemetry and automatic upstream updates are off.
+
+The Sonnet adapter translates parallel tool calls/results to Anthropic Messages
+and preserves native signed progress blocks during ordinary tool round trips.
+Compaction retains the original task and latest owner answer, keeps complete
+tool exchanges, and clears stale signed reasoning when the conversation prefix
+changes. Resumption rebuilds the host instructions and resets signed reasoning
+while preserving source evidence and saved edits. Runner inference requests allow
+up to two minutes. Billing/capacity failures pause tasks with the checkpoint saved;
+truncated tool responses are never executed. Funding is required for a live
+Sonnet workflow verification.
 
 iPhone/Xcode workflows, the owner's desktop cookies, authenticated Claude/Codex
 CLI reviews, image generation and other provider integrations require their own

@@ -1,5 +1,5 @@
 import {GSTACK_MAX_STEPS,GSTACK_DAILY_CALLS,GSTACK_TOOLS,normalizeGstackAnswer,findGstackSkill} from './gstack-protocol.mjs';
-import {MODEL} from './catalog.mjs';
+import {runModel} from './model.mjs';
 import {control} from './upgrade-policy.mjs';
 import {projectPath} from './project-path.mjs';
 const q=(env,sql,...args)=>env.DB.prepare(sql).bind(...args);
@@ -28,11 +28,10 @@ async function reserve(env,key,max){
 export async function gstackAI(env,claims,body){
   await activeGstackJob(env,claims,body.id);
   if(!env.AI)fail(503,'The Jarvis AI provider is not connected.');
-  // Workers AI's native message schema requires string content even for tool calls.
-  const messages=validateGstackMessages(body.messages).map(message=>({...message,content:message.content??''}));
+  const messages=validateGstackMessages(body.messages);
   await reserve(env,'gstack-job:'+body.id,GSTACK_MAX_STEPS);
   await reserve(env,'gstack-ai:'+now().slice(0,10),GSTACK_DAILY_CALLS);
-  let result;try{result=await env.AI.run(MODEL,{messages,tools:GSTACK_TOOLS,max_tokens:1800,temperature:0.1});}catch{fail(503,'The gstack AI provider is unavailable or its platform quota is exhausted. The latest checkpoint is preserved.');}
+  const result=await runModel(env,{messages,tools:GSTACK_TOOLS,max_tokens:4096});
   return normalizeGstackAnswer(result);
 }
 function snapshot(body){

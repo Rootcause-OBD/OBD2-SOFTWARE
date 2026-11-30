@@ -38,7 +38,8 @@ export const GSTACK_TOOLS=[
 ];
 export function normalizeGstackAnswer(result){
   const message=result?.choices?.[0]?.message;
-  const source=message?.tool_calls||result?.tool_calls||[];
+  const blocks=Array.isArray(result?.content)?result.content:null;
+  const source=blocks?blocks.filter(b=>b.type==='tool_use').map(b=>({id:b.id,name:b.name,arguments:b.input})):message?.tool_calls||result?.tool_calls||[];
   const calls=source.map((call,index)=>{
     const name=call.function?.name||call.name;
     let args=call.function?.arguments??call.arguments??{};
@@ -46,5 +47,6 @@ export function normalizeGstackAnswer(result){
     if(!GSTACK_TOOLS.some(t=>t.name===name)||!args||typeof args!=='object'||Array.isArray(args))throw Error('AI returned an unsupported tool call.');
     return {id:call.id||'tool-'+index,name,arguments:args};
   });
-  return {content:typeof message?.content==='string'?message.content:typeof result?.response==='string'?result.response:'',calls};
+  if(result?.stop_reason==='max_tokens')throw Object.assign(Error('Claude Sonnet reached the response limit before completing its action. Retry from the saved checkpoint.'),{status:503});
+  return {content:blocks?blocks.filter(b=>b.type==='text').map(b=>b.text).join('\n'):typeof message?.content==='string'?message.content:typeof result?.response==='string'?result.response:'',calls,...(blocks?{providerContent:blocks}:{})};
 }
