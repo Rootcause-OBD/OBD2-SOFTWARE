@@ -1,0 +1,54 @@
+name: Jarvis RootCause code runner
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/jarvis-code-runner.yml'
+      - 'tools/jarvis-cloudflare/**'
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+  id-token: write
+
+concurrency:
+  group: jarvis-rootcause-runner
+  cancel-in-progress: false
+
+jobs:
+  queue:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          # An optional repository-scoped token supports workflow-file edits
+          # and permits downstream workflows to run on Jarvis pushes.
+          token: ${{ secrets.JARVIS_GITHUB_TOKEN || github.token }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+      - name: Authenticate and claim a RootCause job
+        id: claim
+        run: node tools/jarvis-cloudflare/action-runner.mjs claim
+      - uses: pnpm/action-setup@v4
+        if: steps.claim.outputs.has_job == 'true'
+      - uses: astral-sh/setup-uv@v6
+        if: steps.claim.outputs.has_job == 'true'
+      - uses: extractions/setup-just@v2
+        if: steps.claim.outputs.has_job == 'true'
+      - name: Apply request and report verified results
+        if: steps.claim.outputs.has_job == 'true'
+        run: node "$RUNNER_TEMP/action-runner.mjs" execute
+        env:
+          GH_TOKEN: ${{ secrets.JARVIS_GITHUB_TOKEN || github.token }}
+          NEXT_TELEMETRY_DISABLED: '1'
+      - name: Stop test infrastructure
+        if: always() && steps.claim.outputs.has_job == 'true'
+        run: docker compose -f infra/docker-compose.yml down --remove-orphans
