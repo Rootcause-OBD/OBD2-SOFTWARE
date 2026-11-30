@@ -7,8 +7,8 @@ export async function modelConfigured(env){return !!(env.OLLAMA_API_KEY||(await 
 async function modelKey(env){
   if(env.OLLAMA_API_KEY)return env.OLLAMA_API_KEY;
   const row=await savedKey(env);
-  if(!row?.secret)fail(503,'Connect your Ollama API key in Integrations, then retry or continue this workflow.');
-  try{return await unseal(row.secret,env.ENCRYPTION_KEY);}catch{fail(503,'The saved Ollama key could not be opened. Reconnect Ollama in Integrations.');}
+  if(!row?.secret)fail(503,'Connect your Ollama API key in Model API, then retry or continue this workflow.');
+  try{return await unseal(row.secret,env.ENCRYPTION_KEY);}catch{fail(503,'The saved Ollama key could not be opened. Reconnect Ollama in Model API.');}
 }
 
 // Translate the provider-neutral runner transcript to Ollama's Anthropic API.
@@ -41,7 +41,7 @@ export function ollamaInput({messages,tools,max_tokens=2000}){
 export function modelError(error){
   const detail=String(error?.message||error||'');
   const status=error?.providerStatus;
-  if(status===401||status===403)return Object.assign(Error('Ollama rejected the API key. Reconnect Ollama in Integrations with a valid cloud API key.'),{status:503});
+  if(status===401||status===403)return Object.assign(Error('Ollama rejected the API key. Reconnect Ollama in Model API with a valid cloud API key.'),{status:503});
   if(status===402||/credit|balance|billing|payment/i.test(detail))return Object.assign(Error('Ollama Cloud needs available usage or credits. Check your Ollama account, then retry or continue this workflow.'),{status:503});
   if(status===429||/rate.?limit|quota/i.test(detail))return Object.assign(Error('Ollama Cloud capacity or quota was reached. Retry or continue when capacity is available.'),{status:503});
   if(status===400||/invalid_request|unsupported|schema|tool_use|tool_result/i.test(detail))return Object.assign(Error('Ollama rejected the model context. The workflow checkpoint is preserved for diagnosis.'),{status:502});

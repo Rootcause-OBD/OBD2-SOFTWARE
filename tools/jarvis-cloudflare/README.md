@@ -56,7 +56,7 @@ and its CLIs, runs `gstack-skill-start`, and provides real Bash, Read, Write, Sk
 AskUserQuestion and bounded specialist Agent tools. The runner reads the actual
 upstream instructions and referenced sections. GLM-5.3 drives chat, planning and
 the gstack loop through Ollama Cloud's `https://ollama.com/v1/messages` endpoint.
-In **Integrations → Ollama Cloud**, create an API key at
+In **Model API → Ollama Cloud**, create an API key at
 <https://ollama.com/settings/keys> and use **Verify & save**. This makes one small
 inference request to verify model access before encrypting the key in the existing
 owner-only integration store. Keys are never returned to the browser or runner.

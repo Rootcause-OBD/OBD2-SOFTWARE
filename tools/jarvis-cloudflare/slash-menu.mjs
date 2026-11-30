@@ -14,7 +14,7 @@ export function menuEntries(skills = [], integrations = []) {
   const workspaces = [
     ['runner', 'Code runner'], ['brain', 'Autonomous brain'], ['tasks', 'Tasks'],
     ['memory', 'Memory'], ['approvals', 'Approvals'], ['plugins', 'Integrations'],
-    ['activity', 'Activity'], ['settings', 'Settings'],
+    ['models', 'Model API'], ['activity', 'Activity'], ['settings', 'Settings'],
   ].map(([page, title]) => ({id: 'workspace-' + page, title, description: 'Open ' + title.toLowerCase(), page, kind: 'workspace', group: 'Workspaces'}));
   const ordered=[...skills.filter(s=>s.origin==='gstack'),...skills.filter(s=>s.origin!=='gstack')];
   return [...tools, ...ordered.map(skill => ({id: 'skill-' + skill.id, skill: skill.id, title: skill.title, command:skill.command, ...(skill.origin==='gstack'?{prefix:'/'+skill.command+' '}:{}), description:skill.origin==='gstack'?(skill.requires?'Requires: '+skill.requires:skill.description):(skill.category || 'Custom skill'), kind: 'skill', group: skill.origin==='gstack'?'gstack':'Skills'})), ...workspaces,

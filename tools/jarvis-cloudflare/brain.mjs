@@ -46,7 +46,7 @@ export async function runBrain(env,{force=false,trigger='cron',getToken=async()=
   let result={summary:'Repository checked and '+snapshot.indexedNow+' source files indexed. Next AI plan is not due.',tasks:[],proposals:[]};let status='observed';
   if(force||Date.now()-control.last_plan>=config.plan_hours*3600000){
    if(!(await one(env,'SELECT enabled FROM brain_config WHERE id=1'))?.enabled)return {status:'paused'};
-   if(!await modelConfigured(env))error(503,'Connect Ollama in Integrations. Repository evidence was saved.');
+   if(!await modelConfigured(env))error(503,'Connect Ollama in Model API. Repository evidence was saved.');
    await reserveBudget(env);const context=await repositoryContext(env,'RootCause engineering billing Android subscriptions launch operations roadmap');
    const openTasks=await all(env,"SELECT title,status FROM tasks WHERE status!='done' LIMIT 40");const proposals=await all(env,"SELECT title FROM approvals WHERE status='pending' LIMIT 10");
    const profile=await all(env,'SELECT title,content FROM memories ORDER BY created_at DESC LIMIT 8');

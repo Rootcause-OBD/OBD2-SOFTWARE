@@ -50,7 +50,7 @@ async function proposeChange(env,job){const c=await control(env);const id=crypto
 async function approveUpgrade(env,id,auto=false){const p=await first(env,'SELECT * FROM upgrade_proposals WHERE id=?',id);if(!p||p.status!=='pending')fail(409,'Proposal unavailable or already processed.');const c=await control(env);if(c.paused)fail(409,'Upgrade execution is paused.');const job=JSON.parse(p.payload);if(auto&&!automaticAllowed(c,job))fail(409,'Automatic execution not permitted.');return queueAndWake(env,{...job,proposalId:id,automatic:auto});}
 
 export async function route(req,env,ctx){const url=new URL(req.url),path=url.pathname,method=req.method;
- if(path==='/health')return json({ok:true,version:'3.8.0',model:MODEL});
+ if(path==='/health')return json({ok:true,version:'3.8.1',model:MODEL});
  if(!path.startsWith('/api/')){if(method!=='GET'&&method!=='HEAD')fail(405,'Method not allowed.');const a=ASSETS[path]||(path.startsWith('/dashboard')||path==='/'||path==='/chat'?ASSETS['/index.html']:null);if(!a)fail(404,'Not found.');return new Response(method==='HEAD'?null:a.body,{headers:{'content-type':a.type,'cache-control':'no-cache'}});}
  if(['/api/runner/claim','/api/runner/result','/api/runner/gstack/ai','/api/runner/gstack/progress','/api/runner/gstack/context'].includes(path)&&method==='POST'){
   const claims=await verifyRunnerToken(req.headers.get('authorization')?.replace(/^Bearer /,''));
@@ -134,7 +134,7 @@ export async function route(req,env,ctx){const url=new URL(req.url),path=url.pat
    const reply='Queued project command '+job.id+'. GitHub Actions will execute it in the RootCause repository and report its exit status. It has not run yet.';
    await saveChatMessage(env,thread,'user',content);await saveChatMessage(env,thread,'assistant',reply);return json({reply,job,source:null});
   }
-  if(!await modelConfigured(env))fail(503,'Connect your Ollama API key in Integrations to enable GLM-5.3 chat, planning and gstack.');await quota(env,'ai:'+now().slice(0,10),30,86400);
+  if(!await modelConfigured(env))fail(503,'Connect your Ollama API key in Model API to enable GLM-5.3 chat, planning and gstack.');await quota(env,'ai:'+now().slice(0,10),30,86400);
   if(!b.connection&&/\b(run|execute)\b.{0,80}\b(tests?|checks|typecheck|build)\b/i.test(content)&&!/\b(fix|implement|change|add|remove|refactor)\b/i.test(content)){
    const profile=/\b(web|website|frontend)\b/i.test(content)?'web':/\b(mobile|android)\b/i.test(content)?'mobile':/\b(api|backend|python)\b/i.test(content)?'api':/\b(rust|cargo|daemon)\b/i.test(content)?'rust':/\b(self.check|smoke)\b/i.test(content)?'smoke':'full';
    const revision=await githubRead('/commits/main',await brainToken(env));const job=await queueAndWake(env,{title:'RootCause '+profile+' checks',kind:'check',profile,base_sha:revision.sha});const reply='Queued '+profile+' checks as code job '+job.id+'. The workflow will report results in Code runner. These checks have not run yet.';
@@ -144,7 +144,7 @@ export async function route(req,env,ctx){const url=new URL(req.url),path=url.pat
   const skill=b.skill?(await first(env,'SELECT * FROM skills WHERE id=?',b.skill)||CATALOG.find(s=>s.id===b.skill)):null;
   const request=b.connection?null:(codingRequest(content,history)||(b.execute===true?content:null));
   let code=null;
-  if(request){try{code=await fetchCodeContext(env,request,await brainToken(env));}catch(e){fail(502,'I could not open the connected RootCause repository: '+e.message+' Try again or check GitHub in Integrations. You do not need to upload repository files.');}
+  if(request){try{code=await fetchCodeContext(env,request,await brainToken(env));}catch(e){fail(502,'I could not open the connected RootCause repository: '+e.message+' Try again or check GitHub in Model API. You do not need to upload repository files.');}
    if(!code.files.length&&code.errors.length)fail(502,'RootCause source lookup failed: '+code.errors.map(x=>x.path+': '+x.error).join('; ')+'. Try again or check GitHub access.');
   }
   const evidence=await repositoryContext(env,content);

@@ -27,7 +27,7 @@ async function reserve(env,key,max){
 }
 export async function gstackAI(env,claims,body){
   await activeGstackJob(env,claims,body.id);
-  if(!await modelConfigured(env))fail(503,'Connect your Ollama API key in Integrations, then continue this workflow.');
+  if(!await modelConfigured(env))fail(503,'Connect your Ollama API key in Model API, then continue this workflow.');
   const messages=validateGstackMessages(body.messages);
   await reserve(env,'gstack-job:'+body.id,GSTACK_MAX_STEPS);
   await reserve(env,'gstack-ai:'+now().slice(0,10),GSTACK_DAILY_CALLS);
