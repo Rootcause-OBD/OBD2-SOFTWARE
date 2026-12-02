@@ -27,8 +27,9 @@ export function resultEvent(state, report) {
       throw Error('Patch must produce an immutable candidate reference');
     }
     if (stage.kind === 'test' || stage.kind === 'review') {
-      if (!state.checkpoint || report.inputCheckpoint !== state.checkpoint ||
-          (report.checkpoint != null && report.checkpoint !== state.checkpoint)) {
+      const expectedCandidate = state.checkpoint ?? 'base:' + state.baseSha;
+      if (report.inputCheckpoint !== expectedCandidate ||
+          (report.checkpoint != null && report.checkpoint !== expectedCandidate)) {
         throw Error('Test and review must verify the same candidate');
       }
       if (stage.kind === 'review' && report.independentReview !== true) {
@@ -56,11 +57,12 @@ export async function advanceMission({store, executor, id, scope, now, lease, le
     // The executor lookup must be authoritative; missing is not proof of stop.
     const report = await executor.lookup(state.active.key, state.active.lease);
     if (state.status === 'blocked') {
-      if (report?.status === 'stopped' && report.key === state.active.key &&
+      if ((report?.status === 'stopped' || (report?.status === 'finished' && report.executorStopped === true)) && report.key === state.active.key &&
           report.lease === state.active.lease && report.noExternalEffects === true &&
           report.isolated === true && DIGEST.test(report.evidence || '')) {
         return apply({type:'reconcile',executorStopped:true,noExternalEffects:true});
       }
+      if (state.stopIntent === 'cancel') await executor.stop(state.active.key, state.active.lease);
       return state;
     }
     if (state.stopIntent === 'cancel' || state.status === 'cancel_requested') {
@@ -83,7 +85,7 @@ export async function advanceMission({store, executor, id, scope, now, lease, le
   await executor.start({
     key:claimed.active.key,lease:claimed.active.lease,until:claimed.active.until,
     baseSha:claimed.baseSha,kind:step.kind,task:step.task,
-    checkpoint:claimed.checkpoint,scope:{...claimed.scope}
+    checkpoint:claimed.checkpoint ?? 'base:' + claimed.baseSha,scope:{...claimed.scope}
   });
   return claimed;
 }
