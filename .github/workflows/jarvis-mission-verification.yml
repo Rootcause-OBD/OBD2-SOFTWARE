@@ -1,0 +1,25 @@
+name: Jarvis mission verification
+on:
+  pull_request:
+    paths:
+      - 'tools/jarvis-cloudflare/**'
+      - '.github/workflows/jarvis-mission-verification.yml'
+  push:
+    branches: ['jarvis/rootcause-completion-gates']
+    paths:
+      - 'tools/jarvis-cloudflare/**'
+      - '.github/workflows/jarvis-mission-verification.yml'
+permissions:
+  contents: read
+jobs:
+  mission-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .node-version
+      - run: node --test tools/jarvis-cloudflare/tests/missions-v1.test.mjs tools/jarvis-cloudflare/tests/mission-coordinator.test.mjs
