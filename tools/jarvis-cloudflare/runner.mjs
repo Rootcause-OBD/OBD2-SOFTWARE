@@ -1,3 +1,4 @@
+import {dedicatedSmokeJob, DEDICATED_SMOKE_CHECK} from './dedicated-policy.mjs';
 import {projectPath} from './project-path.mjs';
 import {validateGstackPayload} from './gstack-protocol.mjs';
 import {gstackTaskStatement,validateGstackResume,gstackResultStatements} from './gstack-service.mjs';
@@ -29,8 +30,8 @@ export async function verifyRunnerToken(token,{getKeys}={}){
  const key=await crypto.subtle.importKey('jwk',jwk,{name:'RSASSA-PKCS1-v1_5',hash:'SHA-256'},false,['verify']);
  if(!await crypto.subtle.verify('RSASSA-PKCS1-v1_5',key,b64(parts[2]),new TextEncoder().encode(parts[0]+'.'+parts[1])))fail(401,'Invalid runner signature.');return claims;
 }
-function visibleJob(j){return {...j,edits:JSON.parse(j.edits),checks:JSON.parse(j.checks),run_url:j.run_id?'https://github.com/'+REPO+'/actions/runs/'+j.run_id:null};}
-async function expire(env){await q(env,"UPDATE code_jobs SET status='failed',completed_at=?,summary='Runner stopped or timed out. The job was not automatically retried; inspect its Actions run before starting another.' WHERE status='running' AND lease_until<?",now(),Date.now()).run();}
+function visibleJob(j){return {...j,edits:JSON.parse(j.edits),checks:JSON.parse(j.checks),runner:j.run_id?.startsWith('dedicated:')?'dedicated':j.run_id?'github-actions':null,run_url:/^\d+$/.test(j.run_id??'')?'https://github.com/'+REPO+'/actions/runs/'+j.run_id:null};}
+async function expire(env){await q(env,"UPDATE code_jobs SET status='failed',completed_at=?,summary='Runner stopped or timed out. Inspect runner logs before retrying.' WHERE status='running' AND lease_until<?",now(),Date.now()).run();}
 export async function runnerState(env){await expire(env);const config=await q(env,'SELECT * FROM runner_config WHERE id=1').first();const jobs=(await q(env,'SELECT * FROM code_jobs ORDER BY created_at DESC LIMIT 25').all()).results;return {...config,connected:!!config?.last_seen&&Date.now()-Date.parse(config.last_seen)<20*60*1000,workflow_url:'https://github.com/'+REPO+'/actions/workflows/jarvis-code-runner.yml',jobs:jobs.map(visibleJob)};}
 export async function queueJob(env,{title,profile='smoke',base_sha,edits=[],kind='patch',proposalId=null,automatic=false}){
  const policy=await control(env);if(policy.paused)fail(409,'Upgrade execution paused.');if(['command','gstack'].includes(kind)&&policy.mode!=='autonomous')fail(403,'Project commands and gstack require Full project access mode.');if(kind==='patch'&&!proposalId)fail(403,'Exact approved proposal required.');if(automatic&&!automaticAllowed(policy,{profile,edits}))fail(403,'Automatic patch not allowed.');
@@ -43,17 +44,19 @@ export async function queueJob(env,{title,profile='smoke',base_sha,edits=[],kind
  const id=proposalId||crypto.randomUUID();if(kind==='patch'){const payload=JSON.stringify({title,profile,base_sha,edits:clean});const result=await env.DB.batch([q(env,"INSERT INTO code_jobs(id,title,kind,profile,base_sha,edits,created_at) SELECT ?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM upgrade_proposals WHERE id=? AND status='pending' AND payload=?) AND EXISTS(SELECT 1 FROM upgrade_control WHERE id=1 AND paused=0 AND mode=?)",id,title.trim(),kind,profile,base_sha,JSON.stringify(clean),now(),proposalId,payload,policy.mode),q(env,"UPDATE upgrade_proposals SET status='queued' WHERE id=? AND status='pending' AND EXISTS(SELECT 1 FROM code_jobs WHERE id=?)",proposalId,id)]);if(!result[0].meta.changes)fail(409,'Proposal or policy changed; review again.');}else {const insert=q(env,'INSERT INTO code_jobs(id,title,kind,profile,base_sha,edits,created_at) VALUES(?,?,?,?,?,?,?)',id,title.trim(),kind,profile,base_sha,JSON.stringify(clean),now());if(kind==='gstack')await env.DB.batch([insert,gstackTaskStatement(env,id,clean[0])]);else await insert.run();}
  await q(env,'INSERT INTO activity VALUES(?,?,?,?)',crypto.randomUUID(),'code_job','Queued '+kind+': '+title,now()).run();return {id,status:'queued',title,profile};
 }
-export async function claimJob(env,claims){
+export async function claimJob(env,claims,{dedicatedSmoke=false}={}){
  await expire(env);await q(env,'UPDATE runner_config SET last_seen=?,last_run_id=?,last_workflow_sha=? WHERE id=1',now(),claims.run_id,claims.workflow_sha).run();
  if((await control(env)).paused||!(await q(env,'SELECT enabled FROM runner_config WHERE id=1').first())?.enabled)return {job:null};
  // One runner job at a time, even if scheduled workflows overlap.
  const active=await q(env,"SELECT id FROM code_jobs WHERE status='running' LIMIT 1").first();if(active)return {job:null};
- const job=await q(env,"UPDATE code_jobs SET status='running',started_at=?,run_id=?,run_attempt=?,lease_until=? WHERE id=(SELECT id FROM code_jobs WHERE status='queued' ORDER BY created_at LIMIT 1) AND status='queued' AND EXISTS(SELECT 1 FROM upgrade_control WHERE id=1 AND paused=0) AND NOT EXISTS(SELECT 1 FROM code_jobs WHERE status='running') RETURNING *",now(),claims.run_id,claims.run_attempt,Date.now()+50*60*1000).first();
+ const job=await q(env,"UPDATE code_jobs SET status='running',started_at=?,run_id=?,run_attempt=?,lease_until=? WHERE id=(SELECT id FROM code_jobs WHERE status='queued' AND (?=0 OR ((kind='check' AND profile='smoke')=?)) ORDER BY created_at LIMIT 1) AND status='queued' AND EXISTS(SELECT 1 FROM upgrade_control WHERE id=1 AND paused=0) AND NOT EXISTS(SELECT 1 FROM code_jobs WHERE status='running') RETURNING *",now(),claims.run_id,claims.run_attempt,Date.now()+(claims.dedicated?10:50)*60*1000,dedicatedSmoke?1:0,claims.dedicated?1:0).first();
  return {job:job?visibleJob(job):null};
 }
 export async function finishJob(env,claims,body,{token=''}={}){
  if(typeof body.id!=='string'||!['passed','published','failed','needs_input'].includes(body.status)||typeof body.summary!=='string'||body.summary.length>2500||!Array.isArray(body.checks)||body.checks.length>40)fail(400,'Invalid runner result.');
  const job=await q(env,'SELECT * FROM code_jobs WHERE id=?',body.id).first();if(!job||job.status!=='running'||job.run_id!==claims.run_id||job.run_attempt!==claims.run_attempt||job.lease_until<Date.now())fail(409,'This run does not own an active job.');
+ if(claims.dedicated&&(!dedicatedSmokeJob(job.kind,job.profile)||!['passed','failed'].includes(body.status)||
+   body.checks.length!==1||(body.status==='passed'&&(body.checks[0]?.name!==DEDICATED_SMOKE_CHECK||body.checks[0]?.exit_code!==0))))fail(400,'Invalid dedicated smoke result.');
  const checks=body.checks.map(c=>({name:String(c.name).slice(0,180),exit_code:Number.isInteger(c.exit_code)?c.exit_code:-1}));
  const passed=checks.length>0&&checks.every(c=>c.exit_code===0);
  if(body.status==='needs_input'&&job.kind!=='gstack')fail(400,'Only a gstack workflow can request owner input.');

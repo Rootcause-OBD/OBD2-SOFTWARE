@@ -146,3 +146,68 @@ and chat-to-execution behavior. Platform profiles run the relevant existing chec
 
 The eight-jobs-per-day and three-outstanding-jobs limits still apply. Queued work
 can be cancelled in Jarvis. Stop a running job in GitHub Actions.
+
+## Dedicated Linux smoke runner (staging pilot)
+
+The opt-in pilot lets the existing JARVIS chat/Code runner send **smoke checks**
+to a dedicated Linux host without dispatching or waiting for GitHub Actions.
+The host polls every three seconds while idle. Other checks, coding sessions,
+edits and PR publication still use the existing Actions lane. Do not use this
+pilot as a production deployment or enable it in Workspace 002.
+
+1. Use a **new** RootCause test Worker named `jarvis-dev-runner-pilot` with
+   its own synthetic database and workers.dev hostname. Do not repurpose the
+   existing release-gate sandbox or deploy this branch over production.
+   When ready, enable `JARVIS_DEDICATED_SMOKE=1` and set a new
+   `JARVIS_DEDICATED_SMOKE_TOKEN` (64 lowercase hex characters from a secure
+   generator) as a secret on the `jarvis-dev-runner-pilot` Worker only.
+2. On a dedicated Linux host, install Node 24, Git and rootless Docker. Keep a
+   local clone/mirror of the fixed RootCause repo using a **read-only**
+   credential or deploy key. Use a pre-pulled, reviewed Node 24 image with
+   `/bin/sh`, `bash`, `tar` and `rg` (ripgrep). Pin either its registry digest or
+   its immutable local image ID. No registry upload is required. Keep service configuration,
+   runner source and the mirror outside any container. Do not colocate
+   production credentials or workloads.
+3. Run `node tools/jarvis-cloudflare/dedicated-smoke.mjs` from the trusted
+   runner installation, with the staging secret plus
+   `JARVIS_SOURCE_MIRROR=/absolute/path/to/rootcause` and
+   `JARVIS_SMOKE_IMAGE=...@sha256:...` (registry) or `JARVIS_SMOKE_IMAGE=sha256:...` (local) in service configuration. Set no GitHub
+   write credentials. Check rootless Docker's resource-limit support before
+   testing. Use a service manager for restart and logs.
+4. Queue a Smoke check from the staging JARVIS Code runner panel. Check Code
+   runner for the result and exit code and the host service logs for detailed
+   output. Confirm a deliberately failing smoke test reports failure before
+   expanding scope. There is no billing, merge, deployment or PR capability
+   on this lane.
+
+The service verifies the requested commit is in GitHub main's fetched history.
+It sends a Git archive into a fresh, non-root container with no network,
+host mount, inherited credentials or writable image filesystem. Smoke output
+goes to host logs; the app receives the check name and exit code. Removing the
+staging flag returns new smoke work to GitHub Actions. Pause the app runner
+and let any claimed smoke job finish before removing the flag.
+
+### Reproduce the verified Cloudflare pilot
+
+This repository includes the deployed staging entry point in `pilot.mjs`, a
+fresh-database initializer in `pilot-schema.sql`, and an intentionally disabled
+`wrangler.pilot.example.toml` template with no credentials or live binding IDs.
+The initializer is safe to rerun on the **pilot** database: it does not delete
+data, seed jobs, or change an existing enable/disable flag. Never point this
+configuration at production or Workspace 002.
+
+The pilot Worker exposes only health, authenticated smoke-job claims, and
+authenticated results. It does not expose the full JARVIS UI, production
+routes, or write access to Git. Enqueue the single check through the approved
+staging administration path, with kind `check`, profile `smoke`, and a pinned
+commit from RootCause main. Before starting, verify the dedicated D1 binding,
+set a **new staging-only** `JARVIS_DEDICATED_SMOKE_TOKEN` as a Worker secret,
+then explicitly enable the staging hostname, Worker flag, and staging queue.
+Use the runner's `--once` option for verification. After the result is
+recorded, pause staging job intake and stop the temporary laptop service.
+
+Live proof: a job queued in the pilot D1 database was claimed by the laptop's
+rootless Docker runner, ran 44/44 passing tests at RootCause main `329c2d4`,
+and recorded exit code 0 back in the pilot database. Unauthenticated claims
+returned HTTP 401. The cloud job intake is paused after that proof; regular
+coding jobs have not moved over. See [draft PR #32](https://github.com/fadedyouth987/OBD2-SOFTWARE/pull/32).
