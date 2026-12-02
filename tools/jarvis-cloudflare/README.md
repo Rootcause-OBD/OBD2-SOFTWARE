@@ -164,13 +164,14 @@ pilot as a production deployment or enable it in Workspace 002.
 2. On a dedicated Linux host, install Node 24, Git and rootless Docker. Keep a
    local clone/mirror of the fixed RootCause repo using a **read-only**
    credential or deploy key. Use a pre-pulled, reviewed Node 24 image with
-   `/bin/sh`, `bash`, `tar` and `rg` (ripgrep) and pin its digest. Keep service configuration,
+   `/bin/sh`, `bash`, `tar` and `rg` (ripgrep). Pin either its registry digest or
+   its immutable local image ID. No registry upload is required. Keep service configuration,
    runner source and the mirror outside any container. Do not colocate
    production credentials or workloads.
 3. Run `node tools/jarvis-cloudflare/dedicated-smoke.mjs` from the trusted
    runner installation, with the staging secret plus
    `JARVIS_SOURCE_MIRROR=/absolute/path/to/rootcause` and
-   `JARVIS_SMOKE_IMAGE=...@sha256:...` in service configuration. Set no GitHub
+   `JARVIS_SMOKE_IMAGE=...@sha256:...` (registry) or `JARVIS_SMOKE_IMAGE=sha256:...` (local) in service configuration. Set no GitHub
    write credentials. Check rootless Docker's resource-limit support before
    testing. Use a service manager for restart and logs.
 4. Queue a Smoke check from the staging JARVIS Code runner panel. Check Code

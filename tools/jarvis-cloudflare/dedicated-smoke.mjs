@@ -21,7 +21,7 @@ export const sandboxArguments = (image, name) => [
 export function config(env) {
   const {JARVIS_DEDICATED_SMOKE_TOKEN: token, JARVIS_SMOKE_IMAGE: image, JARVIS_SOURCE_MIRROR: mirror} = env;
   if (!/^[a-f0-9]{64}$/.test(token ?? '')) throw new Error('Set JARVIS_DEDICATED_SMOKE_TOKEN to the staging runner secret.');
-  if (!/^[a-z0-9./:_-]+@sha256:[a-f0-9]{64}$/.test(image ?? '')) throw new Error('Pin JARVIS_SMOKE_IMAGE by digest.');
+  if (!/^(?:[a-z0-9][a-z0-9./:_-]*@)?sha256:[a-f0-9]{64}$/.test(image ?? '')) throw new Error('Pin JARVIS_SMOKE_IMAGE by digest.');
   if (!mirror?.startsWith('/')) throw new Error('Set JARVIS_SOURCE_MIRROR to an absolute local repository path.');
   return {token, image, mirror};
 }
@@ -88,6 +88,11 @@ async function executeSmoke(sha, cfg) {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const cfg = config(process.env);
   cfg.mirror = await realpath(cfg.mirror);
+  const {stdout: engine} = await exec('docker', ['info', '--format', '{{json .SecurityOptions}}|{{.CgroupDriver}}|{{.CgroupVersion}}'], {timeout: 15_000});
+  const [security, driver, version] = engine.trim().split('|');
+  if (!JSON.parse(security)?.includes('name=rootless') || driver !== 'systemd' || version !== '2') {
+    throw new Error('The staging runner requires rootless Docker with systemd and cgroup v2.');
+  }
   await exec('docker', ['image', 'inspect', cfg.image], {timeout: 15_000});
   const {stdout: origin} = await exec('git', ['-C', cfg.mirror, 'remote', 'get-url', 'origin'], {timeout: 15_000});
   if (!['https://github.com/fadedyouth987/OBD2-SOFTWARE.git', 'git@github.com:fadedyouth987/OBD2-SOFTWARE.git'].includes(origin.trim())) {

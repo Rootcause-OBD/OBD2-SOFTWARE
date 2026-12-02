@@ -598,6 +598,9 @@ test('dedicated runner takes only smoke checks, reports evidence and leaves othe
 test('dedicated runner fails closed and keeps credentials out of the sandbox command', async t => {
   const image = 'node@sha256:'+'c'.repeat(64);
   assert.throws(()=>dedicatedConfig({JARVIS_DEDICATED_SMOKE_TOKEN:dedicatedTestToken,JARVIS_SMOKE_IMAGE:'node:latest'}),/digest/);
+  const localImage = 'sha256:'+'d'.repeat(64);
+  assert.equal(dedicatedConfig({JARVIS_DEDICATED_SMOKE_TOKEN:dedicatedTestToken,JARVIS_SMOKE_IMAGE:localImage,JARVIS_SOURCE_MIRROR:'/source'}).image,localImage);
+  assert.throws(()=>dedicatedConfig({JARVIS_DEDICATED_SMOKE_TOKEN:dedicatedTestToken,JARVIS_SMOKE_IMAGE:'--bad@'+localImage,JARVIS_SOURCE_MIRROR:'/source'}),/digest/);
   const args = sandboxArguments(image,'test-smoke');
   for(const option of ['--network','none','--read-only','--cap-drop','--user','--pids-limit'])assert.ok(args.includes(option));
   assert.ok(!args.some(arg=>/token|mount|\/var\/run\/docker/i.test(arg)));
