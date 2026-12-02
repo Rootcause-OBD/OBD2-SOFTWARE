@@ -1,3 +1,5 @@
+import {oneCheck, sandboxArguments, config as dedicatedConfig} from '../dedicated-smoke.mjs';
+import {DEDICATED_STAGING_ORIGIN, DEDICATED_SMOKE_CHECK} from '../dedicated-policy.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
@@ -545,4 +547,67 @@ test('the coding agent performs exact edits and checkpoints its published plan',
   const runner=async(cmd,args)=>({code:0,output:cmd==='git'&&args.includes('rev-parse')?GSTACK.revision:cmd==='git'?'':'SESSION_ID: fixture\nTEL_START: 1\n'});
   const result=await runGstack({job:{id:'agent-edit',base_sha:SHA,edits:[{skill:'review',message:'Fix answer in source.ts'}]},root:repo,api,run:runner,safePath,runtimeRoot:runtime});
   assert.equal(result.status,'passed');assert.equal(progress[0].messages[0].plan[0].step,'Fix the source');assert.match(result.files[0].content,/43/);assert.match(await readFile(join(repo,'source.ts'),'utf8'),/43/);
+});
+
+const dedicatedTestToken = '8'.repeat(64);
+const dedicatedRunId = '1b8eb53b-6ded-49ca-9b66-a6bffd1baf2c';
+
+test('dedicated runner takes only smoke checks, reports evidence and leaves other jobs for Actions', async t => {
+  const {env, db} = await environment(t);
+  env.JARVIS_DEDICATED_SMOKE = '1';
+  env.JARVIS_DEDICATED_SMOKE_TOKEN = dedicatedTestToken;
+  github(t);
+  const normal = await queueJob(env, {title:'Web check', profile:'web', base_sha: SHA, kind:'check'});
+  const queued = await route(new Request(DEDICATED_STAGING_ORIGIN + '/api/runner/check', {
+    method:'POST', headers:{cookie:'__Host-jarvis=owner-session', origin: DEDICATED_STAGING_ORIGIN,
+    'x-jarvis-request':'1', 'content-type':'application/json'}, body:'{"profile":"smoke"}',
+  }),env);
+  assert.equal(queued.status, 200);
+  const smoke = await queued.json();
+  assert.equal(smoke.runner, 'dedicated');
+  for (const [origin, secret, operation, status] of [
+    [base, dedicatedTestToken, 'claim', 403],
+    [DEDICATED_STAGING_ORIGIN, '2'.repeat(64), 'claim', 401],
+    [DEDICATED_STAGING_ORIGIN, dedicatedTestToken, 'gstack/ai', 403],
+  ]) {
+    const req = new Request(origin + '/api/runner/' + operation, {method:'POST', headers:{
+      authorization: 'JarvisDedicated ' + secret, 'x-jarvis-run-id':dedicatedRunId
+    }});
+    await assert.rejects(() => route(req, env), {status});
+  }
+  const actions = {run_id:'123', run_attempt:'1', workflow_sha:SHA};
+  assert.equal((await claimJob(env, actions, {dedicatedSmoke:true})).job.id, normal.id);
+  await finishJob(env, actions, {id:normal.id,status:'passed',summary:'Verified',checks:[{name:'web tests',exit_code:0}]});
+  assert.equal((await claimJob(env, actions, {dedicatedSmoke:true})).job, null);
+  const result = await oneCheck({token:dedicatedTestToken, runId:dedicatedRunId,
+    request:(url,init)=>route(new Request(url,init),env), execute: async sha => {
+      assert.equal(sha, SHA);
+      assert.equal(db.prepare('SELECT status FROM code_jobs WHERE id=?').get(smoke.id).status,'running');
+      await assert.rejects(()=>finishJob(env,actions,{id:smoke.id,status:'passed',summary:'Wrong runner',checks:[]}), {status:409});
+      return 0;
+    }
+  });
+  assert.deepEqual(result.checks,[{name:DEDICATED_SMOKE_CHECK,exit_code:0}]);
+  const stored = db.prepare('SELECT status,run_id,branch,pr_url FROM code_jobs WHERE id=?').get(smoke.id);
+  assert.equal(stored.status,'passed');
+  assert.equal(stored.run_id,'dedicated:'+dedicatedRunId);
+  assert.equal(stored.branch,null);
+  assert.equal(stored.pr_url,null);
+});
+
+test('dedicated runner fails closed and keeps credentials out of the sandbox command', async t => {
+  const image = 'node@sha256:'+'c'.repeat(64);
+  assert.throws(()=>dedicatedConfig({JARVIS_DEDICATED_SMOKE_TOKEN:dedicatedTestToken,JARVIS_SMOKE_IMAGE:'node:latest'}),/digest/);
+  const args = sandboxArguments(image,'test-smoke');
+  for(const option of ['--network','none','--read-only','--cap-drop','--user','--pids-limit'])assert.ok(args.includes(option));
+  assert.ok(!args.some(arg=>/token|mount|\/var\/run\/docker/i.test(arg)));
+  const {env} = await environment(t);
+  env.JARVIS_DEDICATED_SMOKE_TOKEN = dedicatedTestToken;
+  const request = (url,init)=>route(new Request(url,init),env);
+  await assert.rejects(()=>oneCheck({token:dedicatedTestToken,runId:dedicatedRunId,request}),{status:403});
+  env.JARVIS_DEDICATED_SMOKE = '1';
+  await queueJob(env,{title:'Smoke',profile:'smoke',kind:'check',base_sha:SHA});
+  const failed = await oneCheck({token:dedicatedTestToken,runId:dedicatedRunId,request,execute:async()=>17});
+  assert.equal(failed.status,'failed');
+  assert.equal(failed.checks[0].exit_code,17);
 });

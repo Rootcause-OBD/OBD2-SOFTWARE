@@ -146,3 +146,41 @@ and chat-to-execution behavior. Platform profiles run the relevant existing chec
 
 The eight-jobs-per-day and three-outstanding-jobs limits still apply. Queued work
 can be cancelled in Jarvis. Stop a running job in GitHub Actions.
+
+## Dedicated Linux smoke runner (staging pilot)
+
+The opt-in pilot lets the existing JARVIS chat/Code runner send **smoke checks**
+to a dedicated Linux host without dispatching or waiting for GitHub Actions.
+The host polls every three seconds while idle. Other checks, coding sessions,
+edits and PR publication still use the existing Actions lane. Do not use this
+pilot as a production deployment or enable it in Workspace 002.
+
+1. Reconcile the staging Worker's deployed source with Git; do not overwrite
+   deployed-only changes. Use a separate staging deployment and synthetic
+   database. When ready, enable `JARVIS_DEDICATED_SMOKE=1` and set a new
+   `JARVIS_DEDICATED_SMOKE_TOKEN` (64 lowercase hex characters from a secure
+   generator) as a secret on the `jarvis-core-dev-sandbox` Worker only.
+2. On a dedicated Linux host, install Node 24, Git and rootless Docker. Keep a
+   local clone/mirror of the fixed RootCause repo using a **read-only**
+   credential or deploy key. Use a pre-pulled, reviewed Node 24 image with
+   `/bin/sh`, `bash`, `tar` and `rg` (ripgrep) and pin its digest. Keep service configuration,
+   runner source and the mirror outside any container. Do not colocate
+   production credentials or workloads.
+3. Run `node tools/jarvis-cloudflare/dedicated-smoke.mjs` from the trusted
+   runner installation, with the staging secret plus
+   `JARVIS_SOURCE_MIRROR=/absolute/path/to/rootcause` and
+   `JARVIS_SMOKE_IMAGE=...@sha256:...` in service configuration. Set no GitHub
+   write credentials. Check rootless Docker's resource-limit support before
+   testing. Use a service manager for restart and logs.
+4. Queue a Smoke check from the staging JARVIS Code runner panel. Check Code
+   runner for the result and exit code and the host service logs for detailed
+   output. Confirm a deliberately failing smoke test reports failure before
+   expanding scope. There is no billing, merge, deployment or PR capability
+   on this lane.
+
+The service verifies the requested commit is in GitHub main's fetched history.
+It sends a Git archive into a fresh, non-root container with no network,
+host mount, inherited credentials or writable image filesystem. Smoke output
+goes to host logs; the app receives the check name and exit code. Removing the
+staging flag returns new smoke work to GitHub Actions. Pause the app runner
+and let any claimed smoke job finish before removing the flag.
