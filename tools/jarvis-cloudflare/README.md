@@ -186,3 +186,28 @@ host mount, inherited credentials or writable image filesystem. Smoke output
 goes to host logs; the app receives the check name and exit code. Removing the
 staging flag returns new smoke work to GitHub Actions. Pause the app runner
 and let any claimed smoke job finish before removing the flag.
+
+### Reproduce the verified Cloudflare pilot
+
+This repository includes the deployed staging entry point in `pilot.mjs`, a
+fresh-database initializer in `pilot-schema.sql`, and an intentionally disabled
+`wrangler.pilot.example.toml` template with no credentials or live binding IDs.
+The initializer is safe to rerun on the **pilot** database: it does not delete
+data, seed jobs, or change an existing enable/disable flag. Never point this
+configuration at production or Workspace 002.
+
+The pilot Worker exposes only health, authenticated smoke-job claims, and
+authenticated results. It does not expose the full JARVIS UI, production
+routes, or write access to Git. Enqueue the single check through the approved
+staging administration path, with kind `check`, profile `smoke`, and a pinned
+commit from RootCause main. Before starting, verify the dedicated D1 binding,
+set a **new staging-only** `JARVIS_DEDICATED_SMOKE_TOKEN` as a Worker secret,
+then explicitly enable the staging hostname, Worker flag, and staging queue.
+Use the runner's `--once` option for verification. After the result is
+recorded, pause staging job intake and stop the temporary laptop service.
+
+Live proof: a job queued in the pilot D1 database was claimed by the laptop's
+rootless Docker runner, ran 44/44 passing tests at RootCause main `329c2d4`,
+and recorded exit code 0 back in the pilot database. Unauthenticated claims
+returned HTTP 401. The cloud job intake is paused after that proof; regular
+coding jobs have not moved over. See [draft PR #32](https://github.com/fadedyouth987/OBD2-SOFTWARE/pull/32).

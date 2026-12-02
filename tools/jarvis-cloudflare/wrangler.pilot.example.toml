@@ -1,0 +1,15 @@
+# Copy locally and replace the placeholder only with the new staging database ID.
+# Do not put the runner secret in this file.
+name = "jarvis-dev-runner-pilot"
+main = "pilot.mjs"
+compatibility_date = "2026-12-02"
+workers_dev = false
+preview_urls = false
+
+[vars]
+JARVIS_DEDICATED_SMOKE = "0"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "jarvis-dev-runner-pilot"
+database_id = "00000000-0000-0000-0000-000000000000"

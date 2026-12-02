@@ -1,3 +1,4 @@
+import stagingPilot from '../pilot.mjs';
 import {oneCheck, sandboxArguments, config as dedicatedConfig} from '../dedicated-smoke.mjs';
 import {DEDICATED_STAGING_ORIGIN, DEDICATED_SMOKE_CHECK} from '../dedicated-policy.mjs';
 import test from 'node:test';
@@ -613,4 +614,22 @@ test('dedicated runner fails closed and keeps credentials out of the sandbox com
   const failed = await oneCheck({token:dedicatedTestToken,runId:dedicatedRunId,request,execute:async()=>17});
   assert.equal(failed.status,'failed');
   assert.equal(failed.checks[0].exit_code,17);
+});
+
+test('staging Worker and its fresh schema are isolated, authenticated, and disabled by default', async t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  const schema = await readFile(new URL('../pilot-schema.sql', import.meta.url), 'utf8');
+  db.exec(schema);
+  assert.equal(db.prepare('SELECT enabled FROM runner_config').get().enabled, 0);
+  assert.equal(db.prepare('SELECT count(*) AS count FROM code_jobs').get().count, 0);
+  db.prepare('UPDATE runner_config SET enabled=1 WHERE id=1').run();
+  db.exec(schema);
+  assert.equal(db.prepare('SELECT enabled FROM runner_config').get().enabled, 1);
+  const request = (origin, path, method = 'GET') => new Request(origin + path, {method});
+  const health = await stagingPilot.fetch(request(DEDICATED_STAGING_ORIGIN, '/health'), {});
+  assert.deepEqual(await health.json(), {ok:true, scope:'rootcause-staging-smoke'});
+  assert.equal((await stagingPilot.fetch(request(base, '/health'), {})).status, 404);
+  assert.equal((await stagingPilot.fetch(request(DEDICATED_STAGING_ORIGIN, '/api/chat','POST'), {})).status, 404);
+  assert.equal((await stagingPilot.fetch(request(DEDICATED_STAGING_ORIGIN, '/api/runner/claim','POST'), {})).status, 401);
 });
