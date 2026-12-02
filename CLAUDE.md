@@ -10,15 +10,16 @@ done
 [ -n "$_GS" ] && echo "GSTACK_OK: $_GS" || echo "GSTACK_MISSING"
 ```
 
-If GSTACK_MISSING: STOP. Do not proceed. Tell the user:
+gstack is vendored in this repo at `tools/gstack` (pinned version in
+`tools/gstack.VENDORED`). A SessionStart hook (`.claude/hooks/gstack-bootstrap.sh`)
+installs it from there automatically on any machine that has no gstack yet, so
+fresh sessions need no download.
 
-> gstack is required for all AI-assisted work in this repo.
-> Install it:
-> ```bash
-> git clone --depth 1 https://github.com/garrytan/gstack.git ~/.claude/skills/gstack
-> cd ~/.claude/skills/gstack && ./setup --team
-> ```
-> Then restart your AI coding tool.
+If GSTACK_MISSING: run `bash .claude/hooks/gstack-bootstrap.sh` (log:
+`~/.gstack/bootstrap.log`) and check again. If it is still missing, STOP and
+tell the user the bootstrap failed, quoting the log.
+
+To move to a newer gstack: `scripts/update-gstack.sh`, then commit.
 
 Do not skip skills, ignore gstack errors, or work around missing gstack.
 

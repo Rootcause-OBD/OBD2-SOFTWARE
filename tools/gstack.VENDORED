@@ -1,0 +1,6 @@
+upstream: https://github.com/garrytan/gstack
+commit: 69db874808530954652f6a669b3625242a5e8ea5
+version: 1.106.4.0
+updated: 2026-12-02
+excluded: test/
+refresh: scripts/update-gstack.sh
