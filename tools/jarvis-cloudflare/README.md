@@ -155,11 +155,12 @@ The host polls every three seconds while idle. Other checks, coding sessions,
 edits and PR publication still use the existing Actions lane. Do not use this
 pilot as a production deployment or enable it in Workspace 002.
 
-1. Reconcile the staging Worker's deployed source with Git; do not overwrite
-   deployed-only changes. Use a separate staging deployment and synthetic
-   database. When ready, enable `JARVIS_DEDICATED_SMOKE=1` and set a new
+1. Use a **new** RootCause test Worker named `jarvis-dev-runner-pilot` with
+   its own synthetic database and workers.dev hostname. Do not repurpose the
+   existing release-gate sandbox or deploy this branch over production.
+   When ready, enable `JARVIS_DEDICATED_SMOKE=1` and set a new
    `JARVIS_DEDICATED_SMOKE_TOKEN` (64 lowercase hex characters from a secure
-   generator) as a secret on the `jarvis-core-dev-sandbox` Worker only.
+   generator) as a secret on the `jarvis-dev-runner-pilot` Worker only.
 2. On a dedicated Linux host, install Node 24, Git and rootless Docker. Keep a
    local clone/mirror of the fixed RootCause repo using a **read-only**
    credential or deploy key. Use a pre-pulled, reviewed Node 24 image with

@@ -1,5 +1,5 @@
 // The dedicated runner starts as a staging-only, read-only smoke lane.
-const ORIGIN = 'https://jarvis-core-dev-sandbox.rootcause669.workers.dev';
+const ORIGIN = 'https://jarvis-dev-runner-pilot.rootcause669.workers.dev';
 const KEY = /^[a-f0-9]{64}$/;
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const encoder = new TextEncoder();
