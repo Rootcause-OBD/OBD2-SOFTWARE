@@ -1,11 +1,18 @@
 import {GSTACK} from './gstack-catalog.mjs';
 export const GSTACK_MAX_STEPS=24;
-export const GSTACK_DAILY_CALLS=96;
+export const GSTACK_DAILY_CALLS=null;
 export function findGstackSkill(name){
   const value=String(name||'').replace(/^\//,'').toLowerCase();
   return GSTACK.skills.find(s=>s.id===value||s.command===value)||(value==='build-check'?GSTACK.skills.find(s=>s.command==='verify'):null);
 }
+export function namedGstackResume(message){
+  const m=String(message||'').trim().match(/^(?:please\s+)?(?:continue|resume)\s+(?:the\s+)?\/?([a-z0-9-]+)(?:\s+workflow)?(?:[.!?]*$|(?:\s*:\s*|\s+with\s+)([\s\S]+)$)/i);
+  const skill=m&&findGstackSkill(m[1]);
+  return skill?{skill:skill.command,message:m[2]?.trim()||String(message).trim()}:null;
+}
 export function gstackRequest(message,selected,previous){
+  const named=namedGstackResume(message);
+  if(named)return previous?.status==='needs_input'&&previous.skill===named.skill?{...named,resume:previous.id}:null;
   const text=String(message||'').trim();
   const command=text.match(/^\/([a-z0-9-]+)(?:\s+([\s\S]*))?$/i);
   if(command){
