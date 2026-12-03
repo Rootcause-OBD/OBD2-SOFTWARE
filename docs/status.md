@@ -324,3 +324,12 @@ Three fixes got it there:
 - a CI log that prints the failing action instead of the log's tail.
 
 The signing jobs are skipped on pull requests, as designed: they run only for `v*` tags, once certificates exist.
+
+## Repo sync (2026-12-03)
+
+Branch `fix/repo-sync-2026-12-03` merges three green, unmerged PRs and fixes CI.
+
+- **Merged:** #28 (`fix/pending-remediation`), #26 (`fix/full-debug-2026-11-29`), #25 (`feat/lan-daemon-pairing`). #26 and #25 fixed the same audit-identity bug in the daemon two ways; the merge keeps `set_vehicle` (technician kept when a car connects) and #25's `set_client`. Every suite and linter passes on the result here (Rust 195, cloud API 222 with database tests skipped, web 194, mobile 213, core 23, ai-worker 11).
+- **CI:** since about 12:00 UTC on 2 Dec every `quickstart` run fails in Test: uploads to S3 return 503 while the infra gate passes (the same commit, 18f0a91, passed at 12:00 and failed at 19:26). The gate only listed buckets through `weed shell`. It now also does an S3 PUT, GET and DELETE through the API (`scripts/s3-roundtrip.sh`), CI repeats that before Test and dumps the s3 logs on failure, and `object_store` logs the cause of a storage failure. **Open:** the root cause, which the new CI output should show.
+- **Jarvis:** production (`jarvis-rootcause`, 3.8.2) has drifted from `tools/jarvis-cloudflare` (3.8.1). A record of the live code is in `tools/jarvis-cloudflare/deployed/` with the details. **Open:** one source of truth; the live Worker no longer limits code jobs or gstack workflows.
+- `jarvis-code-runner.yml`: actions pinned to SHAs, except `oven-sh/setup-bun` and `actions/cache` (Dependabot can pin them).
