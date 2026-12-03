@@ -33,7 +33,14 @@ async function environment(t, {mode = 'autonomous', paused = 0} = {}) {
     CREATE TABLE code_jobs(id TEXT PRIMARY KEY,title TEXT,kind TEXT,profile TEXT,base_sha TEXT,edits TEXT,status TEXT DEFAULT 'queued',created_at TEXT,started_at TEXT,completed_at TEXT,run_id TEXT,run_attempt TEXT,lease_until INTEGER,summary TEXT DEFAULT '',branch TEXT,pr_url TEXT,commit_sha TEXT,checks TEXT DEFAULT '[]');
     CREATE TABLE upgrade_proposals(id TEXT PRIMARY KEY,title TEXT,payload TEXT,status TEXT,created_at TEXT);
     CREATE TABLE activity(id TEXT,kind TEXT,detail TEXT,created_at TEXT);
-    CREATE TABLE sessions(hash TEXT,expires INTEGER);
+    CREATE TABLE sessions(hash TEXT,expires INTEGER,email TEXT);
+    CREATE TABLE chat_threads(id TEXT PRIMARY KEY,title TEXT,created_at TEXT,updated_at TEXT);
+    CREATE TABLE chat_thread_messages(id TEXT PRIMARY KEY,thread_id TEXT,role TEXT,content TEXT,created_at TEXT);
+    CREATE TABLE chat_work_links(ref TEXT PRIMARY KEY,thread_id TEXT,created_at TEXT);
+    CREATE TABLE llm_daily(day TEXT,kind TEXT,count INTEGER,PRIMARY KEY(day,kind));
+    CREATE TABLE llm_control(key TEXT PRIMARY KEY,value INTEGER);
+    CREATE TABLE skills(id TEXT PRIMARY KEY,title TEXT,content TEXT);
+    CREATE TABLE approvals(id TEXT PRIMARY KEY,title TEXT,status TEXT,created_at TEXT);
     CREATE TABLE limits(key TEXT PRIMARY KEY,count INTEGER,expires INTEGER);
     CREATE TABLE messages(id TEXT,role TEXT,content TEXT,created_at TEXT);
     CREATE TABLE tasks(id TEXT,title TEXT,status TEXT,priority TEXT,created_at TEXT);
@@ -45,7 +52,7 @@ async function environment(t, {mode = 'autonomous', paused = 0} = {}) {
   `);
   db.prepare('INSERT INTO upgrade_control VALUES(1,?,?,?)').run(mode, paused, new Date().toISOString());
   db.exec(GSTACK_SCHEMA);
-  db.prepare('INSERT INTO sessions VALUES(?,?)').run(await digest('owner-session'), Date.now() + 60000);
+  db.prepare('INSERT INTO sessions(hash,expires) VALUES(?,?)').run(await digest('owner-session'), Date.now() + 60000);
   const wrap = (sql, params = []) => ({
     bind(...values) { return wrap(sql, values); },
     async first() { return db.prepare(sql).get(...params) || null; },
@@ -242,6 +249,8 @@ test('invalid or forged runner tokens cannot claim privileged jobs', async () =>
   }
   assert.equal((await verifyRunnerToken(await sign(claims), {getKeys: async () => [jwk]})).run_id, '42');
   await assert.rejects(verifyRunnerToken(await sign({...claims, repository_id: '1'}), {getKeys: async () => [jwk]}), /not authorized/);
+  await assert.rejects(verifyRunnerToken(await sign({...claims, repository_owner_id: '208262000'}), {getKeys: async () => [jwk]}), /not authorized/);
+  await assert.rejects(verifyRunnerToken(await sign({...claims, repository:'fadedyouth987/OBD2-SOFTWARE'}), {getKeys: async () => [jwk]}), /not authorized/);
   await assert.rejects(verifyRunnerToken(await sign({...claims, ref: 'refs/heads/untrusted'}), {getKeys: async () => [jwk]}), /not authorized/);
   await assert.rejects(verifyRunnerToken(await sign({...claims, exp: now - 1}), {getKeys: async () => [jwk]}), /expired/);
 });
@@ -418,7 +427,8 @@ test('gstack questions use their own workflow budget rather than exhausting ordi
   assert.equal(resumed.status,'queued');
 });
 
-test('Ollama translates parallel tool results and retains its assistant blocks unchanged',async()=>{
+test('Ollama translates parallel tool results and retains its assistant blocks unchanged',async t=>{
+  const {env}=await environment(t);env.OLLAMA_API_KEY='test-only-key';
   const blocks=[{type:'thinking',thinking:'',signature:'opaque-signed-progress'},{type:'tool_use',id:'read1',name:'Read',input:{path:'README.md'}},{type:'tool_use',id:'bash1',name:'Bash',input:{command:'git status --short'}}];
   const answer=normalizeGstackAnswer({content:blocks,stop_reason:'tool_use'});
   assert.equal(answer.calls.length,2);assert.equal(answer.providerContent,blocks);
@@ -427,16 +437,17 @@ test('Ollama translates parallel tool results and retains its assistant blocks u
   assert.deepEqual(input.messages[2].content.map(b=>b.tool_use_id),['read1','bash1']);
   assert.equal(input.tools[0].input_schema.type,'object');assert.equal(input.temperature,undefined);
   assert.deepEqual(input.thinking,{type:'enabled'});assert.equal(input.output_config.effort,'low');
-  const reply=await runModel({OLLAMA_API_KEY:'test-only-key'},{messages:[{role:'user',content:'Hello'}]},async(url,options)=>{const body=JSON.parse(options.body);assert.equal(url,OLLAMA_ENDPOINT);assert.equal(options.headers.Authorization,'Bearer test-only-key');assert.equal(options.redirect,'manual');assert.equal(body.model,'glm-5.3');assert.equal(body.messages[0].role,'user');return Response.json({type:'message',content:[{type:'text',text:'Verified answer'}],stop_reason:'end_turn'});});
+  const reply=await runModel(env,{messages:[{role:'user',content:'Hello'}]},async(url,options)=>{const body=JSON.parse(options.body);assert.equal(url,OLLAMA_ENDPOINT);assert.equal(options.headers.Authorization,'Bearer test-only-key');assert.equal(options.redirect,'manual');assert.equal(body.model,MODEL);assert.equal(body.messages[0].role,'user');return Response.json({type:'message',content:[{type:'text',text:'Verified answer'}],stop_reason:'end_turn'});});
   assert.equal(reply.response,'Verified answer');
 });
 
-test('Ollama never runs a truncated tool action and exposes safe actionable provider errors',async()=>{
+test('Ollama never runs a truncated tool action and exposes safe actionable provider errors',async t=>{
+  const {env}=await environment(t);env.OLLAMA_API_KEY='test-only-key';
   assert.throws(()=>normalizeGstackAnswer({content:[{type:'tool_use',id:'w',name:'Write',input:{path:'a.ts',content:'partial'}}],stop_reason:'max_tokens'}),/response limit/);
   const error=modelError(Error('HTTP 402 insufficient credit secret=do-not-echo'));
   assert.equal(error.status,503);assert.match(error.message,/Ollama Cloud/);assert.doesNotMatch(error.message,/do-not-echo/);
-  await assert.rejects(runModel({OLLAMA_API_KEY:'test-only-key'},{messages:[{role:'user',content:'task'}]},async()=>Response.json({error:{message:'insufficient balance'}})),/credits/);
-  await assert.rejects(runModel({OLLAMA_API_KEY:'test-only-key'},{messages:[{role:'user',content:'task'}]},async()=>Response.json({type:'message',content:[{type:'tool_use',id:'partial',name:'Write',input:{}}],stop_reason:'max_tokens'})),/response limit/);
+  await assert.rejects(runModel(env,{messages:[{role:'user',content:'task'}]},async()=>Response.json({error:{message:'insufficient balance'}})),/credits/);
+  await assert.rejects(runModel(env,{messages:[{role:'user',content:'task'}]},async()=>Response.json({type:'message',content:[{type:'tool_use',id:'partial',name:'Write',input:{}}],stop_reason:'max_tokens'})),/response length limit/);
 });
 
 test('gstack compaction preserves the original task, latest answer and complete tool groups',()=>{
@@ -524,11 +535,12 @@ test('agent task plans persist through progress, chat polling and saved workflow
   const nextClaims={...claims,run_id:'43'};await claimJob(env,nextClaims);assert.deepEqual((await gstackContext(env,nextClaims,{id:next.id})).plan,plan);
 });
 
-test('Ollama bounds provider responses and retains safe authentication and rate-limit errors',async()=>{
-  const input={messages:[{role:'user',content:'Hello'}]},env={OLLAMA_API_KEY:'test-only-key'};
+test('Ollama bounds provider responses and retains safe authentication and rate-limit errors',async t=>{
+  const {env}=await environment(t);env.OLLAMA_API_KEY='test-only-key';
+  const input={messages:[{role:'user',content:'Hello'}]};
   await assert.rejects(runModel(env,input,async()=>new Response('x'.repeat(1000001))),/oversized/);
   await assert.rejects(runModel(env,input,async()=>new Response('raw secret diagnostic',{status:429})),error=>error.status===503&&/quota/.test(error.message)&&!/raw secret/.test(error.message));
-  await assert.rejects(runModel({},input,()=>{throw Error('must not run');}),/Connect your Ollama API key/);
+  await assert.rejects(runModel({...env,OLLAMA_API_KEY:undefined},input,()=>{throw Error('must not run');}),/Connect your Ollama API key/);
 });
 
 test('the coding agent performs exact edits and checkpoints its published plan',async t=>{
@@ -545,4 +557,15 @@ test('the coding agent performs exact edits and checkpoints its published plan',
   const runner=async(cmd,args)=>({code:0,output:cmd==='git'&&args.includes('rev-parse')?GSTACK.revision:cmd==='git'?'':'SESSION_ID: fixture\nTEL_START: 1\n'});
   const result=await runGstack({job:{id:'agent-edit',base_sha:SHA,edits:[{skill:'review',message:'Fix answer in source.ts'}]},root:repo,api,run:runner,safePath,runtimeRoot:runtime});
   assert.equal(result.status,'passed');assert.equal(progress[0].messages[0].plan[0].step,'Fix the source');assert.match(result.files[0].content,/43/);assert.match(await readFile(join(repo,'source.ts'),'utf8'),/43/);
+});
+
+
+test('transferred repository is canonical even with a legacy saved GitHub config', async t => {
+  const {env,db}=await environment(t);
+  db.prepare('INSERT INTO integrations VALUES(?,?,?,?)').run('github',JSON.stringify({repo:'fadedyouth987/OBD2-SOFTWARE'}),'',new Date().toISOString());
+  const previous=globalThis.fetch;t.after(()=>{globalThis.fetch=previous;});
+  globalThis.fetch=async url=>{assert.equal(String(url),'https://api.github.com/repos/Rootcause-OBD/OBD2-SOFTWARE/pulls?state=open&per_page=8');return Response.json([]);};
+  const res=await route(new Request(base+'/api/integrations/github',{headers:{Cookie:'__Host-jarvis=owner-session'}}),env);
+  assert.equal((await res.json()).repo,'Rootcause-OBD/OBD2-SOFTWARE');
+  assert.equal(JSON.parse(db.prepare("SELECT config FROM integrations WHERE id='github'").get().config).repo,'fadedyouth987/OBD2-SOFTWARE');
 });
