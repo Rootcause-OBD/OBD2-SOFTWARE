@@ -706,3 +706,27 @@ test('interactive repository tools are pinned, bounded and refuse excluded paths
  assert.match(out[2].result.content,/2: Actual extra evidence/);assert.match(out[3].result.error,/Unsupported/);
  assert.equal(fetched,1);assert.equal(code.files.length,1);assert.equal(code.files[0].revision,SHA);
 });
+
+
+test('read-only chat can request additional exact source and answer without creating an execution job',async t=>{
+ const {env,db}=await environment(t);
+ const previous=globalThis.fetch;t.after(()=>{globalThis.fetch=previous;});let modelCalls=0,additionalReads=0;
+ globalThis.fetch=async(url,options)=>{
+  if(url===OLLAMA_ENDPOINT){
+   const body=JSON.parse(options.body);modelCalls++;
+   if(modelCalls===1){assert.ok(body.tools.some(tool=>tool.name==='ReadRepositoryFile'));return Response.json({type:'message',stop_reason:'tool_use',content:[{type:'tool_use',id:'read-extra',name:'ReadRepositoryFile',input:{path:'docs/extra.md',startLine:1,endLine:1}}]});}
+   assert.equal(body.tools,undefined);assert.match(body.system,/Additional pinned source tool evidence/);assert.match(body.system,/Actual dependency evidence/);
+   return Response.json({type:'message',stop_reason:'end_turn',content:[{type:'text',text:'The extra source confirms the dependency.'}]});
+  }
+  assert.ok(String(url).startsWith('https://api.github.com/repos/Rootcause-OBD/OBD2-SOFTWARE/'));
+  if(String(url).includes('/commits/'))return Response.json({sha:SHA});
+  if(String(url).includes('/git/trees/'))return Response.json({tree:[{type:'blob',path:'docs/example.md',sha:'b'.repeat(40),size:14},{type:'blob',path:'docs/extra.md',sha:'c'.repeat(40),size:30}]});
+  if(String(url).endsWith('b'.repeat(40)))return Response.json({encoding:'base64',content:btoa('Original text\n')});
+  if(String(url).endsWith('c'.repeat(40))){additionalReads++;return Response.json({encoding:'base64',content:btoa('Actual dependency evidence\n')});}
+  throw Error('Unexpected source request');
+ };
+ const data=await(await route(request('Review docs/example.md'),env)).json();
+ assert.equal(modelCalls,2);assert.equal(additionalReads,1);assert.equal(data.job,null);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM code_jobs').get().n,0);
+ assert.ok(data.source.files.some(f=>f.path==='docs/extra.md'));assert.match(data.reply,/extra source confirms/);
+});
