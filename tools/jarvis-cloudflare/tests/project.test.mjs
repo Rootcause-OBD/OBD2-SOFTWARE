@@ -653,3 +653,16 @@ test('staging Worker and its fresh schema are isolated, authenticated, and disab
   assert.equal((await stagingPilot.fetch(request(DEDICATED_STAGING_ORIGIN, '/api/chat','POST'), {})).status, 404);
   assert.equal((await stagingPilot.fetch(request(DEDICATED_STAGING_ORIGIN, '/api/runner/claim','POST'), {})).status, 401);
 });
+
+
+test('read-only manual chat can use the existing fallback without an Ollama key; tool and write requests cannot',async t=>{
+  const {env,db}=await environment(t);delete env.OLLAMA_API_KEY;
+  let fallbackCalls=0;env.AI={run:async()=>{fallbackCalls++;return {response:'Fallback answer'};}};
+  const input={messages:[{role:'user',content:'Hello'}],workload:'manual',allowFallback:true,allowPartialResponse:true,chatFastPath:true};
+  const result=await runModel(env,input,()=>{throw Error('Primary must not run without a key');});
+  assert.match(result.response,/Fallback answer/);assert.match(result.response,/no execution performed/);assert.equal(fallbackCalls,1);
+  await assert.rejects(runModel(env,{...input,allowFallback:false}),/Connect your Ollama API key/);
+  await assert.rejects(runModel(env,{...input,tools:[{name:'Read'}]}),/Connect your Ollama API key/);
+  assert.equal(fallbackCalls,1);
+  assert.equal(db.prepare("SELECT count FROM llm_daily WHERE kind='fallback'").get().count,1);
+});

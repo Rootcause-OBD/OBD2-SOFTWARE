@@ -70,12 +70,12 @@ export async function inspectOllama(key,request=fetch){
   return {provider:'ollama',scope:{model:MODEL},fetchedAt:new Date().toISOString(),result:{model:MODEL,verified:true,tools:'Anthropic-compatible function calling'}};
 }
 export async function runModel(env,input,request=fetch){
- const key=await modelKey(env);
  if(input.workload==='background'&&!await backgroundAllowed(env))fail(429,'Background AI deferred to prioritise chat or provider cooldown.');
  if(input.workload==='manual')await manualStart(env);else await bump(env,input.workload==='background'?'background':'runner_or_agent');
  const mayFallback=input.allowFallback===true&&!input.tools?.length;
  const direct=input.chatFastPath===true&&input.workload==='manual'&&input.allowPartialResponse===true&&mayFallback;
  const useFallback=async()=>{const response=await fallback(env,input.messages,input.max_tokens);return {response,providerModel:'cloudflare-llama-3.3-70b',content:[{type:'text',text:response}]};};
+ let key;try{key=await modelKey(env);}catch(error){if(mayFallback&&input.workload==='manual'&&env.AI&&error.status===503){try{return await useFallback();}catch{}}throw error;}
  const readOnlyReview=input.readOnlyReview===true&&input.workload==='manual'&&input.allowPartialResponse===true&&!input.tools?.length;
  const recoverReview=readOnlyReview&&mayFallback;
  const payload=ollamaInput({...input,directAnswer:direct||readOnlyReview}),deadline=Date.now()+105000;
