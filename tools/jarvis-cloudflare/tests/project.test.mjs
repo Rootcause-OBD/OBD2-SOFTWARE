@@ -72,7 +72,7 @@ function github(t,modelReply) {
   t.after(() => { globalThis.fetch = previous; });
   globalThis.fetch = async (url,options) => {
     if(url===OLLAMA_ENDPOINT&&modelReply)return Response.json({type:'message',...await modelReply(JSON.parse(options.body),options)});
-    assert.ok(String(url).startsWith('https://api.github.com/repos/fadedyouth987/OBD2-SOFTWARE/'));
+    assert.ok(String(url).startsWith('https://api.github.com/repos/Rootcause-OBD/OBD2-SOFTWARE/'));
     if (String(url).includes('/commits/')) return Response.json({sha: SHA});
     if (String(url).includes('/git/trees/')) return Response.json({tree: [{type: 'blob', path: 'docs/example.md', sha: 'b'.repeat(40), size: 14}]});
     if (String(url).includes('/git/blobs/')) return Response.json({encoding: 'base64', content: btoa('Original text\n')});
@@ -234,7 +234,7 @@ test('invalid or forged runner tokens cannot claim privileged jobs', async () =>
   const jwk = {...await crypto.subtle.exportKey('jwk', publicKey), kid: 'test', alg: 'RS256', use: 'sig'};
   const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url');
   const now = Math.floor(Date.now() / 1000);
-  const claims = {iss: 'https://token.actions.githubusercontent.com', aud: AUDIENCE, iat: now, nbf: now, exp: now + 300, repository: 'fadedyouth987/OBD2-SOFTWARE', repository_id: '1463737570', repository_owner_id: '208262000', ref: 'refs/heads/main', workflow_ref: WORKFLOW, event_name: 'schedule', run_id: '42', run_attempt: '1', workflow_sha: SHA};
+  const claims = {iss: 'https://token.actions.githubusercontent.com', aud: AUDIENCE, iat: now, nbf: now, exp: now + 300, repository: 'Rootcause-OBD/OBD2-SOFTWARE', repository_id: '1463737570', repository_owner_id: '364338788', ref: 'refs/heads/main', workflow_ref: WORKFLOW, event_name: 'schedule', run_id: '42', run_attempt: '1', workflow_sha: SHA};
   async function sign(payload) {
     const input = encode({alg: 'RS256', kid: 'test'}) + '.' + encode(payload);
     const signature = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', privateKey, new TextEncoder().encode(input));
