@@ -1,0 +1,31 @@
+name: JARVIS reconciliation checks
+
+on:
+  push:
+    branches: [jarvis/reconciliation-2026-12-03]
+    paths:
+      - 'tools/jarvis-cloudflare/**'
+      - '.github/workflows/jarvis-reconciliation-checks.yml'
+  pull_request:
+    paths:
+      - 'tools/jarvis-cloudflare/**'
+      - '.github/workflows/jarvis-reconciliation-checks.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .node-version
+      - name: Check JavaScript syntax
+        run: find tools/jarvis-cloudflare -path '*/deployed' -prune -o -name '*.mjs' -print0 | xargs -0 -n 1 node --check
+      - name: Run synthetic project regressions
+        run: node --test tools/jarvis-cloudflare/tests/*.test.mjs
