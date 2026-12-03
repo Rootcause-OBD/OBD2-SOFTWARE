@@ -22,7 +22,7 @@ import {GSTACK} from '../gstack-catalog.mjs';
 import {findGstackSkill,gstackRequest,normalizeGstackAnswer,validatePlan} from '../gstack-protocol.mjs';
 import {projectTool} from '../project-tools.mjs';
 import {runGstack,redactGstack,boundedGstackContext} from '../gstack-agent.mjs';
-import {ollamaInput,runModel,modelError,modelConfigured,OLLAMA_ENDPOINT} from '../model.mjs';
+import {ollamaInput,runModel,modelError,modelConfigured,OLLAMA_ENDPOINT,readOllamaStream} from '../model.mjs';
 import {MODEL} from '../catalog.mjs';
 
 const SHA = 'a'.repeat(40);
@@ -729,4 +729,128 @@ test('read-only chat can request additional exact source and answer without crea
  assert.equal(modelCalls,2);assert.equal(additionalReads,1);assert.equal(data.job,null);
  assert.equal(db.prepare('SELECT count(*) AS n FROM code_jobs').get().n,0);
  assert.ok(data.source.files.some(f=>f.path==='docs/extra.md'));assert.match(data.reply,/extra source confirms/);
+});
+
+// --- Chat delivery: persistence, streaming, failure and recovery ---------------
+const sse=events=>new Response(events.map(e=>'event: '+e.type+'\ndata: '+JSON.stringify(e)+'\n\n').join(''),{headers:{'content-type':'text/event-stream'}});
+const textEvents=(chunks,stop='end_turn')=>[{type:'message_start',message:{id:'m1',type:'message',role:'assistant',content:[],stop_reason:null}},{type:'content_block_start',index:0,content_block:{type:'text',text:''}},...chunks.map(text=>({type:'content_block_delta',index:0,delta:{type:'text_delta',text}})),{type:'content_block_stop',index:0},{type:'message_delta',delta:{stop_reason:stop}},{type:'message_stop'}];
+function chatRequest(payload){
+  return new Request(base+'/api/chat',{method:'POST',headers:{'Content-Type':'application/json',Origin:base,'X-Jarvis-Request':'1',Cookie:'__Host-jarvis=owner-session'},body:JSON.stringify(payload)});
+}
+async function readEvents(response){
+  const text=await response.text();
+  return text.split(/\n\n/).filter(chunk=>chunk.startsWith('event:')).map(chunk=>{const [head,...rest]=chunk.split('\n');return {event:head.slice(7),data:JSON.parse(rest.join('\n').slice(6))};});
+}
+const savedMessages=db=>db.prepare('SELECT role,content FROM messages ORDER BY rowid').all().map(m=>({role:m.role,content:m.content}));
+
+test('streamed chat delivers live text, then the authoritative saved reply, without queueing work',async t=>{
+  const {env,db}=await environment(t);let streamed;
+  ollama(t,body=>{streamed=body.stream;return sse(textEvents(['Cash ','flow ','looks ','steady.']));});
+  const response=await route(chatRequest({message:'Give me a quick finance summary',stream:true}),env,{waitUntil(){}});
+  assert.match(response.headers.get('content-type'),/text\/event-stream/);
+  const events=await readEvents(response);
+  assert.equal(streamed,true);
+  assert.equal(events[0].event,'saved');
+  assert.deepEqual(events.filter(e=>e.event==='delta').map(e=>e.data.text).join(''),'Cash flow looks steady.');
+  const done=events.find(e=>e.event==='done');assert.equal(done.data.reply,'Cash flow looks steady.');assert.equal(done.data.job,null);
+  assert.ok(events.findIndex(e=>e.event==='delta')<events.findIndex(e=>e.event==='done'));
+  assert.deepEqual(savedMessages(db),[{role:'user',content:'Give me a quick finance summary'},{role:'assistant',content:'Cash flow looks steady.'}]);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM code_jobs').get().n,0);
+});
+
+test('a provider outage saves the owner message and an explicit failure reply instead of an empty conversation',async t=>{
+  const {env,db}=await environment(t);
+  // Ordinary chat: the fast path reports a visible "could not finish" reply.
+  ollama(t,()=>new Response('upstream secret detail',{status:500}));
+  const data=await(await route(chatRequest({message:'What is on the roadmap?'}),env)).json();
+  assert.equal(data.modelUnavailable,true);assert.equal(data.job,null);assert.doesNotMatch(data.reply,/upstream secret/);
+  let saved=savedMessages(db);
+  assert.deepEqual(saved.map(m=>m.role),['user','assistant']);assert.equal(saved[0].content,'What is on the roadmap?');assert.equal(saved[1].content,data.reply);
+  // A thrown failure (here: capacity on a review that cannot use the fast path) still leaves a reply.
+  db.exec('DELETE FROM messages');
+  const failed=route(chatRequest({message:'Summarise the board',connection:'xero'}),env);
+  await assert.rejects(failed,e=>e.status===409);
+  saved=savedMessages(db);
+  assert.deepEqual(saved.map(m=>m.role),['user','assistant']);
+  assert.match(saved[1].content,/Connect this service first\. Your message is saved; no reply was completed\./);
+});
+
+test('streamed provider failure reports an error event and still leaves a saved reply',async t=>{
+  const {env,db}=await environment(t);
+  ollama(t,()=>new Response('nope',{status:429}));
+  const events=await readEvents(await route(chatRequest({message:'Summarise support status',stream:true}),env));
+  const last=events.at(-1);
+  assert.ok(last.event==='error'||last.data.modelUnavailable===true,'turn ends with an explicit failure');
+  assert.doesNotMatch(JSON.stringify(events),/nope/);
+  const saved=savedMessages(db);assert.deepEqual(saved.map(m=>m.role),['user','assistant']);assert.ok(saved[1].content.length>20);
+  // A failure thrown inside a streamed turn becomes an error event with the same saved note.
+  db.exec('DELETE FROM messages');
+  const thrown=await readEvents(await route(chatRequest({message:'Check Xero',connection:'xero',stream:true}),env));
+  assert.deepEqual(thrown.map(e=>e.event),['saved','error']);assert.equal(thrown[1].data.status,409);
+  assert.match(savedMessages(db).at(-1).content,/no reply was completed/);
+});
+
+test('an empty model reply is never saved as a blank answer',async t=>{
+  const {env,db}=await environment(t);
+  ollama(t,()=>sse(textEvents([])));
+  const events=await readEvents(await route(chatRequest({message:'Hello there',stream:true}),env));
+  const last=events.at(-1);assert.ok(last.event==='error'||last.data.modelUnavailable===true);
+  const saved=savedMessages(db);assert.equal(saved.length,2);assert.equal(saved[1].role,'assistant');assert.ok(saved[1].content.trim().length>20);
+});
+
+test('a stream that drops mid-reply keeps the visible text and marks it interrupted',async t=>{
+  const {env,db}=await environment(t);
+  ollama(t,()=>{const events=textEvents(['Part one of ','the answer']).slice(0,4);return sse(events);});
+  const events=await readEvents(await route(chatRequest({message:'Explain our pricing tiers',stream:true}),env));
+  const done=events.find(e=>e.event==='done');
+  assert.match(done.data.reply,/^Part one of the answer/);assert.match(done.data.reply,/interrupted before this reply finished/);
+  assert.match(savedMessages(db).at(-1).content,/interrupted/);
+});
+
+test('the reply is saved even when the client disconnects, and reloading the thread recovers it',async t=>{
+  const {env,db}=await environment(t);let release;const gate=new Promise(r=>{release=r;});
+  ollama(t,async()=>{await gate;return sse(textEvents(['Recovered ','reply.']));});
+  const pending=[];const response=await route(chatRequest({message:'Draft a customer onboarding checklist',stream:true}),env,{waitUntil:p=>pending.push(p)});
+  assert.equal(savedMessages(db).length,1,'owner message is saved before inference');
+  await response.body.cancel();release();await Promise.all(pending);
+  assert.deepEqual(savedMessages(db).map(m=>m.content),['Draft a customer onboarding checklist','Recovered reply.']);
+});
+
+test('a failed attachment review keeps the owner message',async t=>{
+  const {env,db}=await environment(t);
+  ollama(t,()=>new Response('x',{status:503}));
+  await assert.rejects(route(chatRequest({message:'Review this file',attachments:[{name:'notes.txt',type:'text/plain',content:'hello'}]}),env));
+  const saved=savedMessages(db);assert.match(saved[0].content,/Review this file\nAttached: notes\.txt/);assert.equal(saved[1].role,'assistant');
+});
+
+test('code edits are never streamed and a primary outage does not fall back for writes',async t=>{
+  const {env}=await environment(t);let streamFlag=null;
+  github(t,async body=>{streamFlag=body.stream;return {content:[{type:'text',text:JSON.stringify({reply:'Edited.',title:'Edit docs',profile:'smoke',edits:[{path:'docs/example.md',search:'Original text',replace:'Updated text'}]})}]};});
+  const events=await readEvents(await route(chatRequest({message:'Fix docs/example.md to say Updated text',stream:true}),env));
+  assert.equal(streamFlag,false);
+  assert.ok(!events.some(e=>e.event==='delta'),'patch JSON must not be shown as live text');
+  assert.ok(events.some(e=>e.event==='done'||e.event==='error'));
+});
+
+test('stream reader rebuilds tool calls only when complete and fails closed on truncation',async()=>{
+  const toolEvents=[{type:'message_start',message:{type:'message',content:[]}},{type:'content_block_start',index:0,content_block:{type:'tool_use',id:'t1',name:'Read',input:{}}},{type:'content_block_delta',index:0,delta:{type:'input_json_delta',partial_json:'{"path":"docs/'}},{type:'content_block_delta',index:0,delta:{type:'input_json_delta',partial_json:'a.md"}'}},{type:'content_block_stop',index:0},{type:'message_delta',delta:{stop_reason:'tool_use'}},{type:'message_stop'}];
+  const ok=await readOllamaStream(sse(toolEvents),()=>{});
+  assert.deepEqual(ok.content,[{type:'tool_use',id:'t1',name:'Read',input:{path:'docs/a.md'}}]);assert.equal(ok.stop_reason,'tool_use');
+  await assert.rejects(readOllamaStream(sse(toolEvents.slice(0,3)),()=>{}),e=>e.transportFailure===true);
+  const broken=[...toolEvents.slice(0,3),{type:'content_block_stop',index:0},{type:'message_delta',delta:{stop_reason:'tool_use'}},{type:'message_stop'}];
+  await assert.rejects(readOllamaStream(sse(broken),()=>{}),/incomplete tool call/);
+  await assert.rejects(readOllamaStream(sse([{type:'error',error:{type:'overloaded_error',message:'secret-ish detail'}}]),()=>{}),e=>e.status===503&&!/secret-ish/.test(e.message));
+});
+
+test('an idle stream times out instead of hanging the conversation',async()=>{
+  const stalled=new Response(new ReadableStream({start(c){c.enqueue(new TextEncoder().encode('event: message_start\ndata: {"type":"message_start","message":{"content":[]}}\n\n'));}}),{headers:{'content-type':'text/event-stream'}});
+  const started=Date.now();
+  await assert.rejects(readOllamaStream(stalled,()=>{},{idle:50}),e=>e.transportFailure===true);
+  assert.ok(Date.now()-started<2000);
+});
+
+test('a provider that ignores stream:true still delivers its text once',async t=>{
+  const {env}=await environment(t);const seen=[];
+  const result=await runModel(env,{messages:[{role:'user',content:'Hi'}],workload:'manual',allowPartialResponse:true,onText:t=>seen.push(t)},async()=>Response.json({type:'message',content:[{type:'text',text:'Whole reply'}],stop_reason:'end_turn'}));
+  assert.equal(result.response,'Whole reply');assert.deepEqual(seen,['Whole reply']);
 });

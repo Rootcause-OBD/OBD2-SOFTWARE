@@ -91,6 +91,30 @@ truncated tool responses are never executed. Funding is required for a live
 Ollama workflow verification. Missing keys, invalid credentials and capacity
 failures have distinct setup/retry messages and preserve resumable tasks.
 
+## Chat delivery
+
+The owner's message is saved before any repository retrieval or model call. Every
+turn then ends with a saved assistant entry: the reply, or an explicit note that no
+reply was completed (provider outage, timeout, invalid patch, missing connection).
+A conversation is never left with an unanswered message.
+
+The chat client requests `POST /api/chat` with `stream: true` and receives
+server-sent events: `saved`, then `status` (progress such as reading source),
+`delta` (live text from Ollama's streamed Messages API), optional `reset` (an
+output-limit retry replaced the preview), and finally `done` with the saved reply
+or `error`. The `done` reply is authoritative. Clients that omit `stream` get the
+previous JSON response unchanged.
+
+Only visible text is streamed. Tool calls, structured code edits and patch JSON are
+always read whole, validated, and never shown or executed when truncated. Streams
+have a 30-second idle timeout (24 seconds on the fast chat path) within the
+existing overall budget. If the provider drops mid-reply, the visible part is saved
+with an "interrupted" marker; with no visible text, the existing labelled Workers AI
+fallback applies to read-only chat only. The turn keeps running after a browser
+disconnect (`waitUntil`), and the client polls the thread to recover the saved
+reply. Live streaming against Ollama Cloud still needs verification with a funded
+key in staging; a provider that ignores `stream: true` is handled as one delta.
+
 ## Coding agent tools and permissions
 
 Use `/agent <task>` (also `/code <task>`) to run a multi-step project task with the

@@ -50,18 +50,71 @@ export function modelError(error){
   if(status===404)return Object.assign(Error('Kimi K2.7 Code is unavailable through Ollama Cloud. Check model access in your Ollama account.'),{status:503});
   return Object.assign(Error('Ollama Cloud is temporarily unavailable. Retry or continue from the saved workflow checkpoint.'),{status:503});
 }
-async function requestOllama(key,input,request,timeout=90000){
-  let response;
-  try{response=await request(OLLAMA_ENDPOINT,{method:'POST',headers:{Authorization:'Bearer '+key,'Content-Type':'application/json','anthropic-version':'2023-06-01'},body:JSON.stringify(input),redirect:'manual',signal:AbortSignal.timeout(timeout)});}catch{throw Object.assign(modelError(Error('network')),{transportFailure:true});}
-  if(!response.ok){await response.body?.cancel();throw Object.assign(modelError({providerStatus:response.status}),{providerStatus:response.status});}
+// Streaming reads Anthropic-style SSE events and rebuilds the same message object
+// a non-streamed request returns. Visible text is forwarded as it arrives; tool
+// input is only parsed once its block is complete, and an unterminated stream is
+// a transport failure (never a usable tool call).
+export async function readOllamaStream(response,onText,{idle=null,onAbort=()=>{}}={}){
   const reader=response.body?.getReader();if(!reader)throw modelError(Error('empty response'));
-  const chunks=[];let size=0;
-  try{while(true){const {done,value}=await reader.read();if(done)break;size+=value.length;if(size>1000000){await reader.cancel();fail(502,'Ollama returned an oversized response.');}chunks.push(value);}}catch(error){if(error.status)throw error;throw Object.assign(modelError(Error('network')),{transportFailure:true});}
-  const bytes=new Uint8Array(size);let offset=0;for(const part of chunks){bytes.set(part,offset);offset+=part.length;}
-  let result;try{result=JSON.parse(new TextDecoder().decode(bytes));}catch{fail(502,'Ollama returned an invalid response.');}
-  if(result.error||result.type==='error')throw modelError(Error(JSON.stringify(result.error||{})));
-  if(!Array.isArray(result.content)||result.type!=='message')fail(502,'Ollama returned an invalid message.');
-  return result;
+  const decoder=new TextDecoder();const blocks=[];let message={type:'message',content:[]},stop=null,complete=false,buffer='',size=0,shown=false,timer=null;
+  const visible=()=>blocks.filter(b=>b?.type==='text').map(b=>b.text||'').join('\n');
+  const emit=t=>{if(!t)return;shown=true;try{onText(t);}catch{}};
+  const handle=data=>{
+    let event;try{event=JSON.parse(data);}catch{fail(502,'Ollama returned an invalid stream event.');}
+    switch(event.type){
+      case 'message_start':message={...event.message,type:'message',content:[]};break;
+      case 'content_block_start':{const block={...(event.content_block||{})};if(block.type==='text'){if(blocks.some(b=>b?.type==='text'))emit('\n');block.text=block.text||'';emit(block.text);}if(block.type==='tool_use')block.partial='';blocks[event.index]=block;break;}
+      case 'content_block_delta':{const block=blocks[event.index],delta=event.delta||{};if(!block)fail(502,'Ollama returned an invalid stream event.');
+        if(delta.type==='text_delta'){block.text=(block.text||'')+(delta.text||'');emit(delta.text||'');}
+        else if(delta.type==='thinking_delta')block.thinking=(block.thinking||'')+(delta.thinking||'');
+        else if(delta.type==='signature_delta')block.signature=(block.signature||'')+(delta.signature||'');
+        else if(delta.type==='input_json_delta')block.partial=(block.partial||'')+(delta.partial_json||'');break;}
+      case 'content_block_stop':{const block=blocks[event.index];if(block?.type==='tool_use'){const raw=block.partial;delete block.partial;if(raw){try{block.input=JSON.parse(raw);}catch{block.input={};block.incomplete=true;}}else block.input=block.input||{};}break;}
+      case 'message_delta':stop=event.delta?.stop_reason??stop;break;
+      case 'message_stop':complete=true;break;
+      case 'error':throw modelError(Error(JSON.stringify(event.error||{})));
+      default:break;
+    }
+  };
+  const resetIdle=()=>{if(!idle)return;clearTimeout(timer);timer=setTimeout(()=>{onAbort();reader.cancel().catch(()=>{});},idle);};
+  try{
+    resetIdle();
+    while(true){
+      let part;try{part=await reader.read();}catch{throw Object.assign(modelError(Error('network')),{transportFailure:true});}
+      if(part.done)break;resetIdle();size+=part.value.length;
+      if(size>1000000){await reader.cancel().catch(()=>{});fail(502,'Ollama returned an oversized response.');}
+      buffer+=decoder.decode(part.value,{stream:true});
+      let cut;while((cut=buffer.search(/\r?\n\r?\n/))>=0){
+        const raw=buffer.slice(0,cut);buffer=buffer.slice(cut).replace(/^\r?\n\r?\n/,'');
+        const data=raw.split(/\r?\n/).filter(l=>l.startsWith('data:')).map(l=>l.slice(5).replace(/^ /,'')).join('\n');
+        if(data&&data!=='[DONE]')handle(data);
+      }
+    }
+  }catch(error){if(!error.transportFailure&&error.status)throw error;throw Object.assign(error.transportFailure?error:modelError(Error('network')),{transportFailure:true,partialText:visible(),streamedText:shown});}
+  finally{clearTimeout(timer);}
+  if(!complete)throw Object.assign(modelError(Error('incomplete stream')),{transportFailure:true,partialText:visible(),streamedText:shown});
+  const content=blocks.filter(Boolean);
+  if(content.some(b=>b.incomplete)&&stop!=='max_tokens')fail(502,'Ollama returned an incomplete tool call.');
+  return {...message,content,stop_reason:stop??message.stop_reason??null};
+}
+async function requestOllama(key,input,request,timeout=90000,stream=null){
+  let response;const controller=new AbortController();const overall=setTimeout(()=>controller.abort(),timeout);
+  const body=stream?{...input,stream:true}:input;
+  try{
+    try{response=await request(OLLAMA_ENDPOINT,{method:'POST',headers:{Authorization:'Bearer '+key,'Content-Type':'application/json','anthropic-version':'2023-06-01',...(stream?{Accept:'text/event-stream'}:{})},body:JSON.stringify(body),redirect:'manual',signal:controller.signal});}catch{throw Object.assign(modelError(Error('network')),{transportFailure:true});}
+    if(!response.ok){await response.body?.cancel();throw Object.assign(modelError({providerStatus:response.status}),{providerStatus:response.status});}
+    if(stream&&/text\/event-stream/i.test(response.headers.get('content-type')||''))return await readOllamaStream(response,stream.onText,{idle:stream.idle,onAbort:()=>controller.abort()});
+    const reader=response.body?.getReader();if(!reader)throw modelError(Error('empty response'));
+    const chunks=[];let size=0;
+    try{while(true){const {done,value}=await reader.read();if(done)break;size+=value.length;if(size>1000000){await reader.cancel();fail(502,'Ollama returned an oversized response.');}chunks.push(value);}}catch(error){if(error.status)throw error;throw Object.assign(modelError(Error('network')),{transportFailure:true});}
+    const bytes=new Uint8Array(size);let offset=0;for(const part of chunks){bytes.set(part,offset);offset+=part.length;}
+    let result;try{result=JSON.parse(new TextDecoder().decode(bytes));}catch{fail(502,'Ollama returned an invalid response.');}
+    if(result.error||result.type==='error')throw modelError(Error(JSON.stringify(result.error||{})));
+    if(!Array.isArray(result.content)||result.type!=='message')fail(502,'Ollama returned an invalid message.');
+    // A provider that ignores stream:true still delivers its complete text once.
+    if(stream){const t=visibleText(result);if(t)try{stream.onText(t);}catch{}}
+    return result;
+  }finally{clearTimeout(overall);}
 }
 export async function inspectOllama(key,request=fetch){
   if(typeof key!=='string'||!key.trim()||key.length>1000||/[\s\u0000-\u001f]/.test(key))fail(400,'Enter a valid Ollama cloud API key.');
@@ -74,21 +127,29 @@ export async function runModel(env,input,request=fetch){
  if(input.workload==='manual')await manualStart(env);else await bump(env,input.workload==='background'?'background':'runner_or_agent');
  const mayFallback=input.allowFallback===true&&!input.tools?.length;
  const direct=input.chatFastPath===true&&input.workload==='manual'&&input.allowPartialResponse===true&&mayFallback;
- const useFallback=async()=>{const response=await fallback(env,input.messages,input.max_tokens);return {response,providerModel:'cloudflare-llama-3.3-70b',content:[{type:'text',text:response}]};};
+ // Streaming forwards visible text only; tool requests, patches and structured
+ // output are always read whole and validated before anything is used.
+ const stream=typeof input.onText==='function'&&!input.tools?.length?{onText:input.onText,idle:30000}:null;
+ const reset=()=>{try{input.onReset?.();}catch{}};
+ const useFallback=async()=>{const response=await fallback(env,input.messages,input.max_tokens);if(stream){reset();try{stream.onText(response);}catch{}}return {response,providerModel:'cloudflare-llama-3.3-70b',content:[{type:'text',text:response}]};};
+ const interrupted=err=>stream&&err?.transportFailure&&input.workload==='manual'&&input.allowPartialResponse===true&&String(err.partialText||'').trim()?{type:'message',stop_reason:'interrupted',content:[{type:'text',text:String(err.partialText).trimEnd()+'\n\n[The model connection was interrupted before this reply finished. Ask me to continue for the rest.]'}]}:null;
  let key;try{key=await modelKey(env);}catch(error){if(mayFallback&&input.workload==='manual'&&env.AI&&error.status===503){try{return await useFallback();}catch{}}throw error;}
  const readOnlyReview=input.readOnlyReview===true&&input.workload==='manual'&&input.allowPartialResponse===true&&!input.tools?.length;
  const recoverReview=readOnlyReview&&mayFallback;
  const budget=Number.isFinite(input.timeBudgetMs)?Math.min(105000,Math.max(10000,input.timeBudgetMs)):105000;
  const payload=ollamaInput({...input,directAnswer:direct||readOnlyReview}),deadline=Date.now()+budget;
  let result;
- try{result=await requestOllama(key,payload,request,Math.min(budget,direct?24000:90000));}catch(err){
+ // Streamed replies may run for the whole budget while text keeps arriving; an idle
+ // provider still fails over quickly. Non-streamed requests keep their fixed timeouts.
+ try{result=await requestOllama(key,payload,request,stream?budget:Math.min(budget,direct?24000:90000),stream&&{...stream,idle:direct?24000:stream.idle});}catch(err){
   await providerFailure(env,err.providerStatus);
+  const partial=interrupted(err);if(partial)return {...partial,response:visibleText(partial),providerModel:MODEL,interrupted:true};
   if(mayFallback&&([402,429,500,502,503,504].includes(err.providerStatus)||((direct||recoverReview)&&(err.transportFailure||err.providerStatus===400)))){
    try{return await useFallback();}catch{if(direct)throw Object.assign(err,{code:'NO_VISIBLE_OUTPUT'});throw err;}
   }throw err;
  }
  try{result=await recoverOutputBudget(result,{payload,input:direct?{...input,retryOutputLimit:false}:input,deadline,
-  request:(p,timeout)=>requestOllama(key,p,request,timeout),onLimit:()=>bump(env,'response_limit'),
+  request:(p,timeout)=>{if(stream)reset();return requestOllama(key,p,request,timeout,stream);},onLimit:()=>bump(env,'response_limit'),
   onRetry:()=>bump(env,'response_retry'),onError:error=>providerFailure(env,error.providerStatus)});
  }catch(error){if((!direct&&!recoverReview)||error.code!=='OUTPUT_LENGTH')throw error;try{return await useFallback();}catch{throw error;}}
  const response=visibleText(result);
