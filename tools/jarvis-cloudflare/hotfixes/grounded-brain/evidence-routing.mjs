@@ -1,0 +1,65 @@
+// RootCause read-only review routing. Only paths already in the pinned tree are selected.
+const PASSES = [
+  ['Repository map', ['README.md','docs/PLAN.md','docs/status.md','docs/architecture.md','DESIGN.md','package.json'], []],
+  ['Subscriptions: web, Android and billing', ['packages/schemas/plan_features.json','apps/web/src/app/(app)/workshop/billing/page.tsx','apps/mobile/src/plan/access.ts','apps/mobile/app/dongle/scan.tsx','services/cloud-api/app/api/v1/billing.py','services/cloud-api/app/services/billing.py','services/cloud-api/app/api/v1/auth.py'], ['apps/web/','apps/mobile/','services/cloud-api/']],
+  ['Web application', ['apps/web/src/context/auth.tsx','apps/web/src/lib/entitlements.ts','apps/web/src/lib/api.ts','apps/web/src/app/(app)/workshop/page.tsx'], ['apps/web/src/app/','apps/web/tests/']],
+  ['Android application', ['apps/mobile/app/index.tsx','apps/mobile/app/dongle/live.tsx','apps/mobile/src/state.tsx','apps/mobile/src/plan/access.ts','apps/mobile/src/web/policy.ts'], ['apps/mobile/app/','apps/mobile/tests/']],
+  ['Cloud API and diagnostic AI', ['services/cloud-api/app/api/v1/diagnose.py','services/cloud-api/app/api/v1/jobs.py','services/cloud-api/app/services/ai_diagnostic_agent.py','services/cloud-api/app/services/llm.py','services/cloud-api/tests/test_ai_quota.py'], ['services/cloud-api/app/','services/ai-worker/']],
+  ['Desktop daemon and adapters', ['apps/edge-daemon/Cargo.toml','apps/edge-daemon/src/main.rs','apps/edge-daemon/src/auth/lease.rs','apps/j2534-bridge/src/main.rs'], ['apps/edge-daemon/','apps/j2534-bridge/','apps/bridge/']],
+  ['Shared contracts, CI and JARVIS', ['packages/schemas/plan_features.json','packages/core/src/diag.ts','tools/jarvis-cloudflare/README.md','tools/jarvis-cloudflare/worker.mjs','.github/workflows/jarvis-code-runner.yml','infra/docker-compose.yml'], ['packages/schemas/','.github/workflows/','infra/']],
+];
+const billing = /\b(?:subscription[s]?|billing|pricing|tier[s]?|entitlement[s]?|checkout|stripe)\b/i;
+const audit = /\b(?:whole|entire|full|all)\s+(?:(?:the|rootcause|software|source)\s+){0,3}(?:repo(?:sitory)?|codebase)\b|\b(?:whole[- ]repo(?:sitory)?|repository-wide)\b|\baudit\s+(?:the\s+)?entire\s+rootcause\b|\baudit\s+pass\b/i;
+export const isAuditRequest = query => audit.test(String(query));
+export const explicitReadOnly = query => /\bread[- ]only\b|\b(?:don['’]t|do not|no)\s+(?:edit|modify|change)(?:\s+(?:any|the|my|repo|source|code|files|production|workspace)|\b)/i.test(String(query));
+export const groundingQuery = query => /\b(?:how|why|which|where|does|compare|what)\b/i.test(query)&&billing.test(query);
+export const bareAck = query => /^(?:ok(?:ay)?|thanks|thank you|yep|yeah|yes)[.!\s]*$/i.test(String(query).trim());
+
+export function nextAuditRequest(history) {
+ const last=[...history].reverse().find(m=>m.role==='assistant');
+ const match=String(last?.content||'').match(/\nNext audit pass: audit pass ([2-7])\. Reply "next audit pass" to continue\.\s*$/);
+ return match?'Read-only RootCause repository audit pass '+match[1]:null;
+}
+export function reviewPlan(tree,query,allowed) {
+ const full=isAuditRequest(query);
+ const readBilling=billing.test(query)&&/\b(audit|review|compare|explain|how|why|what|which|where|does)\b/i.test(query)&&!(/\b(implement|fix|apply|delete)\b/i.test(query)&&!explicitReadOnly(query));
+ if(!full&&!readBilling)return null;
+ const picked=String(query).match(/\baudit\s+pass\s+([0-9]{1,2})\b/i);
+ if(picked&&(+picked[1]<1||+picked[1]>PASSES.length))return null;
+ const index=picked?Number(picked[1])-1:readBilling?1:0;
+ const [label,anchors,prefixes]=PASSES[index];
+ const available=tree.filter(f=>allowed(f.path,f.size)&&!/(^|\/)(node_modules|vendor|fixtures|\.git)(\/|$)|^tools\/gstack\//i.test(f.path));
+ const byPath=new Map(available.map(f=>[f.path,f]));
+ const pickedFiles=anchors.map(path=>byPath.get(path)).filter(Boolean);
+ if(index!==1&&pickedFiles.length<4)for(const prefix of prefixes){
+   const f=available.filter(x=>x.path.startsWith(prefix)&&!pickedFiles.includes(x)).sort((a,b)=>a.path.localeCompare(b.path))[0];
+   if(f)pickedFiles.push(f);
+ }
+ const files=pickedFiles.slice(0,7);
+ const auditPlan=full?{pass:index+1,total:PASSES.length,label,areas:PASSES.map(([name],i)=>({pass:i+1,name})),eligiblePaths:available.length,next:index+1<PASSES.length?index+2:null}:null;
+ return {files,auditPlan};
+}
+const NOISE=new Set('the and for with this that from what how please rootcause jarvis you are about task tasks file files review audit repo repository entire software whole please with have can want current status'.split(' '));
+const EVIDENCE_ALIASES={
+ subscriptions:['billing','entitlement','stripe'],subscription:['billing','entitlement','stripe'],
+ tiers:['billing','plan'],tier:['billing','plan'],checkout:['billing','stripe'],
+ android:['mobile'],mobile:['android'],daemon:['edge-daemon'],diagnoses:['diagnosis'],
+};
+export function evidenceTerms(q) {
+ const words=[...new Set(String(q||'').toLowerCase().match(/[a-z0-9_-]{3,}/g)||[])].filter(w=>!NOISE.has(w)).slice(0,8);
+ return [...new Set([...words,...words.flatMap(w=>EVIDENCE_ALIASES[w]||[])])].slice(0,12);
+}
+export function relevantLocalContext(rows, query, limit=6) {
+ const terms=evidenceTerms(query);
+ if(!terms.length)return [];
+ return rows.map((row,index)=>{const t=String(row.title||'').toLowerCase(),body=String(row.content||'').toLowerCase();
+   return {row,index,score:terms.reduce((n,w)=>n+(t.includes(w)?6:0)+(body.includes(w)?2:0),0)};})
+   .filter(x=>x.score>=4).sort((a,b)=>b.score-a.score||a.index-b.index)
+   .slice(0,limit).map(x=>({...x.row,content:typeof x.row.content==='string'?x.row.content.slice(0,650):undefined}));
+}
+export function noteEvidence(n) {
+ if(!n?.body||/not been fetched|not (?:yet )?verified|no page content|domain catalogue reference|link[- ]only/i.test(n.body))return null;
+ return {id:n.id,title:n.title,excerpt:n.body.slice(0,850),recordedOn:n.reviewedOn||null,
+  provenance:n.curated?'Library summary, not primary evidence':'Owner note, not independently verified',
+  sources:n.sources.slice(0,3).map(s=>s.slice(0,300))};
+}
