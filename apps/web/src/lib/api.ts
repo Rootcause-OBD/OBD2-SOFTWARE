@@ -240,12 +240,12 @@ export interface AnalysisInfo {
   analysis_label?: string;
   /** True only when a real model diagnosis was counted against the monthly quota. */
   quota_charged?: boolean;
-  /** Why the rules ran instead of the model: not_configured | quota_exhausted | llm_error. */
+  /** Why the rules ran instead of the model: not_configured | quota_exhausted | llm_error | insufficient_evidence. */
   fallback_reason?: string | null;
   /** Plain-English version of fallback_reason for the UI. */
   fallback_text?: string | null;
-  quota_used?: number;
-  quota_limit?: number;
+  quota_used?: number | null;
+  quota_limit?: number | null;
 }
 
 export interface DiagnosisResult extends AnalysisInfo {
@@ -253,7 +253,7 @@ export interface DiagnosisResult extends AnalysisInfo {
   vehicle: string;
   engine?: string;
   mode: "LLM" | "RULES" | string;
-  /** Model-written overview (LLM runs only). */
+  /** Model-written overview, or an explanation when no fault codes were supplied. */
   summary?: string | null;
   shared_circuit_nodes: string[];
   matched_cases: ResolvedCase[];

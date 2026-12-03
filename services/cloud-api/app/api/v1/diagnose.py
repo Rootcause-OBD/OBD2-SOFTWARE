@@ -22,6 +22,7 @@ from app.services.ai_diagnostic_agent import (
     diagnose_session,
     llm_diagnosis,
     llm_followup,
+    normalize_diagnostic_codes,
 )
 from app.services.billing import charge_ai_quota, refund_ai_quota
 from app.services.llm import LlmError, configured_llm
@@ -200,6 +201,24 @@ def run_diagnosis(
 ) -> dict[str, Any]:
     inc("ai_diagnose_requests")
     started = time.perf_counter()
+    req = req.model_copy(update={"dtcs": normalize_diagnostic_codes(req.dtcs)})
+    if not req.dtcs:
+        # A no-code scan is not a diagnosis. Never invoke a provider, consume
+        # quota, search repair cases, or overwrite a previous diagnosis here.
+        result = diagnose_session(
+            session_id=session_id, dtcs=[], vehicle_profile=req.vehicle_profile
+        )
+        result.update(
+            quota_charged=False,
+            fallback_reason="insufficient_evidence",
+            fallback_text=result["summary"],
+            quota_used=None,
+            quota_limit=None,
+        )
+        inc("ai_rules_answers")
+        count("obd2_diagnose_total", engine="rules", fallback_reason="insufficient_evidence")
+        observe("obd2_diagnose_duration_seconds", time.perf_counter() - started, kind="diagnosis")
+        return result
     engine_family = str(get_vehicle_platform(req.vehicle_profile).get("engine") or "")
     cases = find_similar_cases(principal.tenant_id, req.dtcs, engine_family)
     rules = diagnose_session(

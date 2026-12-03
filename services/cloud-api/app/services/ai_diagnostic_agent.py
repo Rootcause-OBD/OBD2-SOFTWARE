@@ -27,6 +27,16 @@ ENGINE_RULES = "rules"
 ENGINE_LLM = "llm"
 RULES_LABEL = "Built-in rules"
 BANDS = ("HIGH", "MEDIUM", "LOW")
+NO_FAULT_EVIDENCE = (
+    "No fault codes were supplied. This does not establish that the vehicle is fault-free. "
+    "Review scan completeness and symptoms before drawing a conclusion."
+)
+
+
+def normalize_diagnostic_codes(dtcs: list[str]) -> list[str]:
+    """Preserve genuine code order, including legacy numeric codes; ignore no-fault markers."""
+    codes = (code.strip().upper() for code in dtcs)
+    return list(dict.fromkeys(code for code in codes if code and code != "P0000"))
 
 
 def score_to_confidence_band(score: float) -> str:
@@ -88,12 +98,14 @@ def diagnose_session(
     """The rules engine: a ranked diagnosis citing only known graph nodes and real case IDs."""
     platform = get_vehicle_platform(vehicle_profile)
     nodes = shared_graph_nodes or platform["shared_nodes"]
-    cases = matched_cases or []
-    canonical = f"session={session_id} profile={vehicle_profile} dtcs={','.join(sorted(dtcs))}"
-    _embedding = embed_canonical_text(canonical)
+    dtcs = normalize_diagnostic_codes(dtcs)
+    cases = (matched_cases or []) if dtcs else []
+    if dtcs:
+        canonical = f"session={session_id} profile={vehicle_profile} dtcs={','.join(sorted(dtcs))}"
+        _embedding = embed_canonical_text(canonical)
 
     ranked = []
-    for code in dtcs or ["P0000"]:
+    for code in dtcs:
         matching_for_dtc = [
             c for c in cases if code.upper() in [str(d).upper() for d in c.get("dtcs", [])]
         ]
@@ -134,7 +146,7 @@ def diagnose_session(
         "mode": "RULES",
         "analysis": ENGINE_RULES,
         "analysis_label": RULES_LABEL,
-        "summary": None,
+        "summary": None if dtcs else NO_FAULT_EVIDENCE,
         "quota_charged": False,
         "embedding_model": EMBEDDING_MODEL,
         "shared_circuit_nodes": nodes,

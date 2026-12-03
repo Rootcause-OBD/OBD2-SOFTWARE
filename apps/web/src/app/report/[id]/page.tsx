@@ -6,6 +6,7 @@ import { useEffect, useState } from "react";
 import { Banner, Button, Spinner } from "@/components/ui";
 import { useAuth } from "@/context/auth";
 import { api, ApiError, type JobReport } from "@/lib/api";
+import { diagnosisCauses, diagnosisIsStale, PREVIOUS_DIAGNOSIS_NOTE } from "@/lib/analysis";
 import { APP_NAME } from "@/lib/config";
 import { describeDtc } from "@obd2/core/dtc-library";
 import { formatDateTime, formatNumber, formatReading } from "@/lib/format";
@@ -74,7 +75,7 @@ export default function ReportPage() {
   const { job, telemetry, actions } = report;
   const c = job.closeout;
   const draft = job.status !== "CLOSED";
-  const causes = job.diagnosis?.result.ranked_causes ?? [];
+  const causes = diagnosisCauses(job.diagnosis);
 
   return (
     <main className="mx-auto max-w-3xl space-y-4 p-6 print:max-w-none print:p-0">
@@ -163,6 +164,9 @@ export default function ReportPage() {
 
       {causes.length ? (
         <Section title="Diagnosis">
+          {diagnosisIsStale(job.diagnosis, job.dtcs.map((dtc) => dtc.code), job.vehicle_profile) ? (
+            <p className="mb-2 text-sm">{PREVIOUS_DIAGNOSIS_NOTE}</p>
+          ) : null}
           <ul className="space-y-2 text-sm">
             {causes.slice(0, 3).map((r, i) => (
               <li key={i}>
