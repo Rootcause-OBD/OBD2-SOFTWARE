@@ -7,15 +7,30 @@ streams them to signed-in members only.
 
 from __future__ import annotations
 
+import logging
 from functools import lru_cache
 from typing import Any
 from uuid import UUID
 
 from app.config import get_settings
 
+log = logging.getLogger("obd2.object_store")
+
 
 class StorageError(RuntimeError):
     """Object storage couldn't be reached or refused the request."""
+
+
+def _failed(op: str, key: str, exc: Exception) -> StorageError:
+    # Callers answer 503 without the cause, so log it here: the kind and error,
+    # never the tenant id or object id from the key.
+    log.warning(
+        "object storage %s failed (%s): %s",
+        op,
+        key.split("/", 1)[0],
+        f"{type(exc).__name__}: {exc}"[:500],
+    )
+    return StorageError(str(exc))
 
 
 @lru_cache(maxsize=2)
@@ -62,7 +77,7 @@ def put(key: str, data: bytes, content_type: str, *, fast: bool = False) -> None
             Bucket=get_settings().s3_bucket, Key=key, Body=data, ContentType=content_type
         )
     except Exception as exc:  # botocore raises many types; callers need one
-        raise StorageError(str(exc)) from exc
+        raise _failed("put", key, exc) from exc
 
 
 def get(key: str) -> bytes:
@@ -70,11 +85,11 @@ def get(key: str) -> bytes:
         obj = _client().get_object(Bucket=get_settings().s3_bucket, Key=key)
         return obj["Body"].read()
     except Exception as exc:
-        raise StorageError(str(exc)) from exc
+        raise _failed("get", key, exc) from exc
 
 
 def delete(key: str) -> None:
     try:
         _client().delete_object(Bucket=get_settings().s3_bucket, Key=key)
     except Exception as exc:
-        raise StorageError(str(exc)) from exc
+        raise _failed("delete", key, exc) from exc

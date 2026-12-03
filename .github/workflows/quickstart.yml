@@ -34,8 +34,18 @@ jobs:
       # to NNN") and their gates never run in CI.
       - name: Migrate database
         run: cd services/cloud-api && uv run alembic upgrade head
+      # The gate's S3 check, again, right before the suites: CI once passed the
+      # gate and then answered every upload with 503 during the tests.
+      - name: S3 still accepts uploads
+        run: scripts/s3-roundtrip.sh 30
       - name: Test
         run: just test
+      - name: Infrastructure logs (on failure)
+        if: failure()
+        run: |
+          docker compose -f infra/docker-compose.yml --env-file .env ps -a
+          docker compose -f infra/docker-compose.yml --env-file .env logs --tail=150 s3
+          df -h / && free -m
       - name: Stop infrastructure
         if: always()
         run: just infra-down -v
