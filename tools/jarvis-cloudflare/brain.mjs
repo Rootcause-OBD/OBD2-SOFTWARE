@@ -3,7 +3,7 @@ import {requestPlan} from './brain-planning.mjs';
 import {evidenceTerms} from './evidence-routing.mjs';
 import {backgroundAllowed} from './llm-control.mjs';
 import {runModel,modelConfigured} from './model.mjs';
-export const REPO='fadedyouth987/OBD2-SOFTWARE';
+export const REPO='Rootcause-OBD/OBD2-SOFTWARE';
 const when=()=>new Date().toISOString();
 const q=(e,s,...a)=>e.DB.prepare(s).bind(...a);
 const one=(e,s,...a)=>q(e,s,...a).first();

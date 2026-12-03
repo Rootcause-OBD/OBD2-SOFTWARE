@@ -9,7 +9,7 @@ const sql=`SELECT l.ref, p.title AS proposal_title, p.status AS proposal_status,
  ORDER BY l.created_at DESC, l.ref DESC LIMIT 12`;
 const readJson=(value,fallback)=>{try{return JSON.parse(value)||fallback}catch{return fallback}};
 const limited=(v,n)=>String(v??'').slice(0,n);
-const REPO='https://github.com/fadedyouth987/OBD2-SOFTWARE';
+const REPO='https://github.com/Rootcause-OBD/OBD2-SOFTWARE';
 export function chatWorkLink(env,thread,ref,time){
  if(!(thread==='legacy'||/^[a-f0-9-]{36}$/.test(thread))||!/^[a-f0-9-]{36}$/.test(ref))throw Error('Invalid conversation work reference');
  return env.DB.prepare('INSERT INTO chat_work_links (ref,thread_id,created_at) VALUES (?,?,?)').bind(ref,thread,time);

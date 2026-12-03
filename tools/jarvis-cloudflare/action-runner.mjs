@@ -7,7 +7,7 @@ import {runGstack} from './gstack-agent.mjs';
 import {GSTACK} from './gstack-catalog.mjs';
 
 const ORIGIN = 'https://jarvis-rootcause.rootcause669.workers.dev';
-const REPO = 'fadedyouth987/OBD2-SOFTWARE';
+const REPO = 'Rootcause-OBD/OBD2-SOFTWARE';
 const profiles = {
   smoke: [['node', ['--test', 'tools/jarvis-cloudflare/tests/project.test.mjs']]],
   agent: [['node', ['--test', 'tools/jarvis-cloudflare/tests/project.test.mjs']]],
@@ -201,7 +201,7 @@ async function execute() {
       await must('git', ['push', 'origin', 'HEAD:refs/heads/' + branch], {cwd: root});
       const commit_sha = await must('git', ['rev-parse', 'HEAD'], {cwd: root, capture: true});
       const pr = await run('gh', ['pr', 'create', '--repo', REPO, '--base', 'main', '--head', branch, '--draft', '--title', job.title, '--body', 'Owner-requested Jarvis job ' + job.id + '. Checks passed in the linked Actions run.'], {cwd: root, capture: true});
-      const pr_url = pr.code === 0 && /^https:\/\/github\.com\/fadedyouth987\/OBD2-SOFTWARE\/pull\/\d+$/.test(pr.output) ? pr.output : undefined;
+      const pr_url = pr.code === 0 && /^https:\/\/github\.com\/Rootcause-OBD\/OBD2-SOFTWARE\/pull\/\d+$/.test(pr.output) ? pr.output : undefined;
       result = {...result, status: 'published', branch, commit_sha, ...(pr_url ? {pr_url} : {}), summary: 'Changes committed and pushed to ' + branch + '. All selected checks passed.' + (pr_url ? ' Draft pull request created.' : ' Pull request creation was unavailable; the branch is ready to review.')};
     } else if(job.kind!=='gstack')result = {...result, status: 'passed', summary: job.kind === 'command' ? 'Owner project command exited successfully. See Actions logs for output.' : 'All selected checks passed.'};
   } catch (e) {
