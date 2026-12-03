@@ -13,7 +13,7 @@ import {automaticAllowed} from '../upgrade-policy.mjs';
 import {projectPath} from '../project-path.mjs';
 import {validateEdits, queueJob, claimJob, finishJob, verifyRunnerToken, AUDIENCE, WORKFLOW} from '../runner.mjs';
 import {applyText, applyEdits, safePath, run} from '../action-runner.mjs';
-import {sourceAllowed, codingRequest} from '../coding.mjs';
+import {sourceAllowed, codingRequest, repositoryReviewTools} from '../coding.mjs';
 import {ASSETS} from '../assets.mjs';
 import {menuEntries,filterEntries,slashQuery} from '../slash-menu.mjs';
 import {GSTACK_SCHEMA} from '../gstack-service.mjs';
@@ -692,4 +692,17 @@ test('natural language business report retrieves scoped Xero sample and prevents
   };
   const data=await(await route(request('How much money is RootCause making?'),env)).json();
   assert.equal(read,2);assert.equal(data.job,null);assert.match(data.reply,/sample/);
+});
+
+
+test('interactive repository tools are pinned, bounded and refuse excluded paths without executing anything',async t=>{
+ const {env,db}=await environment(t);const tree=[{path:'docs/extra.md',sha:'b'.repeat(40),size:30},{path:'.env',sha:'c'.repeat(40),size:20}];
+ db.prepare('INSERT INTO repo_snapshot VALUES(1,?,?,?,?)').run('Rootcause-OBD/OBD2-SOFTWARE',SHA,JSON.stringify({sha:SHA,tree}),new Date().toISOString());
+ const previous=globalThis.fetch;t.after(()=>{globalThis.fetch=previous;});let fetched=0;
+ globalThis.fetch=async url=>{fetched++;assert.equal(String(url),'https://api.github.com/repos/Rootcause-OBD/OBD2-SOFTWARE/git/blobs/'+'b'.repeat(40));return Response.json({encoding:'base64',content:btoa('First line\nActual extra evidence\nThird line')});};
+ const code={revision:SHA,files:[]};
+ const out=await repositoryReviewTools(env,code,'',[{name:'ListRepositoryPaths',input:{query:'docs'}},{name:'ReadRepositoryFile',input:{path:'.env'}},{name:'ReadRepositoryFile',input:{path:'docs/extra.md',startLine:2,endLine:2}},{name:'Bash',input:{command:'echo forbidden'}}]);
+ assert.deepEqual(out[0].result.paths,['docs/extra.md']);assert.match(out[1].result.error,/not available/);
+ assert.match(out[2].result.content,/2: Actual extra evidence/);assert.match(out[3].result.error,/Unsupported/);
+ assert.equal(fetched,1);assert.equal(code.files.length,1);assert.equal(code.files[0].revision,SHA);
 });

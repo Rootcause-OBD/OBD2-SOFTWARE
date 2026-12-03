@@ -61,3 +61,49 @@ export async function fetchCodeContext(env,message,token='',{revision=null}={}){
  return {repository:REPO,branch,revision:commit.sha,connected:true,checkedAt:now(),capabilities:{readSource:true,draftPatches:true,applyChanges:true,runTests:true,projectCommands:true,execution:'authenticated GitHub Actions queue',deploy:'requires a configured deployment workflow or provider credential'},files,errors,auditPlan:planned?.auditPlan??null,needsModuleClarification:files.length===0&&errors.length===0,directory:tree.filter(f=>sourceAllowed(f.path,f.size)).map(f=>f.path).filter(p=>!p.includes('/fixtures/')).slice(0,120)};
 }
 
+
+// Extra read-only repository tools for interactive reviews. Always pinned to the
+// revision already verified by fetchCodeContext. Never execute code or write Git.
+export const REVIEW_TOOLS=[
+ {name:'ListRepositoryPaths',description:'Find relevant allowed source paths in the pinned repository tree.',parameters:{type:'object',properties:{query:{type:'string'}},required:['query'],additionalProperties:false}},
+ {name:'ReadRepositoryFile',description:'Read a bounded source excerpt at an exact path and line range from the pinned revision.',parameters:{type:'object',properties:{path:{type:'string'},startLine:{type:'integer'},endLine:{type:'integer'}},required:['path'],additionalProperties:false}}
+];
+export async function repositoryReviewTools(env,code,token,calls){
+ if(!/^[a-f0-9]{40}$/.test(code?.revision||''))fail(400,'A pinned repository revision is required.');
+ const saved=await q(env,'SELECT snapshot FROM repo_snapshot WHERE id=1').first();
+ const snapshot=saved?JSON.parse(saved.snapshot):null;
+ let tree=snapshot?.sha===code.revision&&Array.isArray(snapshot.tree)?snapshot.tree:null;
+ if(!tree){const response=await githubRead('/git/trees/'+code.revision+'?recursive=1',token);if(response.truncated||!Array.isArray(response.tree))fail(502,'Pinned directory unavailable or incomplete.');tree=response.tree.filter(f=>f.type==='blob').map(f=>({path:f.path,sha:f.sha,size:f.size||0}));}
+ const allowed=tree.filter(f=>sourceAllowed(f.path,f.size)&&/^[a-f0-9]{40}$/.test(f.sha));
+ const byPath=new Map(allowed.map(f=>[f.path,f]));
+ const outputs=[];let reads=0,used=0;
+ for(const call of (Array.isArray(calls)?calls:[]).slice(0,6)){
+  const input=call.input||{};let result;
+  try{
+   if(call.name==='ListRepositoryPaths'){
+    if(typeof input.query!=='string'||!input.query.trim()||input.query.length>200)fail(400,'Provide a short path query.');
+    const query=input.query.trim().toLowerCase(),matches=allowed.filter(f=>f.path.toLowerCase().includes(query));
+    const paths=(matches.length?matches:selectRepositoryFiles(allowed,query,20)).slice(0,20).map(f=>f.path);
+    result={paths,limited:true,revision:code.revision};
+   }else if(call.name==='ReadRepositoryFile'){
+    if(++reads>4||used>=20000)fail(400,'Read budget exhausted for this review.');
+    const file=byPath.get(input.path);if(!file)fail(403,'Path not available in the allowed pinned source tree.');
+    const start=input.startLine??1,end=input.endLine??start+119;
+    if(!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||start<1||end<start||end-start>=120)fail(400,'Use a line range of at most 120 lines.');
+    const blob=await githubRead('/git/blobs/'+file.sha,token);
+    if(blob.encoding!=='base64')fail(502,'Unsupported source encoding.');
+    const bytes=Uint8Array.from(atob(blob.content.replace(/\s/g,'')),c=>c.charCodeAt(0));if(bytes.length>200000)fail(413,'Source is too large.');
+    const source=clean(new TextDecoder('utf-8',{fatal:true}).decode(bytes));if(source.includes('\u0000'))fail(400,'Binary source is not supported.');
+    if(start>source.split('\n').length)fail(400,'Start line is outside the file.');
+    const excerpt=codeExcerpt(source,'lines '+start+'-'+end,Math.min(5000,20000-used),120);
+    if(!excerpt.content)fail(400,'The requested line exceeds the excerpt budget.');
+    used+=excerpt.content.length;
+    const url='https://github.com/'+REPO+'/blob/'+code.revision+'/'+file.path.split('/').map(encodeURIComponent).join('/');
+    result={path:file.path,url,revision:code.revision,...excerpt};
+    if(!code.files.some(f=>f.path===result.path&&f.startLine===result.startLine&&f.endLine===result.endLine))code.files.push(result);
+   }else fail(400,'Unsupported read-only review tool.');
+  }catch(e){result={error:String(e.message||'Read unavailable').slice(0,200)};}
+  outputs.push({tool:call.name,result});
+ }
+ return outputs;
+}

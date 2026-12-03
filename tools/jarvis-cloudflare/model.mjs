@@ -78,9 +78,10 @@ export async function runModel(env,input,request=fetch){
  let key;try{key=await modelKey(env);}catch(error){if(mayFallback&&input.workload==='manual'&&env.AI&&error.status===503){try{return await useFallback();}catch{}}throw error;}
  const readOnlyReview=input.readOnlyReview===true&&input.workload==='manual'&&input.allowPartialResponse===true&&!input.tools?.length;
  const recoverReview=readOnlyReview&&mayFallback;
- const payload=ollamaInput({...input,directAnswer:direct||readOnlyReview}),deadline=Date.now()+105000;
+ const budget=Number.isFinite(input.timeBudgetMs)?Math.min(105000,Math.max(10000,input.timeBudgetMs)):105000;
+ const payload=ollamaInput({...input,directAnswer:direct||readOnlyReview}),deadline=Date.now()+budget;
  let result;
- try{result=await requestOllama(key,payload,request,direct?24000:90000);}catch(err){
+ try{result=await requestOllama(key,payload,request,Math.min(budget,direct?24000:90000));}catch(err){
   await providerFailure(env,err.providerStatus);
   if(mayFallback&&([402,429,500,502,503,504].includes(err.providerStatus)||((direct||recoverReview)&&(err.transportFailure||err.providerStatus===400)))){
    try{return await useFallback();}catch{if(direct)throw Object.assign(err,{code:'NO_VISIBLE_OUTPUT'});throw err;}
