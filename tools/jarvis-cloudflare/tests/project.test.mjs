@@ -1,3 +1,6 @@
+import stagingPilot from '../pilot.mjs';
+import {oneCheck, sandboxArguments, config as dedicatedConfig} from '../dedicated-smoke.mjs';
+import {DEDICATED_STAGING_ORIGIN, DEDICATED_SMOKE_CHECK} from '../dedicated-policy.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
@@ -568,4 +571,85 @@ test('transferred repository is canonical even with a legacy saved GitHub config
   const res=await route(new Request(base+'/api/integrations/github',{headers:{Cookie:'__Host-jarvis=owner-session'}}),env);
   assert.equal((await res.json()).repo,'Rootcause-OBD/OBD2-SOFTWARE');
   assert.equal(JSON.parse(db.prepare("SELECT config FROM integrations WHERE id='github'").get().config).repo,'fadedyouth987/OBD2-SOFTWARE');
+});
+
+const dedicatedTestToken = '8'.repeat(64);
+const dedicatedRunId = '1b8eb53b-6ded-49ca-9b66-a6bffd1baf2c';
+
+test('dedicated runner takes only smoke checks, reports evidence and leaves other jobs for Actions', async t => {
+  const {env, db} = await environment(t);
+  env.JARVIS_DEDICATED_SMOKE = '1';
+  env.JARVIS_DEDICATED_SMOKE_TOKEN = dedicatedTestToken;
+  github(t);
+  const normal = await queueJob(env, {title:'Web check', profile:'web', base_sha: SHA, kind:'check'});
+  const smoke = await queueJob(env,{title:'Smoke check',profile:'smoke',base_sha:SHA,kind:'check'});
+  for (const [origin, secret, operation, status] of [
+    [base, dedicatedTestToken, 'claim', 404],
+    [DEDICATED_STAGING_ORIGIN, '2'.repeat(64), 'claim', 401],
+    [DEDICATED_STAGING_ORIGIN, dedicatedTestToken, 'gstack/ai', 404],
+  ]) {
+    const req = new Request(origin + '/api/runner/' + operation, {method:'POST', headers:{
+      authorization: 'JarvisDedicated ' + secret, 'x-jarvis-run-id':dedicatedRunId
+    }});
+    assert.equal((await stagingPilot.fetch(req, env)).status,status);
+  }
+  const unauthorized = new Request(base+'/api/runner/claim',{method:'POST',headers:{authorization:'JarvisDedicated '+dedicatedTestToken,'x-jarvis-run-id':dedicatedRunId}});
+  assert.equal((await worker.fetch(unauthorized,env)).status,401);
+  await assert.rejects(claimJob(env,{run_id:'dedicated:'+dedicatedRunId,run_attempt:'1',workflow_sha:null,dedicated:true}), /lane is disabled/);
+  const actions = {run_id:'123', run_attempt:'1', workflow_sha:SHA};
+  assert.equal((await claimJob(env, actions, {dedicatedSmoke:true})).job.id, normal.id);
+  await finishJob(env, actions, {id:normal.id,status:'passed',summary:'Verified',checks:[{name:'web tests',exit_code:0}]});
+  assert.equal((await claimJob(env, actions, {dedicatedSmoke:true})).job, null);
+  const result = await oneCheck({token:dedicatedTestToken, runId:dedicatedRunId,
+    request:(url,init)=>stagingPilot.fetch(new Request(url,init),env), execute: async sha => {
+      assert.equal(sha, SHA);
+      assert.equal(db.prepare('SELECT status FROM code_jobs WHERE id=?').get(smoke.id).status,'running');
+      await assert.rejects(()=>finishJob(env,actions,{id:smoke.id,status:'passed',summary:'Wrong runner',checks:[]}), {status:409});
+      return 0;
+    }
+  });
+  assert.deepEqual(result.checks,[{name:DEDICATED_SMOKE_CHECK,exit_code:0}]);
+  const stored = db.prepare('SELECT status,run_id,branch,pr_url FROM code_jobs WHERE id=?').get(smoke.id);
+  assert.equal(stored.status,'passed');
+  assert.equal(stored.run_id,'dedicated:'+dedicatedRunId);
+  assert.equal(stored.branch,null);
+  assert.equal(stored.pr_url,null);
+});
+
+test('dedicated runner fails closed and keeps credentials out of the sandbox command', async t => {
+  const image = 'node@sha256:'+'c'.repeat(64);
+  assert.throws(()=>dedicatedConfig({JARVIS_DEDICATED_SMOKE_TOKEN:dedicatedTestToken,JARVIS_SMOKE_IMAGE:'node:latest'}),/digest/);
+  const localImage = 'sha256:'+'d'.repeat(64);
+  assert.equal(dedicatedConfig({JARVIS_DEDICATED_SMOKE_TOKEN:dedicatedTestToken,JARVIS_SMOKE_IMAGE:localImage,JARVIS_SOURCE_MIRROR:'/source'}).image,localImage);
+  assert.throws(()=>dedicatedConfig({JARVIS_DEDICATED_SMOKE_TOKEN:dedicatedTestToken,JARVIS_SMOKE_IMAGE:'--bad@'+localImage,JARVIS_SOURCE_MIRROR:'/source'}),/digest/);
+  const args = sandboxArguments(image,'test-smoke');
+  for(const option of ['--network','none','--read-only','--cap-drop','--user','--pids-limit'])assert.ok(args.includes(option));
+  assert.ok(!args.some(arg=>/token|mount|\/var\/run\/docker/i.test(arg)));
+  const {env} = await environment(t);
+  env.JARVIS_DEDICATED_SMOKE_TOKEN = dedicatedTestToken;
+  const request = (url,init)=>stagingPilot.fetch(new Request(url,init),env);
+  await assert.rejects(()=>oneCheck({token:dedicatedTestToken,runId:dedicatedRunId,request}),/HTTP 403/);
+  env.JARVIS_DEDICATED_SMOKE = '1';
+  await queueJob(env,{title:'Smoke',profile:'smoke',kind:'check',base_sha:SHA});
+  const failed = await oneCheck({token:dedicatedTestToken,runId:dedicatedRunId,request,execute:async()=>17});
+  assert.equal(failed.status,'failed');
+  assert.equal(failed.checks[0].exit_code,17);
+});
+
+test('staging Worker and its fresh schema are isolated, authenticated, and disabled by default', async t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  const schema = await readFile(new URL('../pilot-schema.sql', import.meta.url), 'utf8');
+  db.exec(schema);
+  assert.equal(db.prepare('SELECT enabled FROM runner_config').get().enabled, 0);
+  assert.equal(db.prepare('SELECT count(*) AS count FROM code_jobs').get().count, 0);
+  db.prepare('UPDATE runner_config SET enabled=1 WHERE id=1').run();
+  db.exec(schema);
+  assert.equal(db.prepare('SELECT enabled FROM runner_config').get().enabled, 1);
+  const request = (origin, path, method = 'GET') => new Request(origin + path, {method});
+  const health = await stagingPilot.fetch(request(DEDICATED_STAGING_ORIGIN, '/health'), {});
+  assert.deepEqual(await health.json(), {ok:true, scope:'rootcause-staging-smoke'});
+  assert.equal((await stagingPilot.fetch(request(base, '/health'), {})).status, 404);
+  assert.equal((await stagingPilot.fetch(request(DEDICATED_STAGING_ORIGIN, '/api/chat','POST'), {})).status, 404);
+  assert.equal((await stagingPilot.fetch(request(DEDICATED_STAGING_ORIGIN, '/api/runner/claim','POST'), {})).status, 401);
 });
