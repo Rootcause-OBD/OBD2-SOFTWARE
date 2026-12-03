@@ -1,3 +1,4 @@
+import {businessReportProviders} from '../business-connections.mjs';
 import stagingPilot from '../pilot.mjs';
 import {oneCheck, sandboxArguments, config as dedicatedConfig} from '../dedicated-smoke.mjs';
 import {DEDICATED_STAGING_ORIGIN, DEDICATED_SMOKE_CHECK} from '../dedicated-policy.mjs';
@@ -665,4 +666,30 @@ test('read-only manual chat can use the existing fallback without an Ollama key;
   await assert.rejects(runModel(env,{...input,tools:[{name:'Read'}]}),/Connect your Ollama API key/);
   assert.equal(fallbackCalls,1);
   assert.equal(db.prepare("SELECT count FROM llm_daily WHERE kind='fallback'").get().count,1);
+});
+
+
+test('business reporting selects only existing scoped read-only connectors and avoids action or planning requests',()=>{
+  assert.deepEqual(businessReportProviders('How much money is RootCause making and where is it spending?'),['xero']);
+  assert.deepEqual(businessReportProviders('Show current marketing performance'),['google-ads','meta-ads','ga4']);
+  assert.deepEqual(businessReportProviders('Show our current sales pipeline'),['hubspot']);
+  assert.deepEqual(businessReportProviders('Send emails to our sales leads'),[]);
+  assert.deepEqual(businessReportProviders('How to plan a marketing campaign'),[]);
+  assert.deepEqual(businessReportProviders('Forecast revenue for next year'),[]);
+});
+
+test('natural language business report retrieves scoped Xero sample and prevents claims of full ledger',async t=>{
+  const {env,db}=await environment(t);env.ENCRYPTION_KEY='ab'.repeat(32);
+  const tenant='12345678-1234-1234-1234-123456789012';
+  db.prepare('INSERT INTO integrations VALUES(?,?,?,?)').run('xero',JSON.stringify({resource:tenant}),await seal('test-xero-key',env.ENCRYPTION_KEY),'now');
+  const previous=globalThis.fetch;t.after(()=>{globalThis.fetch=previous;});let read=0;
+  globalThis.fetch=async(url,options)=>{
+    if(url==='https://api.xero.com/connections'){read++;assert.equal(options.headers.Authorization,'Bearer test-xero-key');return Response.json([{tenantId:tenant}]);}
+    if(String(url).startsWith('https://api.xero.com/api.xro/2.0/Invoices')){read++;assert.equal(options.headers['xero-tenant-id'],tenant);return Response.json({Invoices:[{CurrencyCode:'AUD',Status:'AUTHORISED',Type:'ACCREC',AmountDue:123}]});}
+    assert.equal(url,OLLAMA_ENDPOINT);const body=JSON.parse(options.body);
+    assert.match(body.system,/Business report evidence/);assert.match(body.system,/"amountDue":123/);assert.match(body.system,/"sampleOnly":true/);assert.doesNotMatch(body.system,/test-xero-key/);
+    return Response.json({type:'message',content:[{type:'text',text:'The sample contains A$123 due, not a full ledger.'}]});
+  };
+  const data=await(await route(request('How much money is RootCause making?'),env)).json();
+  assert.equal(read,2);assert.equal(data.job,null);assert.match(data.reply,/sample/);
 });

@@ -32,3 +32,20 @@ if(id==='sentry'){const [org,project]=v.split('/');const d=await call('https://s
 if(id==='n8n'){const d=await call('https://'+v+'.app.n8n.cloud/api/v1/workflows?limit=10',{headers:{Authorization:'','X-N8N-API-KEY':key}});if(!Array.isArray(d.data))err(502,'Invalid workflow response.');result={sampleSize:Math.min(d.data.length,10),active:d.data.slice(0,10).filter(x=>x.active===true).length,more:!!d.nextCursor,note:'Workflow status only; no workflow definitions or execution.'};}
 if(id==='brave-search'){const d=await call('https://api.search.brave.com/res/v1/web/search?'+new URLSearchParams({q:v,count:'5',country:'AU',search_lang:'en'}),{headers:{Authorization:'','X-Subscription-Token':key}});if(!Array.isArray(d.web?.results))err(502,'No verified web result list.');result={query:v,untrusted:true,results:d.web.results.slice(0,5).map(x=>({title:clean(x.title),url:safeURL(x.url),description:clean(x.description)})).filter(x=>x.url)};}
 return {provider:id,scope:cfg,fetchedAt:new Date().toISOString(),result};}
+
+// Select existing read-only integrations for actual business reporting, not hypothetical plans or actions.
+export function businessReportProviders(query){
+ const q=String(query||'').trim().toLowerCase();
+ if(!q||/\b(?:send|publish|delete|refund|transfer|pay|launch|change|create|update|implement|fix|write|deploy|purchase|increase|cancel|book|schedule|draft|could|should|hypothetical|forecast|projected|estimate|plan|strategy|how to)\b/.test(q))return [];
+ if(!/\b(?:check|show|report|review|analyse|analyze|summari[sz]e|how much|how many|what|current|actual|status|performance|how (?:is|are)|where)\b/.test(q))return [];
+ const ids=[];const add=(rx,providers)=>{if(rx.test(q))for(const id of providers)if(!ids.includes(id))ids.push(id);};
+ add(/\b(?:revenue|profit|cash ?flow|expenses?|accounts?|accounting|invoices?|bookkeeping|money|financial|finances?|spending)\b/,['xero']);
+ add(/\b(?:sales|crm|leads?|deals?|pipeline|customers?)\b/,['hubspot']);
+ add(/\b(?:ads?|advertising|marketing|campaigns?|ad spend)\b/,['google-ads','meta-ads']);
+ add(/\b(?:seo|search performance|search console|organic traffic)\b/,['search-console']);
+ add(/\b(?:analytics|website traffic|visitors?|page views?|sessions?|marketing)\b/,['ga4']);
+ add(/\b(?:mailbox|emails?|inbox)\b/,['gmail']);
+ add(/\b(?:calendar|appointments?|meetings?)\b/,['calendar']);
+ add(/\b(?:support tickets?|incidents?|error monitoring)\b/,['sentry','linear']);
+ return ids.slice(0,3);
+}
