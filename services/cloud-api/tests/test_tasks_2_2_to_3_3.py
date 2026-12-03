@@ -92,8 +92,18 @@ class TestCloudServices(unittest.TestCase):
             "sess-1",
             ["P2463"],
             matched_cases=[
-                {"case_id": "CASE-REAL-7", "dtcs": ["P2463"], "verified_fix": "hose"},
-                {"case_id": "CASE-REAL-8", "dtcs": ["P2463"], "verified_fix": "sensor"},
+                {
+                    "case_id": "CASE-REAL-7",
+                    "wmi_vds": "MPBUMFF8",
+                    "dtcs": ["P2463"],
+                    "verified_fix": "hose",
+                },
+                {
+                    "case_id": "CASE-REAL-8",
+                    "wmi_vds": "MNAUMFF5",
+                    "dtcs": ["P2463"],
+                    "verified_fix": "sensor",
+                },
             ],
         )
         self.assertEqual(
@@ -101,6 +111,33 @@ class TestCloudServices(unittest.TestCase):
             ["CASE-REAL-7", "CASE-REAL-8"],
         )
         self.assertEqual(supported["ranked_causes"][0]["confidence_band"], "HIGH")
+        self.assertEqual(supported["ranked_causes"][0]["hypothesis"], "hose")
+
+    def test_cases_from_other_makes_are_hints_not_evidence(self):
+        other_make = [
+            {
+                "case_id": f"CASE-FALCON-{i}",
+                "wmi_vds": "6FPAAAJG",
+                "engine_family": "Ford 4.0L Barra",
+                "dtcs": ["P0171"],
+                "verified_fix": "Replaced split PCV hose",
+            }
+            for i in range(3)
+        ]
+        r = diagnose_session(
+            "sess-2", ["P0171"], matched_cases=other_make, vehicle_profile="ford_ranger_px3"
+        )["ranked_causes"][0]
+        # Still cited, but three Falcon fixes don't make a Ranger diagnosis HIGH,
+        # and the Falcon's fix isn't presented as this vehicle's.
+        self.assertEqual(len(r["cited_case_ids"]), 3)
+        self.assertNotEqual(r["confidence_band"], "HIGH")
+        self.assertTrue(r["hypothesis"].startswith("Not confirmed for this vehicle"))
+        self.assertIn("Ford 4.0L Barra", r["hypothesis"])
+
+        generic = diagnose_session(
+            "sess-3", ["P0171"], matched_cases=other_make, vehicle_profile="generic_obd2_uds"
+        )["ranked_causes"][0]
+        self.assertEqual(generic["confidence_band"], "LOW")
 
     def test_fleet_is_a_real_tier_and_paid_leases_are_short(self):
         import time

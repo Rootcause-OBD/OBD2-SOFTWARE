@@ -88,6 +88,14 @@ def _build_guided_steps(
     ]
 
 
+def case_fits_platform(case: dict[str, Any], platform: dict[str, Any]) -> bool:
+    """Whether a resolved case comes from this kind of vehicle (its VIN's
+    manufacturer code is one of the platform's). Generic OBD-II has none."""
+    wmi = str(case.get("wmi_vds") or "").upper()
+    prefixes = [str(p).upper() for p in platform.get("wmi_prefixes") or [] if p]
+    return bool(wmi) and any(wmi.startswith(p) for p in prefixes)
+
+
 def diagnose_session(
     session_id: str,
     dtcs: list[str],
@@ -109,19 +117,35 @@ def diagnose_session(
         matching_for_dtc = [
             c for c in cases if code.upper() in [str(d).upper() for d in c.get("dtcs", [])]
         ]
+        # A case from this kind of vehicle is evidence; the same code fixed on a
+        # different make is only a hint. It may be cited, but it must not set
+        # the hypothesis or lift the confidence as if it were this car's fix.
+        same_vehicle = [c for c in matching_for_dtc if case_fits_platform(c, platform)]
+        other_vehicle = [c for c in matching_for_dtc if c not in same_vehicle]
         # Evidence-based score: start low, add for a platform note and each
         # real matching case. Never invent case IDs or a fixed 0.90/0.85/0.64.
         known_note = platform.get("common_dtcs", {}).get(code.upper())
         score = 0.35
         if known_note:
             score += 0.20
-        score += min(0.20 * len(matching_for_dtc), 0.50)
+        score += min(0.20 * len(same_vehicle), 0.50)
+        score += min(0.05 * len(other_vehicle), 0.10)
         band = score_to_confidence_band(score)
-        cited_case_ids = [str(c.get("case_id")) for c in matching_for_dtc if c.get("case_id")]
+        cited_case_ids = [
+            str(c.get("case_id")) for c in same_vehicle + other_vehicle if c.get("case_id")
+        ]
+        own_fix = next((c.get("verified_fix") for c in same_vehicle if c.get("verified_fix")), None)
+        other = next((c for c in other_vehicle if c.get("verified_fix")), None)
         fix_hint = (
-            matching_for_dtc[0].get("verified_fix")
-            if matching_for_dtc and matching_for_dtc[0].get("verified_fix")
-            else known_note
+            own_fix
+            or known_note
+            or (
+                f"Not confirmed for this vehicle. The same code on a "
+                f"{other.get('engine_family') or 'different vehicle'} was fixed by: "
+                f"{other.get('verified_fix')}"
+                if other
+                else None
+            )
             or f"Shared power/ground or bus dependency affecting {code} across {nodes[0]}."
         )
         ranked.append(

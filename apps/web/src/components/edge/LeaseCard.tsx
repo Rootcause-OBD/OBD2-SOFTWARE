@@ -29,7 +29,7 @@ export function LeaseCard() {
     <Card
       id="lease"
       title="Offline lease"
-      subtitle="What the daemon is allowed to do, even without internet. Leases last up to 72 hours and renew when you're online."
+      subtitle="What the daemon is allowed to do, even without internet. A lease lasts 12 hours on a paid plan (72 hours on Community) and renews while you're online."
       actions={
         mode === "daemon" && lease.cloud_keys_pinned ? (
           <Button size="sm" busy={leaseSync.status === "syncing"} onClick={() => void syncLease()}>

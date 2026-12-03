@@ -94,7 +94,8 @@ class JobUpdate(BaseModel):
     complaint: str | None = Field(default=None, max_length=2000)
     dtcs: list[DtcIn] | None = None
     alerts: list[AlertIn] | None = None
-    diagnosis: dict[str, Any] | None = None
+    # No `diagnosis` here: only POST /diagnose/{id} writes it, from evidence the
+    # server looked up, so a client can't put words in the report's mouth.
     # The identity licensed procedures are matched on; the technician confirms it.
     vehicle_make: str | None = Field(default=None, max_length=80)
     vehicle_model: str | None = Field(default=None, max_length=120)
@@ -384,8 +385,6 @@ def update_job(job_id: str, req: JobUpdate, principal: RequirePrincipal) -> dict
         if req.alerts is not None:
             # Alert evidence can quote identifiers read from the car (VINs): scrub it.
             row.alerts = [scrub_value(a.model_dump()) for a in req.alerts[:MAX_ALERTS]]
-        if "diagnosis" in fields:
-            row.diagnosis = req.diagnosis
         row.updated_at = datetime.now(UTC)
         store.flush()
         return _detail(store, row, principal)

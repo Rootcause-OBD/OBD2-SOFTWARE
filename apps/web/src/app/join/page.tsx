@@ -44,7 +44,14 @@ function JoinInner() {
     }
     api<InviteLookup>(`/api/v1/team/invites/lookup?token=${encodeURIComponent(token)}`)
       .then(setInvite)
-      .catch((e) => setLookupError(errText(e, "That invite link isn't valid.")));
+      .catch((e) =>
+        setLookupError(
+          // 422: the code is cut short or mangled (e.g. a wrapped email link).
+          e instanceof ApiError && e.status === 422
+            ? "This invite link is incomplete. Open the full link from your invite email."
+            : errText(e, "That invite link isn't valid."),
+        ),
+      );
   }, [token]);
 
   useEffect(() => {

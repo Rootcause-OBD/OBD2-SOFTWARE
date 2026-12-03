@@ -106,6 +106,8 @@ def test_signup_login_me_and_workspace_list(client: TestClient):
     assert data["entitlements"]["tier"] == "COMMUNITY"
     assert data["usage"]["ai_diagnoses_used"] == 0
     assert len(data["workspaces"]) == 1
+    # Apps name the plan to upgrade to from this list; Mobile isn't sold yet.
+    assert data["offered_tiers"] == ["COMMUNITY", "PRO", "WORKSHOP", "FLEET"]
 
     dup = client.post("/api/v1/auth/signup", json={"email": email, "password": PASSWORD})
     assert dup.status_code == 409
@@ -221,6 +223,29 @@ def test_jobs_are_tenant_isolated(client: TestClient):
     other = client.get(f"/api/v1/jobs/{job['id']}", headers=_auth(b["access_token"]))
     assert other.status_code == 404
     assert client.get("/api/v1/jobs", headers=_auth(b["access_token"])).json()["jobs"] == []
+
+
+def test_clients_cannot_write_the_diagnosis(client: TestClient):
+    """Only POST /diagnose writes job.diagnosis (it feeds the customer report)."""
+    _require_db()
+    _, a = _signup(client)
+    h = _auth(a["access_token"])
+    job = client.post("/api/v1/jobs", headers=h, json={}).json()
+    forged = {"dtcs": ["P0300"], "result": {"ranked_causes": [{"dtc": "P0300"}]}, "at": "x"}
+    res = client.patch(f"/api/v1/jobs/{job['id']}", headers=h, json={"diagnosis": forged})
+    assert res.status_code == 200, res.text
+    assert res.json()["diagnosis"] is None
+    client.patch(
+        f"/api/v1/jobs/{job['id']}",
+        headers=h,
+        json={"dtcs": [{"code": "P0171", "module": "ENGINE"}]},
+    )
+    ran = client.post(f"/api/v1/diagnose/{job['id']}", headers=h, json={"dtcs": ["P0171"]})
+    assert ran.status_code == 200, ran.text
+    stored = client.get(f"/api/v1/jobs/{job['id']}", headers=h).json()["diagnosis"]
+    assert stored["dtcs"] == ["P0171"]
+    client.patch(f"/api/v1/jobs/{job['id']}", headers=h, json={"diagnosis": forged})
+    assert client.get(f"/api/v1/jobs/{job['id']}", headers=h).json()["diagnosis"] == stored
 
 
 def test_publish_case_needs_dtcs(client: TestClient):

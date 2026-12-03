@@ -27,8 +27,20 @@ describe("customer report", () => {
     expect(html).not.toContain("No stored fault codes");
   });
 
+  it("lists the ranked causes the API returns, even when the rules answered (no summary)", () => {
+    const diagnosis = {
+      summary: null,
+      analysis_label: "Built-in rules",
+      ranked_causes: [{ dtc: "P0301", confidence_band: "HIGH", hypothesis: "Cylinder 1 coil or plug <worn>" }],
+    };
+    const html = reportHtml({ scan: complete, vin: null, readiness: null, diagnosis, server: null });
+    expect(html).toContain("<h2>Diagnosis</h2>");
+    expect(html).toContain("<strong>P0301</strong> (high confidence)");
+    expect(html).toContain("&lt;worn&gt;");
+  });
+
   it("escapes text from the server", () => {
-    const html = reportHtml({ scan: complete, vin: null, readiness: null, diagnosis: { summary: "<script>alert(1)</script>" }, server: null });
+    const html = reportHtml({ scan: complete, vin: null, readiness: null, diagnosis: { summary: "<script>alert(1)</script>", ranked_causes: [] }, server: null });
     expect(html).not.toContain("<script>");
     expect(html).toContain("&lt;script&gt;");
   });

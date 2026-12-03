@@ -2,6 +2,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, api, type EdgeLeaseGrant } from "@/lib/api";
+import { LEASE_RECHECK_MS, LEASE_RETRY_MS, leaseNeedsRenewal } from "@/lib/entitlements";
 import { browserSimTransport } from "@/lib/browser-sim";
 import { APP_VERSION, EDGE_WS_URL } from "@/lib/config";
 import {
@@ -158,7 +159,16 @@ export function EdgeProvider({ children }: { children: React.ReactNode }) {
   const [linkError, setLinkError] = useState<EdgeRequestError | null>(null);
   const [lease, setLease] = useState<LeaseStatus | null>(null);
   const [leaseSync, setLeaseSync] = useState<LeaseSyncState>({ status: "idle", message: null, at: null });
-  const autoSyncedRef = useRef<number>(-1);
+  // Last automatic lease delivery: which daemon session, and when.
+  const autoSyncedRef = useRef<{ generation: number; at: number } | null>(null);
+  // Re-checks the lease every few minutes: a paid lease lasts 12 h, and a PC
+  // left on with the app open must renew it before it lapses, not only when
+  // the daemon reconnects.
+  const [leaseCheckTick, setLeaseCheckTick] = useState(0);
+  useEffect(() => {
+    const t = setInterval(() => setLeaseCheckTick((n) => n + 1), LEASE_RECHECK_MS);
+    return () => clearInterval(t);
+  }, []);
   const [alerts, setAlerts] = useState<HeuristicAlert[]>([]);
   const [pids, setPids] = useState<Map<number, PidSample>>(new Map());
   const [pidTick, setPidTick] = useState(0);
@@ -403,22 +413,19 @@ export function EdgeProvider({ children }: { children: React.ReactNode }) {
     }
   }, [client]);
 
-  // Deliver the workshop's lease automatically: once per daemon session, when
-  // the daemon can verify cloud leases and its lease doesn't match the plan or
-  // ends within six hours.
+  // Deliver the workshop's lease automatically when the daemon can verify cloud
+  // leases and its lease doesn't match the plan or ends within six hours: on
+  // connect, and again on the periodic re-check (at most every
+  // LEASE_RETRY_MS per daemon session, so a failure is retried, not hammered).
   useEffect(() => {
     if (!ready || !lease || !me || mode !== "daemon") return;
-    if (autoSyncedRef.current === snapshot.generation) return;
     if (!lease.cloud_keys_pinned) return;
-    const planTier = me.entitlements.tier;
-    const ends = lease.expires_at ? new Date(lease.expires_at).getTime() : null;
-    const stale = lease.lease_tier !== planTier || (ends !== null && ends - Date.now() < 6 * 3600_000);
-    const wantsImmo = me.entitlements.immo_entitled && !lease.features.includes("IMMO_PROGRAM");
-    if (!stale && !wantsImmo) return;
-    if (planTier === "COMMUNITY" && lease.lease_tier === "COMMUNITY") return;
-    autoSyncedRef.current = snapshot.generation;
+    if (!leaseNeedsRenewal(lease, me.entitlements, Date.now())) return;
+    const last = autoSyncedRef.current;
+    if (last && last.generation === snapshot.generation && Date.now() - last.at < LEASE_RETRY_MS) return;
+    autoSyncedRef.current = { generation: snapshot.generation, at: Date.now() };
     void syncLease();
-  }, [ready, lease, me, mode, snapshot.generation, syncLease]);
+  }, [ready, lease, me, mode, snapshot.generation, syncLease, leaseCheckTick]);
 
   const diag = useCallback(
     async (req: DiagRequest) => {
