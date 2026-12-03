@@ -1,7 +1,10 @@
 # Jarvis RootCause project access
 
-This directory contains the source recovered from the deployed Jarvis Worker and
-the GitHub Actions execution runner. The Worker remains owner-authenticated;
+This directory is the reconciled build source for the RootCause Worker and its
+execution runner. `deployed/` is an immutable historical export of v3.8.2, not
+a deploy target. Do not deploy an older source tree over production. This review
+branch is not a production release. Run the read-only reconciliation CI gate
+and verify staging before considering release. The Worker remains owner-authenticated;
 anonymous visitors cannot queue jobs, change permissions or use stored connections.
 
 ## What Jarvis can do
@@ -54,7 +57,7 @@ and `/gstack-review` are accepted too. `/build-check` maps to this version's
 These are executable workflows: GitHub Actions installs the pinned gstack runtime
 and its CLIs, runs `gstack-skill-start`, and provides real Bash, Read, Write, Skill,
 AskUserQuestion and bounded specialist Agent tools. The runner reads the actual
-upstream instructions and referenced sections. GLM-5.3 drives chat, planning and
+upstream instructions and referenced sections. Kimi K2.7 Code drives chat, planning and
 the gstack loop through Ollama Cloud's `https://ollama.com/v1/messages` endpoint.
 In **Model API → Ollama Cloud**, create an API key at
 <https://ollama.com/settings/keys> and use **Verify & save**. This makes one small
@@ -62,17 +65,18 @@ inference request to verify model access before encrypting the key in the existi
 owner-only integration store. Keys are never returned to the browser or runner.
 The optional `OLLAMA_API_KEY` Worker secret takes precedence over a saved key.
 Ollama account usage/credits apply; Cloudflare AI Gateway credits and Claude
-subscriptions are not used. There is no silent fallback to another provider.
+subscriptions are not used. Ordinary permitted read-only chat can fall back to the existing labelled
+Cloudflare Workers AI response; tools, code writes, and explicitly selected
+business-connector answers do not silently fall back.
 Browser work uses gstack's headless browser on the runner, with a fresh session.
 
 Reports appear automatically in the same chat. A workflow question pauses the
 task; reply in that chat to resume its saved transcript and text-file checkpoint
 at the original source revision. Source changes run the corresponding platform
 checks before the runner publishes a review branch. A run is limited to 24 model
-calls, 40 changed text files and a 180KB checkpoint. The separate gstack daily
-model budget is 96 calls across up to four new workflows; answers and continuations
-do not consume another new-workflow allowance. Ollama account limits also apply. Normal chat's
-30-request limit is unchanged. Telemetry and automatic upstream updates are off.
+calls, 40 changed text files and a 180KB checkpoint. Per-workflow bounds remain enforced; ordinary chat and new workflow requests
+have no fixed daily request cap in the recovered Worker. Provider account,
+capacity and cost limits still apply. Telemetry and automatic upstream updates are off.
 
 The Ollama adapter translates parallel tool calls/results to Anthropic Messages
 and preserves the current model's native blocks during ordinary tool round trips.
@@ -144,5 +148,79 @@ root. These tests cover owner authentication, execution policy, exact edit
 application, deletion checks, path and symlink handling, queueing, runner identity,
 and chat-to-execution behavior. Platform profiles run the relevant existing checks.
 
-The eight-jobs-per-day and three-outstanding-jobs limits still apply. Queued work
-can be cancelled in Jarvis. Stop a running job in GitHub Actions.
+The recovered Worker has no eight-jobs-per-day or three-outstanding-jobs cap.
+Execution is serialized and lease-bound. Queued work can be cancelled in Jarvis.
+Stop a running job in GitHub Actions.
+
+
+## Autonomous mission controller
+
+The existing mission state machine and coordinator from PRs #30–31 are included
+with their regression tests. See `MISSIONS-V1.md` and `MISSION-COMPLETION.md`.
+They are not connected to production or exposed as an authenticated mission API.
+Do not run unattended missions in the privileged GitHub Actions runner.
+
+## Dedicated Linux smoke runner (staging pilot)
+
+The opt-in separate staging pilot sends **smoke checks**
+to a dedicated Linux host without dispatching or waiting for GitHub Actions.
+The host polls every three seconds while idle. Other checks, coding sessions,
+edits and PR publication still use the existing Actions lane. Do not use this
+pilot as a production deployment or enable it in Workspace 002.
+
+1. Use a **new** RootCause test Worker named `jarvis-dev-runner-pilot` with
+   its own synthetic database and workers.dev hostname. Do not repurpose the
+   existing release-gate sandbox or deploy this branch over production.
+   When ready, enable `JARVIS_DEDICATED_SMOKE=1` and set a new
+   `JARVIS_DEDICATED_SMOKE_TOKEN` (64 lowercase hex characters from a secure
+   generator) as a secret on the `jarvis-dev-runner-pilot` Worker only.
+2. On a dedicated Linux host, install Node 24, Git and rootless Docker. Keep a
+   local clone/mirror of the fixed RootCause repo using a **read-only**
+   credential or deploy key. Use a pre-pulled, reviewed Node 24 image with
+   `/bin/sh`, `bash`, `tar` and `rg` (ripgrep). Pin either its registry digest or
+   its immutable local image ID. No registry upload is required. Keep service configuration,
+   runner source and the mirror outside any container. Do not colocate
+   production credentials or workloads.
+3. Run `node tools/jarvis-cloudflare/dedicated-smoke.mjs` from the trusted
+   runner installation, with the staging secret plus
+   `JARVIS_SOURCE_MIRROR=/absolute/path/to/rootcause` and
+   `JARVIS_SMOKE_IMAGE=...@sha256:...` (registry) or `JARVIS_SMOKE_IMAGE=sha256:...` (local) in service configuration. Set no GitHub
+   write credentials. Check rootless Docker's resource-limit support before
+   testing. Use a service manager for restart and logs.
+4. Queue a smoke check through the separate pilot's approved staging administration path. Check Code
+   runner for the result and exit code and the host service logs for detailed
+   output. Confirm a deliberately failing smoke test reports failure before
+   expanding scope. There is no billing, merge, deployment or PR capability
+   on this lane.
+
+The service verifies the requested commit is in GitHub main's fetched history.
+It sends a Git archive into a fresh, non-root container with no network,
+host mount, inherited credentials or writable image filesystem. Smoke output
+goes to host logs; the app receives the check name and exit code. Removing the
+staging flag disables the pilot's claims; production GitHub Actions is independent. Pause the app runner
+and let any claimed smoke job finish before removing the flag.
+
+### Reproduce the verified Cloudflare pilot
+
+This repository includes the deployed staging entry point in `pilot.mjs`, a
+fresh-database initializer in `pilot-schema.sql`, and an intentionally disabled
+`wrangler.pilot.example.toml` template with no credentials or live binding IDs.
+The initializer is safe to rerun on the **pilot** database: it does not delete
+data, seed jobs, or change an existing enable/disable flag. Never point this
+configuration at production or Workspace 002.
+
+The pilot Worker exposes only health, authenticated smoke-job claims, and
+authenticated results. It does not expose the full JARVIS UI, production
+routes, or write access to Git. Enqueue the single check through the approved
+staging administration path, with kind `check`, profile `smoke`, and a pinned
+commit from RootCause main. Before starting, verify the dedicated D1 binding,
+set a **new staging-only** `JARVIS_DEDICATED_SMOKE_TOKEN` as a Worker secret,
+then explicitly enable the staging hostname, Worker flag, and staging queue.
+Use the runner's `--once` option for verification. After the result is
+recorded, pause staging job intake and stop the temporary laptop service.
+
+Live proof: a job queued in the pilot D1 database was claimed by the laptop's
+rootless Docker runner, ran 44/44 passing tests at RootCause main `329c2d4`,
+and recorded exit code 0 back in the pilot database. Unauthenticated claims
+returned HTTP 401. The cloud job intake is paused after that proof; regular
+coding jobs have not moved over. See [draft PR #32](https://github.com/Rootcause-OBD/OBD2-SOFTWARE/pull/32).
