@@ -1,0 +1,36 @@
+import test from 'node:test';
+import {createMission,transition} from '../missions-v1.mjs';
+function cases(){
+ const scope={owner:"synthetic-owner",workspace:"synthetic-001"},now=100000,lease="synthetic-lease-0001";
+ const make=(opts={})=>createMission({id:"synthetic-mission",scope,objective:"Build candidate",steps:[{kind:"inspect",task:"Inspect"},{kind:"patch",task:"Draft"},{kind:"test",task:"Test"},{kind:"review",task:"Review"}],...opts},now);
+ const apply=(s,e,t=now+1,sc=scope)=>transition(s,e,sc,t);
+ const claim=s=>apply(s,{type:"claim",lease,leaseMs:2000});
+ const finish=(s,opts={})=>apply(s,{type:"result",key:s.active.key,lease:s.active.lease,verified:true,outcome:"passed",checks:[{exitCode:0}],...opts},now+2);
+ const checks=[];
+ const test=(name,f)=>{f();checks.push(name)};
+ const eq=(a,b)=>{if(a!==b)throw Error("Expected "+b+" got "+a)};
+ const rejects=f=>{let ok=false;try{f()}catch{ok=true}if(!ok)throw Error("Expected rejection")};
+ test("scope is exact",()=>rejects(()=>apply(make(),{type:"claim",lease,leaseMs:1000},now+1,{...scope,workspace:"different"})));
+ test("owner is exact",()=>rejects(()=>apply(make(),{type:"pause"},now+1,{...scope,owner:"different"})));
+ test("unknown action rejected",()=>rejects(()=>apply(make(),{type:"deploy"})));
+ test("patch requires later test and review",()=>rejects(()=>make({steps:[{kind:"patch",task:"Edit"}]})));
+ test("sequential slices",()=>{let s=make();for(let i=0;i<4;i++)s=finish(claim(s));eq(s.status,"completed");eq(s.cursor,4)});
+ test("one active claim",()=>rejects(()=>claim(claim(make()))));
+ test("wrong lease rejected",()=>rejects(()=>finish(claim(make()),{lease:"other"})));
+ test("missing verified evidence rejected",()=>rejects(()=>finish(claim(make()),{verified:false})));
+ test("failed check cannot complete",()=>rejects(()=>finish(claim(make()),{checks:[{exitCode:1}]})));
+ test("checkpoint persists",()=>eq(finish(claim(make()),{checkpoint:"opaque-1"}).checkpoint,"opaque-1"));
+ test("pause prevents claim",()=>rejects(()=>claim(apply(make(),{type:"pause"}))));
+ test("pause in flight",()=>eq(finish(apply(claim(make()),{type:"pause"})).status,"paused"));
+ test("cancel in flight",()=>eq(finish(apply(claim(make()),{type:"cancel"})).status,"cancelled"));
+ test("expired lease blocks",()=>eq(apply(claim(make()),{type:"tick"},now+5000).status,"blocked"));
+ test("expired result rejected",()=>{let s=claim(make());rejects(()=>apply(s,{type:"result",key:s.active.key,lease,verified:true,outcome:"passed",checks:[{exitCode:0}]},now+5000))});
+ test("unverified retry blocked",()=>eq(finish(claim(make()),{outcome:"failed",retrySafe:true}).status,"blocked"));
+ test("safe bounded retry",()=>{let s=make({maxRepairs:1});s=finish(claim(s),{outcome:"failed",retrySafe:true,noExternalEffects:true});eq(s.status,"queued");s=finish(claim(s),{outcome:"failed",retrySafe:true,noExternalEffects:true});eq(s.status,"blocked")});
+ test("slice budget expires",()=>eq(claim(finish(claim(make({maxSlices:1})))).status,"expired"));
+ test("owner input pauses",()=>eq(finish(claim(make()),{outcome:"needs_input"}).status,"paused"));
+ test("reconcile requires evidence",()=>rejects(()=>apply(apply(claim(make()),{type:"tick"},now+5000),{type:"reconcile",executorStopped:true})));
+ test("verified reconciliation resumes safely",()=>{let s=apply(claim(make()),{type:"tick"},now+5000);s=apply(s,{type:"reconcile",executorStopped:true,noExternalEffects:true},now+5001);eq(s.status,"paused");eq(apply(s,{type:"resume"},now+5002).status,"queued")});
+ return checks;
+}
+test('mission state transitions and fail-closed policy',()=>{const checks=cases();if(checks.length!==21)throw Error('Missing tests');});
