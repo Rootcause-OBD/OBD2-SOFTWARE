@@ -110,9 +110,13 @@ always read whole, validated, and never shown or executed when truncated. Stream
 have a 30-second idle timeout (24 seconds on the fast chat path) within the
 existing overall budget. If the provider drops mid-reply, the visible part is saved
 with an "interrupted" marker; with no visible text, the existing labelled Workers AI
-fallback applies to read-only chat only. The turn keeps running after a browser
-disconnect (`waitUntil`), and the client polls the thread to recover the saved
-reply. Live streaming against Ollama Cloud still needs verification with a funded
+fallback applies to read-only chat only. After a browser disconnect the turn is
+continued under `ctx.waitUntil` for up to ~30 seconds (a Cloudflare limit, not
+indefinitely); a reply that lands in that window is saved. The server writes the
+assistant row as pending before the turn and settles it on completion, so a
+reply that never completes shows as interrupted rather than leaving the owner's
+message unanswered, and the client polls the thread (matching the saved reply
+id) to pick up a reply saved after the stream dropped. Live streaming against Ollama Cloud still needs verification with a funded
 key in staging; a provider that ignores `stream: true` is handled as one delta.
 
 ## Coding agent tools and permissions

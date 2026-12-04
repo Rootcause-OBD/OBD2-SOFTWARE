@@ -811,9 +811,26 @@ test('the reply is saved even when the client disconnects, and reloading the thr
   const {env,db}=await environment(t);let release;const gate=new Promise(r=>{release=r;});
   ollama(t,async()=>{await gate;return sse(textEvents(['Recovered ','reply.']));});
   const pending=[];const response=await route(chatRequest({message:'Draft a customer onboarding checklist',stream:true}),env,{waitUntil:p=>pending.push(p)});
-  assert.equal(savedMessages(db).length,1,'owner message is saved before inference');
+  const early=savedMessages(db);
+  assert.deepEqual(early.map(m=>m.role),['user','assistant'],'owner message and a pending reply row are written before inference');
+  assert.equal(early[0].content,'Draft a customer onboarding checklist');
+  assert.ok(!/Recovered/.test(early[1].content),'the reply row is still a pending placeholder, not a usable answer');
   await response.body.cancel();release();await Promise.all(pending);
-  assert.deepEqual(savedMessages(db).map(m=>m.content),['Draft a customer onboarding checklist','Recovered reply.']);
+  const settled=savedMessages(db);
+  assert.deepEqual(settled.map(m=>m.content),['Draft a customer onboarding checklist','Recovered reply.']);
+  assert.equal(settled.length,2,'the pending row is updated in place, not appended, so recovery finds exactly one reply');
+});
+
+test('a mid-stream provider error after visible text keeps the shown text instead of discarding it',async t=>{
+  const {env,db}=await environment(t);
+  ollama(t,()=>sse([...textEvents(['Here is the ','start']).slice(0,4),{type:'error',error:{type:'overloaded_error',message:'secret capacity note'}}]));
+  const events=await readEvents(await route(chatRequest({message:'Explain onboarding',stream:true}),env,{waitUntil(){}}));
+  const done=events.find(e=>e.event==='done');
+  assert.ok(done,'an interrupted reply is still delivered rather than replaced by a generic outage note');
+  assert.match(done.data.reply,/^Here is the start/);
+  assert.match(done.data.reply,/interrupted/);
+  assert.doesNotMatch(JSON.stringify(events),/secret capacity note/);
+  assert.match(savedMessages(db).at(-1).content,/interrupted/);
 });
 
 test('a failed attachment review keeps the owner message',async t=>{
