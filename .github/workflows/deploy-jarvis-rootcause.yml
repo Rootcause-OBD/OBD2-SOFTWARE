@@ -1,0 +1,44 @@
+name: Deploy jarvis-rootcause Worker
+
+# Manual-only (workflow_dispatch): a production deploy is always a deliberate
+# click, never automatic on push/merge. You must type "deploy" to confirm.
+#
+# Deploys tools/jarvis-cloudflare (entry worker.mjs) to the live
+# jarvis-rootcause Worker using the committed wrangler.toml. Worker secrets are
+# preserved by Cloudflare across deploys and are not touched here.
+#
+# One-time setup — add two repository secrets (Settings -> Secrets and variables
+# -> Actions):
+#   CLOUDFLARE_API_TOKEN   A token with "Edit Cloudflare Workers" permission
+#                          (includes Workers Scripts, Workers AI and D1) scoped
+#                          to the account that owns jarvis-rootcause.
+#   CLOUDFLARE_ACCOUNT_ID  The account ID (Workers & Pages overview, right side).
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: 'Type "deploy" to confirm deploying main to the live jarvis-rootcause Worker'
+        required: true
+        default: ''
+
+jobs:
+  deploy:
+    if: ${{ github.event.inputs.confirm == 'deploy' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the branch being deployed
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Deploy with Wrangler
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: tools/jarvis-cloudflare
+          command: deploy
