@@ -43,5 +43,20 @@ const definitions = [
 ["diagnostic-qa","Vehicle diagnostics evidence","Product","Distinguish protocol support from vehicle-specific capabilities; use authorized bench tests and safety gates."]
 ];
 export const CATALOG=definitions.map(([id,title,category,content])=>({id,title,category,content}));
-export const MODEL='kimi-k2.7-code';
+
+// Ollama Cloud models the owner can select. kimi-k2.7-code is the default and the
+// only one assumed available; every other choice (listed or custom) is confirmed
+// by a live connection check before it is ever saved as active, so a stale or
+// unavailable id is rejected with the provider's own error, never silently used.
+export const MODELS=[
+ {id:'kimi-k2.7-code',label:'Kimi K2.7 Code',note:'Default. Strongest for coding, repository review and tool use.'},
+ {id:'kimi-k2:1t-cloud',label:'Kimi K2 (1T)',note:'Large general reasoning and writing.'},
+ {id:'qwen3-coder:480b-cloud',label:'Qwen3 Coder (480B)',note:'Alternative large coding model.'},
+ {id:'deepseek-v3.1:671b-cloud',label:'DeepSeek V3.1 (671B)',note:'Large general model.'},
+ {id:'gpt-oss:120b-cloud',label:'GPT-OSS (120B)',note:'Open-weight general model.'},
+];
+export const MODEL=MODELS[0].id;
+export const modelLabel=id=>MODELS.find(m=>m.id===id)?.label||id;
+// A syntactically valid Ollama model id (name, optional tag and cloud suffix).
+export const isModelId=id=>typeof id==='string'&&/^[a-z0-9][a-z0-9.:_-]{1,118}$/i.test(id);
 

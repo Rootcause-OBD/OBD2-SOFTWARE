@@ -1,21 +1,27 @@
 import {spawn, execFile} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
-import {realpath} from 'node:fs/promises';
+import {realpath, mkdtemp, rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
-import {DEDICATED_STAGING_ORIGIN, DEDICATED_SMOKE_CHECK as CHECK} from './dedicated-policy.mjs';
+import {DEDICATED_STAGING_ORIGIN, dedicatedJobCommand, dedicatedLaneJob} from './dedicated-policy.mjs';
+import {applyEdits} from './apply-edits.mjs';
 
 const exec = promisify(execFile);
 
-export const sandboxArguments = (image, name) => [
+// The command is one of the allowlisted DEDICATED_CHECKS strings, resolved from the
+// claimed job; it is never taken from untrusted input. The sandbox stays fully
+// hardened (no network, read-only source, dropped caps, non-root, resource-limited).
+export const sandboxArguments = (image, name, command) => [
   'run', '--interactive', '--rm', '--name', name, '--pull', 'never',
   '--network', 'none', '--read-only', '--cap-drop', 'ALL',
   '--security-opt', 'no-new-privileges', '--user', '65532:65532',
   '--pids-limit', '128', '--memory', '768m', '--memory-swap', '768m', '--cpus', '2',
   '--tmpfs', '/work:rw,nosuid,nodev,mode=1777,size=512m',
   '--tmpfs', '/tmp:rw,nosuid,nodev,noexec,mode=1777,size=64m',
-  '--workdir', '/work', '--entrypoint', '/bin/sh', image, '-ec', 'tar -xf - && exec ' + CHECK,
+  '--workdir', '/work', '--entrypoint', '/bin/sh', image, '-ec', 'tar -xf - && exec ' + command,
 ];
 
 export function config(env) {
@@ -38,14 +44,19 @@ export async function oneCheck({token, execute, request = fetch, runId = randomU
   };
   const {job} = await rpc('claim', {});
   if (!job) return null;
+  const command = dedicatedJobCommand(job);
+  // A verify job applies an approved proposal's edits before the check runs; a
+  // check job runs the pristine source. The command is always allowlisted.
+  const edits = job.kind === 'verify' ? job.edits : null;
   if (!/^[a-f0-9-]{36}$/.test(job.id) || !/^[a-f0-9]{40}$/.test(job.base_sha) ||
-      job.kind !== 'check' || job.profile !== 'smoke') throw new Error('Unexpected dedicated runner job.');
+      !dedicatedLaneJob(job.kind, job.profile) || !command ||
+      (edits !== null && (!Array.isArray(edits) || !edits.length))) throw new Error('Unexpected dedicated runner job.');
   let result;
   try {
-    const code = await execute(job.base_sha);
-    if (!Number.isInteger(code) || code < 0) throw new Error('Invalid smoke exit code.');
-    result = {status: code === 0 ? 'passed' : 'failed', checks: [{name: CHECK, exit_code: code}],
-      summary: code === 0 ? 'Isolated staging smoke tests passed.' : 'Isolated staging smoke failed with exit code ' + code + '.'};
+    const code = await execute(job.base_sha, command, edits);
+    if (!Number.isInteger(code) || code < 0) throw new Error('Invalid check exit code.');
+    result = {status: code === 0 ? 'passed' : 'failed', checks: [{name: command, exit_code: code}],
+      summary: code === 0 ? 'Isolated staging check passed.' : 'Isolated staging check failed with exit code ' + code + '.'};
   } catch {
     result = {status: 'failed', checks: [{name: 'Dedicated runner setup or execution', exit_code: 1}],
       summary: 'Dedicated runner setup or execution failed; inspect the staging runner logs.'};
@@ -60,28 +71,57 @@ const status = child => new Promise((resolve, reject) => {
   child.once('close', code => resolve(code ?? 1));
 });
 
-async function executeSmoke(sha, cfg) {
+// Extract base_sha into dir on the host: git archive sha | tar -x -C dir.
+async function extract(git, sha, dir) {
+  const archive = spawn('git', [...git, 'archive', '--format=tar', sha], {stdio: ['ignore', 'pipe', 'inherit']});
+  const untar = spawn('tar', ['-xf', '-', '-C', dir], {stdio: ['pipe', 'inherit', 'inherit']});
+  untar.stdin.on('error', () => {});
+  archive.stdout.pipe(untar.stdin);
+  const [a, u] = await Promise.all([status(archive), status(untar)]);
+  if (a !== 0 || u !== 0) throw new Error('Source extraction failed.');
+}
+
+// A tar stream of the source to feed the sandbox, plus a cleanup. Pristine source
+// is streamed straight from git archive; for a verify job the approved edits are
+// applied to a throwaway host extraction first (pure text find/replace — no project
+// code runs on the host), then that patched tree is streamed in.
+export async function sourceStream(cfg, git, sha, edits) {
+  if (!edits) return {child: spawn('git', [...git, 'archive', '--format=tar', sha], {stdio: ['ignore', 'pipe', 'inherit']}), cleanup: async () => {}};
+  const dir = await mkdtemp(join(tmpdir(), 'jarvis-verify-'));
+  try {
+    await extract(git, sha, dir);
+    await applyEdits(dir, edits);
+    return {child: spawn('tar', ['-cf', '-', '-C', dir, '.'], {stdio: ['ignore', 'pipe', 'inherit']}),
+      cleanup: async () => { await rm(dir, {recursive: true, force: true}).catch(() => {}); }};
+  } catch (e) { await rm(dir, {recursive: true, force: true}).catch(() => {}); throw e; }
+}
+
+async function executeCheck(sha, cfg, command, edits) {
   const git = ['-C', cfg.mirror, '-c', 'core.hooksPath=/dev/null'];
   await exec('git', [...git, 'fetch', '--no-tags', 'origin', 'refs/heads/main'], {timeout: 90_000});
   await exec('git', [...git, 'merge-base', '--is-ancestor', sha, 'FETCH_HEAD'], {timeout: 15_000});
   const name = 'jarvis-smoke-' + randomUUID();
-  const container = spawn('docker', sandboxArguments(cfg.image, name), {stdio: ['pipe', 'inherit', 'inherit']});
-  const archive = spawn('git', [...git, 'archive', '--format=tar', sha], {stdio: ['ignore', 'pipe', 'inherit']});
-  container.stdin.on('error', () => {}); // Docker can exit before consuming stdin; exit codes still gate success.
-  archive.stdout.pipe(container.stdin);
-  let timer;
+  // Build the source stream (which, for a verify, extracts and patches a temp tree)
+  // before spawning the container, so a failure there can never orphan a running
+  // container that the try/finally below would otherwise clean up.
+  const {child: source, cleanup} = await sourceStream(cfg, git, sha, edits);
+  let container, timer;
   try {
-    const [archiveCode, testCode] = await Promise.race([
-      Promise.all([status(archive), status(container)]),
+    container = spawn('docker', sandboxArguments(cfg.image, name, command), {stdio: ['pipe', 'inherit', 'inherit']});
+    container.stdin.on('error', () => {}); // Docker can exit before consuming stdin; exit codes still gate success.
+    source.stdout.pipe(container.stdin);
+    const [sourceCode, testCode] = await Promise.race([
+      Promise.all([status(source), status(container)]),
       new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Smoke timeout.')), 300_000); }),
     ]);
-    if (archiveCode !== 0) throw new Error('Source archive failed.');
+    if (sourceCode !== 0) throw new Error('Source archive failed.');
     return testCode;
   } finally {
     clearTimeout(timer);
-    archive.kill('SIGKILL');
-    container.kill('SIGKILL');
+    source.kill('SIGKILL');
+    container?.kill('SIGKILL');
     await exec('docker', ['rm', '-f', name], {timeout: 15_000}).catch(() => {});
+    await cleanup();
   }
 }
 
@@ -101,7 +141,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const once = process.argv.includes('--once');
   do {
     try {
-      const result = await oneCheck({token: cfg.token, execute: sha => executeSmoke(sha, cfg)});
+      const result = await oneCheck({token: cfg.token, execute: (sha, command, edits) => executeCheck(sha, cfg, command, edits)});
       if (result) console.log(result.summary);
       if (once && result?.status !== 'passed') process.exitCode = result ? 1 : 2;
     } catch (e) {

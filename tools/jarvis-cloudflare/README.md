@@ -64,6 +64,17 @@ In **Model API → Ollama Cloud**, create an API key at
 inference request to verify model access before encrypting the key in the existing
 owner-only integration store. Keys are never returned to the browser or runner.
 The optional `OLLAMA_API_KEY` Worker secret takes precedence over a saved key.
+
+The active model is configurable. **Model API** lists the selectable Ollama Cloud
+models (Kimi K2.7 Code is the default) and the current choice; **Verify & use this
+model** POSTs `/api/model`, which runs one small connection check against the chosen
+model with the saved key and only stores the selection if that check passes, so an
+unavailable or mistyped model is rejected with the provider's own error and the
+previous model stays active. The selection is kept in the `ollama` integration's
+config and resolved per request; any custom model id is accepted subject to the same
+live check. Assistant turns are tagged with the model that produced them, so signed
+reasoning from a different model is never replayed after a switch (only visible text
+carries over), matching the existing cross-model checkpoint behaviour.
 Ollama account usage/credits apply; Cloudflare AI Gateway credits and Claude
 subscriptions are not used. Ordinary permitted read-only chat can fall back to the existing labelled
 Cloudflare Workers AI response; tools, code writes, and explicitly selected
@@ -90,6 +101,34 @@ up to two minutes. Billing/capacity failures pause tasks with the checkpoint sav
 truncated tool responses are never executed. Funding is required for a live
 Ollama workflow verification. Missing keys, invalid credentials and capacity
 failures have distinct setup/retry messages and preserve resumable tasks.
+
+## Chat delivery
+
+The owner's message is saved before any repository retrieval or model call. Every
+turn then ends with a saved assistant entry: the reply, or an explicit note that no
+reply was completed (provider outage, timeout, invalid patch, missing connection).
+A conversation is never left with an unanswered message.
+
+The chat client requests `POST /api/chat` with `stream: true` and receives
+server-sent events: `saved`, then `status` (progress such as reading source),
+`delta` (live text from Ollama's streamed Messages API), optional `reset` (an
+output-limit retry replaced the preview), and finally `done` with the saved reply
+or `error`. The `done` reply is authoritative. Clients that omit `stream` get the
+previous JSON response unchanged.
+
+Only visible text is streamed. Tool calls, structured code edits and patch JSON are
+always read whole, validated, and never shown or executed when truncated. Streams
+have a 30-second idle timeout (24 seconds on the fast chat path) within the
+existing overall budget. If the provider drops mid-reply, the visible part is saved
+with an "interrupted" marker; with no visible text, the existing labelled Workers AI
+fallback applies to read-only chat only. After a browser disconnect the turn is
+continued under `ctx.waitUntil` for up to ~30 seconds (a Cloudflare limit, not
+indefinitely); a reply that lands in that window is saved. The server writes the
+assistant row as pending before the turn and settles it on completion, so a
+reply that never completes shows as interrupted rather than leaving the owner's
+message unanswered, and the client polls the thread (matching the saved reply
+id) to pick up a reply saved after the stream dropped. Live streaming against Ollama Cloud still needs verification with a funded
+key in staging; a provider that ignores `stream: true` is handled as one delta.
 
 ## Coding agent tools and permissions
 
@@ -167,6 +206,31 @@ to a dedicated Linux host without dispatching or waiting for GitHub Actions.
 The host polls every three seconds while idle. Other checks, coding sessions,
 edits and PR publication still use the existing Actions lane. Do not use this
 pilot as a production deployment or enable it in Workspace 002.
+
+The isolated lane runs an **allowlisted** set of checks, defined by
+`DEDICATED_CHECKS` in `dedicated-policy.mjs` (currently node-only: `smoke` runs
+the core test file, `tests` runs the full `tools/jarvis-cloudflare/tests` suite).
+A `kind:'check'`, `profile:'smoke'` job may carry `[{check:'<id>'}]` to select one;
+an absent selector means `smoke`, so existing jobs are unchanged. The server
+validates the selector at queue time and verifies the runner's reported command
+matches the job's selection, and every check runs in the same hardened sandbox
+(no network, read-only source, dropped capabilities, non-root, resource-limited),
+so this is not a privilege change — only more allowlisted read-only checks in the
+same envelope. Adding a non-node check requires the pinned `JARVIS_SMOKE_IMAGE`
+to include that toolchain; do not add a command the image cannot run.
+
+The lane also runs **isolated verification** (`kind:'verify'`): it applies an
+approved, still-pending proposal's edits to the extracted checkout and runs the
+full jarvis suite, so the owner can confirm a change passes before publishing it.
+`POST /api/runner/verify {id}` loads that proposal server-side (the client never
+supplies the edits), accepts only **agent-profile** proposals — the only ones the
+offline, node-only sandbox can run — and queues a fresh verify job without
+consuming the proposal. The edits are applied on the host as pure text
+find/replace (no project code runs there, via the shared `apply-edits.mjs`), then
+the patched tree is streamed into the same hardened sandbox. A verify job is
+reserved for the isolated lane: Actions never claims it (it cannot apply the
+edits), and the lane **never commits, pushes or opens a PR** — publication stays
+in the Actions lane with its safeguards.
 
 1. Use a **new** RootCause test Worker named `jarvis-dev-runner-pilot` with
    its own synthetic database and workers.dev hostname. Do not repurpose the
