@@ -12,4 +12,4 @@ This module is an orchestration foundation, not an activated agent. It does not 
 - Default 12-hour deadline, 24 slices, two safe repairs. Maximum 24 hours, 48 slices, three repairs. A deadline is a ceiling, not a guarantee of uninterrupted work.
 - Run the tests with node --test tools/jarvis-cloudflare/tests/missions-v1.test.mjs.
 
-Remaining: authenticated routes and dashboard, isolated executor, trusted result adapter, scheduler, checkpoint storage and model budget enforcement, integration tests, reviewed rollout. Do not expose this prototype directly as an API or treat it as an authorization boundary.
+Done: owner-authenticated routes over this engine (`mission-api.mjs`; create/list/get and pause/resume/cancel, scope derived server-side, lazy idempotent table init). Remaining: owner dashboard, isolated executor, trusted result adapter, scheduler, checkpoint storage and model budget enforcement, integration tests, reviewed rollout. The routed API exposes only owner-safe controls and never the executor-facing coordinator; the engine's scope check stays defence in depth, not the authorization boundary (the owner session is).

@@ -196,8 +196,26 @@ Stop a running job in GitHub Actions.
 
 The existing mission state machine and coordinator from PRs #30–31 are included
 with their regression tests. See `MISSIONS-V1.md` and `MISSION-COMPLETION.md`.
-They are not connected to production or exposed as an authenticated mission API.
 Do not run unattended missions in the privileged GitHub Actions runner.
+
+`mission-api.mjs` adds the owner-authenticated routes the spec left open, over
+the existing `missions-v1.mjs` engine and its `jarvis_missions_v1` D1 table
+(created lazily and idempotently):
+
+- `GET /api/missions` — list the owner's missions.
+- `POST /api/missions` — create a mission `{objective, steps, baseSha?, hours?, maxSlices?, maxRepairs?}`.
+- `GET /api/missions/:id` — read one mission.
+- `POST /api/missions/:id/control` — owner lifecycle `{action: "pause"|"resume"|"cancel"}`.
+
+The scope (owner + workspace, fixed to `rootcause` — never Workspace 002) is
+derived server-side from the authenticated session and injected; any owner or
+workspace in the request body is ignored. The API exposes only these owner-safe
+operations and a projection that omits the active slice's lease key. The
+executor-facing coordinator (`advanceMission`/`resultEvent`) is deliberately
+**not** routed, so creating or controlling a mission records state only: it does
+not start an executor, call a model, publish code, or deploy. Activating
+unattended execution (isolated executor, scheduler, trusted result adapter,
+checkpoint storage, dashboard) remains the open work in `MISSION-COMPLETION.md`.
 
 ## Dedicated Linux smoke runner (staging pilot)
 
