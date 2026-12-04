@@ -3,7 +3,29 @@ const ORIGIN = 'https://jarvis-dev-runner-pilot.rootcause669.workers.dev';
 const KEY = /^[a-f0-9]{64}$/;
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const encoder = new TextEncoder();
-export const DEDICATED_SMOKE_CHECK = 'node --test tools/jarvis-cloudflare/tests/project.test.mjs';
+// Allowlisted checks the isolated staging lane may run. Node-only, so they run in
+// the pinned smoke image with no extra toolchain, and every one runs inside the same
+// hardened sandbox (network-none, read-only source, non-root, resource-limited). A
+// check job may carry [{check:'<id>'}]; an empty/absent selector means 'smoke'.
+// Adding a non-node check requires the sandbox image to include that toolchain, so
+// keep this list to commands the pinned JARVIS_SMOKE_IMAGE can actually run.
+export const DEDICATED_CHECKS = {
+  smoke: 'node --test tools/jarvis-cloudflare/tests/project.test.mjs',
+  tests: 'node --test tools/jarvis-cloudflare/tests/*.test.mjs',
+};
+export const DEDICATED_SMOKE_CHECK = DEDICATED_CHECKS.smoke;
+
+// edits is the job's parsed edits array (a check job may carry [{check:'<id>'}]).
+// Returns the allowlisted check id, or null when the selector is not allowlisted.
+export function dedicatedCheckId(edits) {
+  const id = Array.isArray(edits) && edits[0] && typeof edits[0].check === 'string' ? edits[0].check : 'smoke';
+  return Object.prototype.hasOwnProperty.call(DEDICATED_CHECKS, id) ? id : null;
+}
+// The exact command for a check job's selector, or null when it is not allowlisted.
+export function dedicatedCheckCommand(edits) {
+  const id = dedicatedCheckId(edits);
+  return id ? DEDICATED_CHECKS[id] : null;
+}
 
 export function dedicatedSmokeEnabled(env, origin) {
   return origin === ORIGIN && env.JARVIS_DEDICATED_SMOKE === '1' &&

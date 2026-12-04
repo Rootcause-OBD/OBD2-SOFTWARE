@@ -207,6 +207,18 @@ The host polls every three seconds while idle. Other checks, coding sessions,
 edits and PR publication still use the existing Actions lane. Do not use this
 pilot as a production deployment or enable it in Workspace 002.
 
+The isolated lane runs an **allowlisted** set of checks, defined by
+`DEDICATED_CHECKS` in `dedicated-policy.mjs` (currently node-only: `smoke` runs
+the core test file, `tests` runs the full `tools/jarvis-cloudflare/tests` suite).
+A `kind:'check'`, `profile:'smoke'` job may carry `[{check:'<id>'}]` to select one;
+an absent selector means `smoke`, so existing jobs are unchanged. The server
+validates the selector at queue time and verifies the runner's reported command
+matches the job's selection, and every check runs in the same hardened sandbox
+(no network, read-only source, dropped capabilities, non-root, resource-limited),
+so this is not a privilege change — only more allowlisted read-only checks in the
+same envelope. Adding a non-node check requires the pinned `JARVIS_SMOKE_IMAGE`
+to include that toolchain; do not add a command the image cannot run.
+
 1. Use a **new** RootCause test Worker named `jarvis-dev-runner-pilot` with
    its own synthetic database and workers.dev hostname. Do not repurpose the
    existing release-gate sandbox or deploy this branch over production.

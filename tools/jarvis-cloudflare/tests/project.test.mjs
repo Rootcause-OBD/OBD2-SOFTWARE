@@ -1,7 +1,7 @@
 import {businessReportProviders} from '../business-connections.mjs';
 import stagingPilot from '../pilot.mjs';
 import {oneCheck, sandboxArguments, config as dedicatedConfig} from '../dedicated-smoke.mjs';
-import {DEDICATED_STAGING_ORIGIN, DEDICATED_SMOKE_CHECK} from '../dedicated-policy.mjs';
+import {DEDICATED_STAGING_ORIGIN, DEDICATED_SMOKE_CHECK, DEDICATED_CHECKS, dedicatedCheckCommand} from '../dedicated-policy.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
@@ -662,9 +662,11 @@ test('dedicated runner fails closed and keeps credentials out of the sandbox com
   const localImage = 'sha256:'+'d'.repeat(64);
   assert.equal(dedicatedConfig({JARVIS_DEDICATED_SMOKE_TOKEN:dedicatedTestToken,JARVIS_SMOKE_IMAGE:localImage,JARVIS_SOURCE_MIRROR:'/source'}).image,localImage);
   assert.throws(()=>dedicatedConfig({JARVIS_DEDICATED_SMOKE_TOKEN:dedicatedTestToken,JARVIS_SMOKE_IMAGE:'--bad@'+localImage,JARVIS_SOURCE_MIRROR:'/source'}),/digest/);
-  const args = sandboxArguments(image,'test-smoke');
+  const args = sandboxArguments(image,'test-smoke',DEDICATED_CHECKS.smoke);
   for(const option of ['--network','none','--read-only','--cap-drop','--user','--pids-limit'])assert.ok(args.includes(option));
   assert.ok(!args.some(arg=>/token|mount|\/var\/run\/docker/i.test(arg)));
+  // Only the allowlisted check command is ever run in the sandbox.
+  assert.ok(args.at(-1).endsWith('exec '+DEDICATED_CHECKS.smoke));
   const {env} = await environment(t);
   env.JARVIS_DEDICATED_SMOKE_TOKEN = dedicatedTestToken;
   const request = (url,init)=>stagingPilot.fetch(new Request(url,init),env);
@@ -674,6 +676,40 @@ test('dedicated runner fails closed and keeps credentials out of the sandbox com
   const failed = await oneCheck({token:dedicatedTestToken,runId:dedicatedRunId,request,execute:async()=>17});
   assert.equal(failed.status,'failed');
   assert.equal(failed.checks[0].exit_code,17);
+});
+
+test('the isolated lane runs a job-selected allowlisted check and validates the reported command', async t => {
+  const {env, db} = await environment(t);
+  env.JARVIS_DEDICATED_SMOKE = '1';
+  env.JARVIS_DEDICATED_SMOKE_TOKEN = dedicatedTestToken;
+  github(t);
+  // An unknown isolated check is refused at queue time, before any runner sees it.
+  await assert.rejects(queueJob(env,{title:'Bad check',profile:'smoke',kind:'check',base_sha:SHA,check:'rm-rf'}),/Unknown isolated check/);
+  // A specific check only makes sense for the isolated smoke lane.
+  await assert.rejects(queueJob(env,{title:'Web check',profile:'web',kind:'check',base_sha:SHA,check:'tests'}),/isolated smoke check/);
+  const job = await queueJob(env,{title:'Full jarvis tests',profile:'smoke',kind:'check',base_sha:SHA,check:'tests'});
+  assert.equal(dedicatedCheckCommand(JSON.parse(db.prepare('SELECT edits FROM code_jobs WHERE id=?').get(job.id).edits)),DEDICATED_CHECKS.tests);
+  let ranCommand=null;
+  const result = await oneCheck({token:dedicatedTestToken, runId:dedicatedRunId,
+    request:(url,init)=>stagingPilot.fetch(new Request(url,init),env),
+    execute: async (sha, command) => { assert.equal(sha,SHA); ranCommand=command; return 0; }});
+  assert.equal(ranCommand,DEDICATED_CHECKS.tests,'the sandbox runs the job-selected allowlisted command');
+  assert.deepEqual(result.checks,[{name:DEDICATED_CHECKS.tests,exit_code:0}]);
+  assert.equal(db.prepare('SELECT status FROM code_jobs WHERE id=?').get(job.id).status,'passed');
+});
+
+test('a dedicated result cannot claim a different check than the job selected', async t => {
+  const {env} = await environment(t);
+  env.JARVIS_DEDICATED_SMOKE = '1';
+  env.JARVIS_DEDICATED_SMOKE_TOKEN = dedicatedTestToken;
+  github(t);
+  const job = await queueJob(env,{title:'Isolated tests',profile:'smoke',kind:'check',base_sha:SHA,check:'tests'});
+  const claims = {run_id:'dedicated:'+dedicatedRunId, run_attempt:'1', workflow_sha:null, dedicated:true};
+  assert.equal((await claimJob(env, claims, {dedicatedSmoke:true})).job.id, job.id);
+  // Reporting the default smoke command for a job that selected the full test battery is rejected.
+  await assert.rejects(finishJob(env, claims, {id:job.id,status:'passed',summary:'spoof',checks:[{name:DEDICATED_SMOKE_CHECK,exit_code:0}]}),/Invalid dedicated check result/);
+  // The correct allowlisted command is accepted.
+  await finishJob(env, claims, {id:job.id,status:'passed',summary:'ok',checks:[{name:DEDICATED_CHECKS.tests,exit_code:0}]});
 });
 
 test('staging Worker and its fresh schema are isolated, authenticated, and disabled by default', async t => {
