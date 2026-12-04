@@ -1,10 +1,12 @@
 import {manualStart,bump,backgroundAllowed,providerFailure,fallback} from './llm-control.mjs';
-import {MODEL} from './catalog.mjs';
+import {MODEL,modelLabel,isModelId} from './catalog.mjs';
 import {recoverOutputBudget,visibleText} from './output-budget.mjs';
 import {unseal} from './credentials.mjs';
 export const OLLAMA_ENDPOINT='https://ollama.com/v1/messages';
 const fail=(status,message)=>{throw Object.assign(Error(message),{status});};
 const savedKey=env=>env.DB?.prepare("SELECT secret FROM integrations WHERE id='ollama'").first();
+// The active model: the owner's saved selection, else the default. Never throws.
+export async function resolveModel(env){try{const row=await env.DB?.prepare("SELECT config FROM integrations WHERE id='ollama'").first();const m=row?.config&&JSON.parse(row.config).model;return isModelId(m)?m:MODEL;}catch{return MODEL;}}
 export async function modelConfigured(env){return !!(env.OLLAMA_API_KEY||(await savedKey(env))?.secret);}
 async function modelKey(env){
   if(env.OLLAMA_API_KEY)return env.OLLAMA_API_KEY;
@@ -14,7 +16,7 @@ async function modelKey(env){
 }
 
 // Translate the provider-neutral runner transcript to Ollama's Anthropic API.
-export function ollamaInput({messages,tools,max_tokens=2000,directAnswer=false}){
+export function ollamaInput({messages,tools,max_tokens=2000,directAnswer=false,model=MODEL}){
   const system=messages.filter(m=>m.role==='system').map(m=>m.content).join('\n\n');
   const turns=[];
   for(const message of messages){
@@ -22,7 +24,7 @@ export function ollamaInput({messages,tools,max_tokens=2000,directAnswer=false})
     let role=message.role,content;
     if(role==='tool'){
       role='user';content=[{type:'tool_result',tool_use_id:message.tool_call_id,content:message.content||''}];
-    }else if(role==='assistant'&&Array.isArray(message.provider_content)&&message.provider_model===MODEL){
+    }else if(role==='assistant'&&Array.isArray(message.provider_content)&&message.provider_model===model){
       content=message.provider_content;
     }else{
       // Legacy Sonnet checkpoints retain visible tool evidence, not signed reasoning.
@@ -36,18 +38,18 @@ export function ollamaInput({messages,tools,max_tokens=2000,directAnswer=false})
     if(turns.at(-1)?.role===role)turns.at(-1).content.push(...content);
     else turns.push({role,content:[...content]});
   }
-  return {model:MODEL,system,messages:turns,max_tokens,stream:false,...(directAnswer&&!tools?.length?{thinking:{type:'disabled'}}:{thinking:{type:'enabled'},output_config:{effort:'low'}}),
+  return {model,system,messages:turns,max_tokens,stream:false,...(directAnswer&&!tools?.length?{thinking:{type:'disabled'}}:{thinking:{type:'enabled'},output_config:{effort:'low'}}),
     ...(tools?.length?{tools:tools.map(t=>({name:t.name,description:t.description,input_schema:t.parameters}))}:{})};
 }
 
-export function modelError(error){
+export function modelError(error,label='the selected model'){
   const detail=String(error?.message||error||'');
   const status=error?.providerStatus;
   if(status===401||status===403)return Object.assign(Error('Ollama rejected the API key. Reconnect Ollama in Model API with a valid cloud API key.'),{status:503});
   if(status===402||/credit|balance|billing|payment/i.test(detail))return Object.assign(Error('Ollama Cloud needs available usage or credits. Check your Ollama account, then retry or continue this workflow.'),{status:503});
   if(status===429||/rate.?limit|quota/i.test(detail))return Object.assign(Error('Ollama Cloud capacity or quota was reached. Retry or continue when capacity is available.'),{status:503});
   if(status===400||/invalid_request|unsupported|schema|tool_use|tool_result/i.test(detail))return Object.assign(Error('Ollama rejected the model context. The workflow checkpoint is preserved for diagnosis.'),{status:502});
-  if(status===404)return Object.assign(Error('Kimi K2.7 Code is unavailable through Ollama Cloud. Check model access in your Ollama account.'),{status:503});
+  if(status===404)return Object.assign(Error(label+' is unavailable through Ollama Cloud. Check model access in your Ollama account, or pick another model in Model API.'),{status:503});
   return Object.assign(Error('Ollama Cloud is temporarily unavailable. Retry or continue from the saved workflow checkpoint.'),{status:503});
 }
 // Streaming reads Anthropic-style SSE events and rebuilds the same message object
@@ -121,14 +123,16 @@ async function requestOllama(key,input,request,timeout=90000,stream=null){
     return result;
   }finally{clearTimeout(overall);clearTimeout(firstByte);clearTimeout(capped);}
 }
-export async function inspectOllama(key,request=fetch){
+export async function inspectOllama(key,request=fetch,model=MODEL){
+  if(!isModelId(model))fail(400,'Enter a valid model name.');
   if(typeof key!=='string'||!key.trim()||key.length>1000||/[\s\u0000-\u001f]/.test(key))fail(400,'Enter a valid Ollama cloud API key.');
-  const check=await requestOllama(key,ollamaInput({messages:[{role:'user',content:'Connection check. Reply OK only.'}],max_tokens:256,directAnswer:true}),request,24000);
-  if(!visibleText(check).trim())fail(503,'Kimi K2.7 Code returned no visible text during the connection check. Check available model access and try again.');
-  return {provider:'ollama',scope:{model:MODEL},fetchedAt:new Date().toISOString(),result:{model:MODEL,verified:true,tools:'Anthropic-compatible function calling'}};
+  let check;try{check=await requestOllama(key,ollamaInput({messages:[{role:'user',content:'Connection check. Reply OK only.'}],max_tokens:256,directAnswer:true,model}),request,24000);}catch(error){throw modelError(error,modelLabel(model));}
+  if(!visibleText(check).trim())fail(503,modelLabel(model)+' returned no visible text during the connection check. Check available model access and try again.');
+  return {provider:'ollama',scope:{model},fetchedAt:new Date().toISOString(),result:{model,label:modelLabel(model),verified:true,tools:'Anthropic-compatible function calling'}};
 }
 export async function runModel(env,input,request=fetch){
  if(input.workload==='background'&&!await backgroundAllowed(env))fail(429,'Background AI deferred to prioritise chat or provider cooldown.');
+ const model=isModelId(input.model)?input.model:await resolveModel(env);
  if(input.workload==='manual')await manualStart(env);else await bump(env,input.workload==='background'?'background':'runner_or_agent');
  const mayFallback=input.allowFallback===true&&!input.tools?.length;
  const direct=input.chatFastPath===true&&input.workload==='manual'&&input.allowPartialResponse===true&&mayFallback;
@@ -142,13 +146,13 @@ export async function runModel(env,input,request=fetch){
  const readOnlyReview=input.readOnlyReview===true&&input.workload==='manual'&&input.allowPartialResponse===true&&!input.tools?.length;
  const recoverReview=readOnlyReview&&mayFallback;
  const budget=Number.isFinite(input.timeBudgetMs)?Math.min(105000,Math.max(10000,input.timeBudgetMs)):105000;
- const payload=ollamaInput({...input,directAnswer:direct||readOnlyReview}),deadline=Date.now()+budget;
+ const payload=ollamaInput({...input,model,directAnswer:direct||readOnlyReview}),deadline=Date.now()+budget;
  let result;
  // Streamed replies may run for the whole budget while text keeps arriving; an idle
  // provider still fails over quickly. Non-streamed requests keep their fixed timeouts.
  try{result=await requestOllama(key,payload,request,stream?budget:Math.min(budget,direct?24000:90000),stream&&{...stream,idle:direct?24000:stream.idle,cap:Math.min(budget,direct?24000:90000)});}catch(err){
   await providerFailure(env,err.providerStatus);
-  const partial=interrupted(err);if(partial)return {...partial,response:visibleText(partial),providerModel:MODEL,interrupted:true};
+  const partial=interrupted(err);if(partial)return {...partial,response:visibleText(partial),providerModel:model,interrupted:true};
   if(mayFallback&&([402,429,500,502,503,504].includes(err.providerStatus)||((direct||recoverReview)&&(err.transportFailure||err.providerStatus===400)))){
    try{return await useFallback();}catch{if(direct)throw Object.assign(err,{code:'NO_VISIBLE_OUTPUT'});throw err;}
   }throw err;
@@ -162,5 +166,5 @@ export async function runModel(env,input,request=fetch){
   if(direct||recoverReview){try{return await useFallback();}catch{}}
   throw Object.assign(Error('The model did not produce a visible reply.'),{status:503,code:'NO_VISIBLE_OUTPUT'});
  }
- return {...result,response,providerModel:MODEL};
+ return {...result,response,providerModel:model};
 }

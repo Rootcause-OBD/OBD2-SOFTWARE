@@ -64,6 +64,17 @@ In **Model API → Ollama Cloud**, create an API key at
 inference request to verify model access before encrypting the key in the existing
 owner-only integration store. Keys are never returned to the browser or runner.
 The optional `OLLAMA_API_KEY` Worker secret takes precedence over a saved key.
+
+The active model is configurable. **Model API** lists the selectable Ollama Cloud
+models (Kimi K2.7 Code is the default) and the current choice; **Verify & use this
+model** POSTs `/api/model`, which runs one small connection check against the chosen
+model with the saved key and only stores the selection if that check passes, so an
+unavailable or mistyped model is rejected with the provider's own error and the
+previous model stays active. The selection is kept in the `ollama` integration's
+config and resolved per request; any custom model id is accepted subject to the same
+live check. Assistant turns are tagged with the model that produced them, so signed
+reasoning from a different model is never replayed after a switch (only visible text
+carries over), matching the existing cross-model checkpoint behaviour.
 Ollama account usage/credits apply; Cloudflare AI Gateway credits and Claude
 subscriptions are not used. Ordinary permitted read-only chat can fall back to the existing labelled
 Cloudflare Workers AI response; tools, code writes, and explicitly selected

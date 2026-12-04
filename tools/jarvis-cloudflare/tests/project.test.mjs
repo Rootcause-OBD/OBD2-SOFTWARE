@@ -22,8 +22,8 @@ import {GSTACK} from '../gstack-catalog.mjs';
 import {findGstackSkill,gstackRequest,normalizeGstackAnswer,validatePlan} from '../gstack-protocol.mjs';
 import {projectTool} from '../project-tools.mjs';
 import {runGstack,redactGstack,boundedGstackContext} from '../gstack-agent.mjs';
-import {ollamaInput,runModel,modelError,modelConfigured,OLLAMA_ENDPOINT,readOllamaStream} from '../model.mjs';
-import {MODEL} from '../catalog.mjs';
+import {ollamaInput,runModel,modelError,modelConfigured,OLLAMA_ENDPOINT,readOllamaStream,resolveModel} from '../model.mjs';
+import {MODEL,MODELS,isModelId} from '../catalog.mjs';
 
 const SHA = 'a'.repeat(40);
 const base = 'https://jarvis-rootcause.rootcause669.workers.dev';
@@ -494,6 +494,45 @@ test('owner can verify, encrypt and remove an Ollama key without exposing it',as
   assert.equal(requests,2);
   await route(ownerRequest('/api/connections/disconnect',{id:'ollama'}),env);assert.equal(await modelConfigured(env),false);
   await assert.rejects(runModel(env,{messages:[{role:'user',content:'Hello'}]}),/Connect your Ollama API key/);assert.equal(requests,2);
+});
+
+test('the owner can select a model, which is validated live and then used for inference',async t=>{
+  const {env,db}=await environment(t);delete env.OLLAMA_API_KEY;env.ENCRYPTION_KEY='ab'.repeat(32);
+  db.prepare('INSERT INTO integrations VALUES(?,?,?,?)').run('ollama','{"model":"kimi-k2.7-code"}',await seal('saved-key',env.ENCRYPTION_KEY),'now');
+  const seen=[];
+  ollama(t,body=>{seen.push(body.model);return Response.json({type:'message',content:[{type:'text',text:'OK'}],stop_reason:'end_turn'});});
+  const ownerRequest=(path,b)=>new Request(base+path,{method:'POST',headers:{'Content-Type':'application/json',Origin:base,'X-Jarvis-Request':'1',Cookie:'__Host-jarvis=owner-session'},body:JSON.stringify(b)});
+  // Default until selected.
+  assert.equal(await resolveModel(env),'kimi-k2.7-code');
+  const chosen=await(await route(ownerRequest('/api/model',{model:'qwen3-coder:480b-cloud'}),env)).json();
+  assert.equal(chosen.model,'qwen3-coder:480b-cloud');assert.equal(chosen.result.verified,true);
+  assert.equal(seen.at(-1),'qwen3-coder:480b-cloud','selection is confirmed by a live check against the chosen model');
+  assert.equal(await resolveModel(env),'qwen3-coder:480b-cloud');
+  // The saved key is untouched and still works; inference now uses the selected model.
+  assert.notEqual(db.prepare("SELECT secret FROM integrations WHERE id='ollama'").get().secret,'');
+  const out=await runModel(env,{messages:[{role:'user',content:'Hi'}]});
+  assert.equal(out.providerModel,'qwen3-coder:480b-cloud');assert.equal(seen.at(-1),'qwen3-coder:480b-cloud');
+  // The selectable catalogue is published, with the default present and labelled.
+  assert.ok(MODELS.some(m=>m.id==='kimi-k2.7-code'&&m.label));assert.ok(MODELS.every(m=>isModelId(m.id)));
+});
+
+test('an unavailable model selection is rejected with a clear error and does not change the active model',async t=>{
+  const {env,db}=await environment(t);delete env.OLLAMA_API_KEY;env.ENCRYPTION_KEY='ab'.repeat(32);
+  db.prepare('INSERT INTO integrations VALUES(?,?,?,?)').run('ollama','{"model":"kimi-k2.7-code"}',await seal('saved-key',env.ENCRYPTION_KEY),'now');
+  ollama(t,()=>new Response('missing-model-secret-detail',{status:404}));
+  const req=new Request(base+'/api/model',{method:'POST',headers:{'Content-Type':'application/json',Origin:base,'X-Jarvis-Request':'1',Cookie:'__Host-jarvis=owner-session'},body:JSON.stringify({model:'qwen3-coder:480b-cloud'})});
+  await assert.rejects(route(req,env),e=>e.status===503&&/Qwen3 Coder/.test(e.message)&&/Model API/.test(e.message)&&!/missing-model-secret-detail/.test(e.message));
+  assert.equal(await resolveModel(env),'kimi-k2.7-code','the failed selection leaves the previous model active');
+  // Selecting a model needs a connected key.
+  db.exec('DELETE FROM integrations');
+  await assert.rejects(route(new Request(base+'/api/model',{method:'POST',headers:{'Content-Type':'application/json',Origin:base,'X-Jarvis-Request':'1',Cookie:'__Host-jarvis=owner-session'},body:JSON.stringify({model:'kimi-k2.7-code'})}),env),e=>e.status===409);
+});
+
+test('a malformed model id is refused before any provider call',async t=>{
+  const {env}=await environment(t);delete env.OLLAMA_API_KEY;env.ENCRYPTION_KEY='ab'.repeat(32);
+  let called=false;ollama(t,()=>{called=true;return Response.json({type:'message',content:[],stop_reason:'end_turn'});});
+  await assert.rejects(route(new Request(base+'/api/model',{method:'POST',headers:{'Content-Type':'application/json',Origin:base,'X-Jarvis-Request':'1',Cookie:'__Host-jarvis=owner-session'},body:JSON.stringify({model:'not a/valid model!!'})}),env),e=>e.status===400);
+  assert.equal(called,false);
 });
 
 test('bad Ollama credentials do not replace an existing encrypted connection',async t=>{
