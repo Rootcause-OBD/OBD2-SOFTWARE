@@ -213,9 +213,18 @@ workspace in the request body is ignored. The API exposes only these owner-safe
 operations and a projection that omits the active slice's lease key. The
 executor-facing coordinator (`advanceMission`/`resultEvent`) is deliberately
 **not** routed, so creating or controlling a mission records state only: it does
-not start an executor, call a model, publish code, or deploy. Activating
-unattended execution (isolated executor, scheduler, trusted result adapter,
-checkpoint storage, dashboard) remains the open work in `MISSION-COMPLETION.md`.
+not start an executor, call a model, publish code, or deploy.
+
+The owner dashboard over this API lives in the signed-in web app at
+`/dashboard/missions` (the **Missions** workspace in the sidebar). It lists the
+owner's missions with their step progress, budgets and recent transitions,
+creates a mission from a guided step builder (objective + ordered steps, with
+optional budget overrides), and offers the pause/resume/cancel controls — each
+shown only when the mission's state allows it. It renders the API's projection
+only and performs no privileged action itself.
+
+Activating unattended execution (isolated executor, scheduler, trusted result
+adapter, checkpoint storage) remains the open work in `MISSION-COMPLETION.md`.
 
 ## Dedicated Linux smoke runner (staging pilot)
 
