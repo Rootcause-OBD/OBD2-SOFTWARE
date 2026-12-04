@@ -219,6 +219,19 @@ so this is not a privilege change — only more allowlisted read-only checks in 
 same envelope. Adding a non-node check requires the pinned `JARVIS_SMOKE_IMAGE`
 to include that toolchain; do not add a command the image cannot run.
 
+The lane also runs **isolated verification** (`kind:'verify'`): it applies an
+approved, still-pending proposal's edits to the extracted checkout and runs the
+full jarvis suite, so the owner can confirm a change passes before publishing it.
+`POST /api/runner/verify {id}` loads that proposal server-side (the client never
+supplies the edits), accepts only **agent-profile** proposals — the only ones the
+offline, node-only sandbox can run — and queues a fresh verify job without
+consuming the proposal. The edits are applied on the host as pure text
+find/replace (no project code runs there, via the shared `apply-edits.mjs`), then
+the patched tree is streamed into the same hardened sandbox. A verify job is
+reserved for the isolated lane: Actions never claims it (it cannot apply the
+edits), and the lane **never commits, pushes or opens a PR** — publication stays
+in the Actions lane with its safeguards.
+
 1. Use a **new** RootCause test Worker named `jarvis-dev-runner-pilot` with
    its own synthetic database and workers.dev hostname. Do not repurpose the
    existing release-gate sandbox or deploy this branch over production.

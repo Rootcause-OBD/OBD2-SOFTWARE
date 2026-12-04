@@ -1,6 +1,8 @@
 import {businessReportProviders} from '../business-connections.mjs';
 import stagingPilot from '../pilot.mjs';
-import {oneCheck, sandboxArguments, config as dedicatedConfig} from '../dedicated-smoke.mjs';
+import {oneCheck, sandboxArguments, sourceStream, config as dedicatedConfig} from '../dedicated-smoke.mjs';
+import {execFile as execFileCb, spawn as spawnChild} from 'node:child_process';
+import {promisify as promisifyUtil} from 'node:util';
 import {DEDICATED_STAGING_ORIGIN, DEDICATED_SMOKE_CHECK, DEDICATED_CHECKS, dedicatedCheckCommand} from '../dedicated-policy.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -710,6 +712,96 @@ test('a dedicated result cannot claim a different check than the job selected', 
   await assert.rejects(finishJob(env, claims, {id:job.id,status:'passed',summary:'spoof',checks:[{name:DEDICATED_SMOKE_CHECK,exit_code:0}]}),/Invalid dedicated check result/);
   // The correct allowlisted command is accepted.
   await finishJob(env, claims, {id:job.id,status:'passed',summary:'ok',checks:[{name:DEDICATED_CHECKS.tests,exit_code:0}]});
+});
+
+test('isolated verification queues from an approved agent proposal and refuses other profiles', async t => {
+  const {env, db} = await environment(t);
+  const ownerRequest=(path,b)=>new Request(base+path,{method:'POST',headers:{'Content-Type':'application/json',Origin:base,'X-Jarvis-Request':'1',Cookie:'__Host-jarvis=owner-session'},body:JSON.stringify(b)});
+  const agentId=crypto.randomUUID();
+  const agentPayload={title:'Tweak jarvis',profile:'agent',base_sha:SHA,edits:[{path:'tools/jarvis-cloudflare/catalog.mjs',find:'old text',replace:'new text'}]};
+  db.prepare('INSERT INTO upgrade_proposals VALUES(?,?,?,?,?)').run(agentId,'Tweak jarvis',JSON.stringify(agentPayload),'pending',new Date().toISOString());
+  const webId=crypto.randomUUID();
+  db.prepare('INSERT INTO upgrade_proposals VALUES(?,?,?,?,?)').run(webId,'Web change',JSON.stringify({title:'Web change',profile:'web',base_sha:SHA,edits:[{path:'apps/web/a.ts',find:'a',replace:'b'}]}),'pending',new Date().toISOString());
+  // The offline sandbox only runs node-only agent checks, so a web proposal is refused.
+  await assert.rejects(route(ownerRequest('/api/runner/verify',{id:webId}),env),/agent-profile/);
+  // An unknown or non-pending proposal cannot be verified.
+  await assert.rejects(route(ownerRequest('/api/runner/verify',{id:crypto.randomUUID()}),env),{status:409});
+  const queued=await(await route(ownerRequest('/api/runner/verify',{id:agentId}),env)).json();
+  // The verify job uses a fresh id (so it never collides with the eventual publish patch),
+  // carries the proposal's own edits (the client cannot supply its own), and does not consume the proposal.
+  assert.notEqual(queued.id,agentId);
+  const job=db.prepare('SELECT kind,profile,base_sha,edits FROM code_jobs WHERE id=?').get(queued.id);
+  assert.equal(job.kind,'verify');
+  assert.equal(job.profile,'agent');
+  assert.equal(job.base_sha,SHA);
+  assert.deepEqual(JSON.parse(job.edits),agentPayload.edits);
+  assert.equal(db.prepare('SELECT status FROM upgrade_proposals WHERE id=?').get(agentId).status,'pending');
+});
+
+test('a verify job is reserved for the isolated lane and never claimed by Actions', async t => {
+  const {env} = await environment(t);
+  env.JARVIS_DEDICATED_SMOKE = '1';
+  env.JARVIS_DEDICATED_SMOKE_TOKEN = dedicatedTestToken;
+  const edits=[{path:'tools/jarvis-cloudflare/catalog.mjs',find:'old text',replace:'new text'}];
+  const verify=await queueJob(env,{title:'Verify',kind:'verify',profile:'agent',base_sha:SHA,edits,proposalId:crypto.randomUUID()});
+  // Actions (non-dedicated) never claims a verify job — it cannot apply the edits.
+  assert.equal((await claimJob(env,{run_id:'99',run_attempt:'1',workflow_sha:SHA})).job,null);
+  // The isolated lane claims it.
+  const claims={run_id:'dedicated:'+dedicatedRunId,run_attempt:'1',workflow_sha:null,dedicated:true};
+  assert.equal((await claimJob(env,claims,{dedicatedSmoke:true})).job.id,verify.id);
+});
+
+test('the isolated lane applies a verify job’s edits and runs the full jarvis suite', async t => {
+  const {env, db} = await environment(t);
+  env.JARVIS_DEDICATED_SMOKE = '1';
+  env.JARVIS_DEDICATED_SMOKE_TOKEN = dedicatedTestToken;
+  const edits=[{path:'tools/jarvis-cloudflare/catalog.mjs',find:'old text',replace:'new text'}];
+  const verify=await queueJob(env,{title:'Verify',kind:'verify',profile:'agent',base_sha:SHA,edits,proposalId:crypto.randomUUID()});
+  let seen=null;
+  const result=await oneCheck({token:dedicatedTestToken,runId:dedicatedRunId,
+    request:(url,init)=>stagingPilot.fetch(new Request(url,init),env),
+    execute:async(sha,command,passedEdits)=>{assert.equal(sha,SHA);seen={command,passedEdits};return 0;}});
+  assert.equal(seen.command,DEDICATED_CHECKS.tests,'a verify runs the full jarvis test battery');
+  assert.deepEqual(seen.passedEdits,edits,'the approved edits are handed to the sandbox to apply');
+  assert.deepEqual(result.checks,[{name:DEDICATED_CHECKS.tests,exit_code:0}]);
+  const stored=db.prepare('SELECT status,branch,pr_url FROM code_jobs WHERE id=?').get(verify.id);
+  assert.equal(stored.status,'passed');
+  // A verify never publishes: no branch or PR is recorded.
+  assert.equal(stored.branch,null);
+  assert.equal(stored.pr_url,null);
+  // A dedicated result that reports a different command than the job's is rejected.
+  const verify2=await queueJob(env,{title:'Verify2',kind:'verify',profile:'agent',base_sha:SHA,edits,proposalId:crypto.randomUUID()});
+  const claims={run_id:'dedicated:'+dedicatedRunId,run_attempt:'1',workflow_sha:null,dedicated:true};
+  assert.equal((await claimJob(env,claims,{dedicatedSmoke:true})).job.id,verify2.id);
+  await assert.rejects(finishJob(env,claims,{id:verify2.id,status:'passed',summary:'spoof',checks:[{name:DEDICATED_CHECKS.smoke,exit_code:0}]}),/Invalid dedicated check result/);
+});
+
+test('a verify job’s approved edits are applied into the tree streamed to the sandbox', async t => {
+  const execFile=promisifyUtil(execFileCb);
+  const repo=await mkdtemp(join(tmpdir(),'jarvis-src-'));
+  t.after(()=>rm(repo,{recursive:true,force:true}));
+  await mkdir(join(repo,'tools/jarvis-cloudflare'),{recursive:true});
+  await writeFile(join(repo,'tools/jarvis-cloudflare/catalog.mjs'),'export const MARKER="old text";\n');
+  await writeFile(join(repo,'keep.txt'),'unchanged\n');
+  const g=['-C',repo,'-c','user.email=t@example.com','-c','user.name=Test'];
+  await execFile('git',[...g,'init','-q']);
+  await execFile('git',[...g,'add','-A']);
+  await execFile('git',[...g,'commit','-q','-m','base']);
+  const sha=(await execFile('git',['-C',repo,'rev-parse','HEAD'])).stdout.trim();
+  // sourceStream applies the approved edits on the host and streams the patched tree.
+  const {child,cleanup}=await sourceStream({},['-C',repo],sha,[{path:'tools/jarvis-cloudflare/catalog.mjs',find:'old text',replace:'new text'}]);
+  const out=await mkdtemp(join(tmpdir(),'jarvis-out-'));
+  t.after(()=>rm(out,{recursive:true,force:true}));
+  await new Promise((resolve,reject)=>{
+    const untar=spawnChild('tar',['-xf','-','-C',out]);
+    untar.on('error',reject);untar.on('close',c=>c===0?resolve():reject(new Error('extract exit '+c)));
+    untar.stdin.on('error',()=>{});
+    child.stdout.pipe(untar.stdin);
+  });
+  await cleanup();
+  // The edited file reflects the patch; every untouched file is carried through intact.
+  assert.equal((await readFile(join(out,'tools/jarvis-cloudflare/catalog.mjs'),'utf8')).trim(),'export const MARKER="new text";');
+  assert.equal((await readFile(join(out,'keep.txt'),'utf8')).trim(),'unchanged');
 });
 
 test('staging Worker and its fresh schema are isolated, authenticated, and disabled by default', async t => {

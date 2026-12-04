@@ -27,6 +27,23 @@ export function dedicatedCheckCommand(edits) {
   return id ? DEDICATED_CHECKS[id] : null;
 }
 
+// Every kind of job the isolated staging lane may run. All are node-only and
+// offline, so they run in the pinned image with no extra toolchain: an
+// allowlisted smoke check, or an agent-profile `verify` (apply an approved
+// proposal's edits to the extracted checkout, then run the jarvis suite). The
+// lane never commits, pushes or opens a PR — publication stays in GitHub Actions.
+export function dedicatedLaneJob(kind, profile) {
+  return (kind === 'check' && profile === 'smoke') || (kind === 'verify' && profile === 'agent');
+}
+// The exact command the isolated lane runs for a dedicated job, or null when the
+// job is not one the lane may run. `edits` is the job's parsed edits array (a
+// check job may carry [{check:'<id>'}]; a verify job carries its source edits).
+export function dedicatedJobCommand({kind, profile, edits} = {}) {
+  if (kind === 'check' && profile === 'smoke') return dedicatedCheckCommand(edits);
+  if (kind === 'verify' && profile === 'agent') return DEDICATED_CHECKS.tests;
+  return null;
+}
+
 export function dedicatedSmokeEnabled(env, origin) {
   return origin === ORIGIN && env.JARVIS_DEDICATED_SMOKE === '1' &&
     KEY.test(env.JARVIS_DEDICATED_SMOKE_TOKEN ?? '');
@@ -48,10 +65,6 @@ export async function dedicatedSmokeClaims(env, origin, headers) {
   for (let i = 0; i < 32; i++) different |= a[i] ^ b[i];
   if (different !== 0) fail(401, 'Invalid dedicated runner identity.');
   return {run_id: 'dedicated:' + run, run_attempt: '1', workflow_sha: null, dedicated: true};
-}
-
-export function dedicatedSmokeJob(kind, profile) {
-  return kind === 'check' && profile === 'smoke';
 }
 
 export {ORIGIN as DEDICATED_STAGING_ORIGIN};
