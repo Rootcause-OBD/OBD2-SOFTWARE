@@ -93,7 +93,7 @@ async function claim() {
   await writeFile(resolve(process.env.RUNNER_TEMP, 'jarvis-job.json'), JSON.stringify(job), {mode: 0o600});
   // Keep the trusted runner separate from the revision and files it will change.
   const own = dirname(fileURLToPath(import.meta.url));
-  for (const name of ['action-runner.mjs', 'project-path.mjs','gstack-agent.mjs','project-tools.mjs','gstack-protocol.mjs','gstack-catalog.mjs']) await copyFile(resolve(own, name), resolve(process.env.RUNNER_TEMP, name));
+  for (const name of ['action-runner.mjs', 'apply-edits.mjs', 'project-path.mjs','gstack-agent.mjs','project-tools.mjs','gstack-protocol.mjs','gstack-catalog.mjs']) await copyFile(resolve(own, name), resolve(process.env.RUNNER_TEMP, name));
   await writeFile(process.env.GITHUB_OUTPUT, 'has_job=true\nprofile=' + job.profile + '\n', {flag: 'a'});
   console.log('Claimed RootCause job ' + job.id + ' (' + job.kind + ', ' + job.profile + ').');
 }

@@ -1116,3 +1116,29 @@ test('a provider that ignores stream:true still delivers its text once',async t=
   const result=await runModel(env,{messages:[{role:'user',content:'Hi'}],workload:'manual',allowPartialResponse:true,onText:t=>seen.push(t)},async()=>Response.json({type:'message',content:[{type:'text',text:'Whole reply'}],stop_reason:'end_turn'}));
   assert.equal(result.response,'Whole reply');assert.deepEqual(seen,['Whole reply']);
 });
+
+// Regression guard for the GitHub Actions runner: claim() copies the trusted
+// runner files into an isolated RUNNER_TEMP dir before executing a job. If any
+// copied file imports a sibling module that is NOT in the copy list, the job
+// crashes at runtime with ERR_MODULE_NOT_FOUND (this happened when
+// action-runner.mjs gained an import of apply-edits.mjs). The copy set must be
+// closed under local relative imports.
+test('the runner copy list is closed under local imports',async()=>{
+  const dir=new URL('../',import.meta.url);
+  const source=await readFile(new URL('action-runner.mjs',dir),'utf8');
+  const listMatch=source.match(/for\s*\(const name of \[([^\]]+)\]\)\s*await copyFile/);
+  assert.ok(listMatch,'could not locate the claim() copy list');
+  const copied=new Set(listMatch[1].split(',').map(s=>s.trim().replace(/^['"]|['"]$/g,'')).filter(Boolean));
+  assert.ok(copied.has('action-runner.mjs'),'copy list must include the runner entrypoint');
+  const localImports=async name=>{
+    const text=await readFile(new URL(name,dir),'utf8');
+    return [...text.matchAll(/(?:import|export)[^'"]*from\s*['"]\.\/([\w.-]+\.mjs)['"]/g)].map(m=>m[1]);
+  };
+  const missing=[];
+  for(const name of copied){
+    for(const dep of await localImports(name)){
+      if(!copied.has(dep)) missing.push(name+' imports '+dep+' but it is not copied to RUNNER_TEMP');
+    }
+  }
+  assert.deepEqual(missing,[],'runner files import siblings missing from the copy list:\n'+missing.join('\n'));
+});
