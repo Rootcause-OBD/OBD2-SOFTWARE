@@ -4,7 +4,7 @@ This follow-up extends the v1 draft with a host-only coordinator and a pinned ba
 
 ## Required host wiring (still open)
 
-1. Add reviewed D1 migration and owner/workspace authenticated mission API. Enable for RootCause only; no workspace 002 changes.
+1. Owner/workspace authenticated mission API: done in `mission-api.mjs` (create/list/get and pause/resume/cancel, RootCause scope derived server-side, `jarvis_missions_v1` created lazily and idempotently; no Workspace 002 changes). The owner dashboard over it is still open.
 2. Implement a credential-free isolated executor with resource, model-spend and network bounds. Its authoritative lookup must return authenticated evidence and immutable candidate references. An ambiguous start is not retried; lookup and confirmed stop reconcile it.
 3. Verify candidate path/diff, named acceptance checks and independent review outside candidate execution. Store full evidence by digest in durable storage, and verify the digest before returning trusted reports. Do not accept evidence flags from models or clients. Test/review must refer to the same immutable candidate. Inspection-only missions are not a software release.
 4. Wire the scheduler and owner pause/cancel controls with durable leases, and prove restart/recovery on staging.

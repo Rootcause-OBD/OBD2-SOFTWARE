@@ -804,6 +804,58 @@ test('a verify job’s approved edits are applied into the tree streamed to the 
   assert.equal((await readFile(join(out,'keep.txt'),'utf8')).trim(),'unchanged');
 });
 
+test('mission API: owner can create, list, get and control missions; scope is server-derived', async t => {
+  const {env, db} = await environment(t);
+  const ownerReq=(method,path,b)=>new Request(base+path,{method,headers:{'Content-Type':'application/json',Origin:base,'X-Jarvis-Request':'1',Cookie:'__Host-jarvis=owner-session'},...(b!==undefined?{body:JSON.stringify(b)}:{})});
+  const steps=[{kind:'inspect',task:'Inspect the module'},{kind:'patch',task:'Draft a fix'},{kind:'test',task:'Run tests'},{kind:'review',task:'Review'}];
+  // Create: owner/workspace in the body are ignored — scope comes from the session.
+  const createRes=await route(ownerReq('POST','/api/missions',{objective:'Improve diagnostics',steps,owner:'attacker@example.com',workspace:'workspace-002'}),env);
+  assert.equal(createRes.status,201);
+  const created=await createRes.json();
+  assert.equal(created.status,'queued');
+  assert.equal(created.steps.length,4);
+  assert.ok(/^[a-z0-9-]{8,80}$/.test(created.id));
+  assert.equal(created.active,null);
+  // The stored row is owned by the session owner and the fixed workspace, not the body.
+  const row=db.prepare('SELECT owner,workspace FROM jarvis_missions_v1 WHERE id=?').get(created.id);
+  assert.equal(row.owner,'jackbradley669@gmail.com');
+  assert.equal(row.workspace,'rootcause');
+  // The active-slice lease key is never exposed by the API.
+  assert.ok(!JSON.stringify(created).includes('lease'));
+  // List and get.
+  const listed=await(await route(ownerReq('GET','/api/missions'),env)).json();
+  assert.equal(listed.missions.length,1);
+  assert.equal(listed.missions[0].id,created.id);
+  assert.equal((await(await route(ownerReq('GET','/api/missions/'+created.id),env)).json()).id,created.id);
+  // Owner controls: pause -> resume -> cancel.
+  assert.equal((await(await route(ownerReq('POST','/api/missions/'+created.id+'/control',{action:'pause'}),env)).json()).status,'paused');
+  assert.equal((await(await route(ownerReq('POST','/api/missions/'+created.id+'/control',{action:'resume'}),env)).json()).status,'queued');
+  assert.equal((await(await route(ownerReq('POST','/api/missions/'+created.id+'/control',{action:'cancel'}),env)).json()).status,'cancelled');
+  // A terminal mission cannot be controlled again.
+  await assert.rejects(route(ownerReq('POST','/api/missions/'+created.id+'/control',{action:'pause'}),env),e=>e.status===409);
+  // An unknown control action is a 400.
+  const second=await(await route(ownerReq('POST','/api/missions',{objective:'Second',steps}),env)).json();
+  await assert.rejects(route(ownerReq('POST','/api/missions/'+second.id+'/control',{action:'deploy'}),env),e=>e.status===400);
+});
+
+test('mission API rejects invalid missions, requires auth, and isolates scope', async t => {
+  const {env, db} = await environment(t);
+  const ownerReq=(method,path,b)=>new Request(base+path,{method,headers:{'Content-Type':'application/json',Origin:base,'X-Jarvis-Request':'1',Cookie:'__Host-jarvis=owner-session'},...(b!==undefined?{body:JSON.stringify(b)}:{})});
+  // Unauthenticated access is refused before any mission handler runs.
+  await assert.rejects(route(new Request(base+'/api/missions',{method:'GET'}),env),e=>e.status===401);
+  // Invalid input is a 400 (not a 500): a patch with no later test/review, and a missing objective.
+  await assert.rejects(route(ownerReq('POST','/api/missions',{objective:'Bad',steps:[{kind:'patch',task:'Edit'}]}),env),e=>e.status===400);
+  await assert.rejects(route(ownerReq('POST','/api/missions',{steps:[{kind:'inspect',task:'Look'}]}),env),e=>e.status===400);
+  // Create one mission as this owner (also lazily creates the table).
+  const mine=await(await route(ownerReq('POST','/api/missions',{objective:'Mine',steps:[{kind:'inspect',task:'Look'}]}),env)).json();
+  // A mission owned by someone else must be invisible to this owner and not gettable.
+  db.prepare('INSERT INTO jarvis_missions_v1 (id,owner,workspace,revision,state) VALUES (?,?,?,?,?)').run('other-owner-mission','someone-else@example.com','rootcause',0,'{}');
+  const listed=await(await route(ownerReq('GET','/api/missions'),env)).json();
+  assert.equal(listed.missions.length,1);
+  assert.equal(listed.missions[0].id,mine.id);
+  await assert.rejects(route(ownerReq('GET','/api/missions/other-owner-mission'),env),e=>e.status===404);
+});
+
 test('staging Worker and its fresh schema are isolated, authenticated, and disabled by default', async t => {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
