@@ -1,13 +1,15 @@
 import {spawn} from 'node:child_process';
-import {readFile, writeFile, mkdir, lstat, realpath, unlink, copyFile} from 'node:fs/promises';
-import {resolve, dirname, relative, isAbsolute} from 'node:path';
+import {readFile, writeFile, copyFile} from 'node:fs/promises';
+import {resolve, dirname} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {projectPath} from './project-path.mjs';
 import {runGstack} from './gstack-agent.mjs';
 import {GSTACK} from './gstack-catalog.mjs';
+import {applyText, applyEdits, safePath} from './apply-edits.mjs';
+// Re-exported so existing importers (and tests) keep a single entry point.
+export {applyText, applyEdits, safePath};
 
 const ORIGIN = 'https://jarvis-rootcause.rootcause669.workers.dev';
-const REPO = 'fadedyouth987/OBD2-SOFTWARE';
+const REPO = 'Rootcause-OBD/OBD2-SOFTWARE';
 const profiles = {
   smoke: [['node', ['--test', 'tools/jarvis-cloudflare/tests/project.test.mjs']]],
   agent: [['node', ['--test', 'tools/jarvis-cloudflare/tests/project.test.mjs']]],
@@ -41,54 +43,6 @@ const profiles = {
     ['node', ['--test', 'tools/jarvis-cloudflare/tests/project.test.mjs']],
   ],
 };
-
-export function applyText(original, edit) {
-  if (edit.create) {
-    if (original !== null || edit.find !== '' || edit.delete) throw Error('New file already exists or invalid creation.');
-    return edit.replace;
-  }
-  if (original === null || !edit.find) throw Error('File or original text is missing.');
-  if (edit.delete) {
-    if (edit.find !== original || edit.replace !== '') throw Error('Deletion must match the entire current file.');
-    return null;
-  }
-  const at = original.indexOf(edit.find);
-  if (at < 0 || original.indexOf(edit.find, at + 1) !== -1) throw Error('Original text must occur exactly once.');
-  return original.slice(0, at) + edit.replace + original.slice(at + edit.find.length);
-}
-
-export async function safePath(root, path) {
-  if (!projectPath(path)) throw Error('Unsupported repository path.');
-  const base = await realpath(root), target = resolve(base, path);
-  const rel = relative(base, target);
-  if (!rel || rel.startsWith('..') || isAbsolute(rel)) throw Error('Path escapes the repository.');
-  let part = base;
-  for (const segment of path.split('/')) {
-    part = resolve(part, segment);
-    let info;
-    try { info = await lstat(part); } catch (e) { if (e.code === 'ENOENT') continue; throw e; }
-    if (info.isSymbolicLink()) throw Error('Repository symlinks cannot be edited.');
-  }
-  return target;
-}
-
-export async function applyEdits(root, edits) {
-  // Validate every edit before writing any file, including repeated edits to one file.
-  const planned = new Map();
-  for (const edit of edits) {
-    const target = await safePath(root, edit.path);
-    let original = planned.get(target);
-    if (!planned.has(target)) {
-      try { original = await readFile(target, 'utf8'); }
-      catch (e) { if (e.code !== 'ENOENT') throw e; original = null; }
-    }
-    planned.set(target, applyText(original, edit));
-  }
-  for (const [target, content] of planned) {
-    if (content === null) await unlink(target);
-    else { await mkdir(dirname(target), {recursive: true}); await writeFile(target, content, 'utf8'); }
-  }
-}
 
 export function run(command, args, {cwd, capture = false, captureError = false, timeout = 35 * 60 * 1000} = {}) {
   return new Promise((accept, reject) => {
@@ -201,7 +155,7 @@ async function execute() {
       await must('git', ['push', 'origin', 'HEAD:refs/heads/' + branch], {cwd: root});
       const commit_sha = await must('git', ['rev-parse', 'HEAD'], {cwd: root, capture: true});
       const pr = await run('gh', ['pr', 'create', '--repo', REPO, '--base', 'main', '--head', branch, '--draft', '--title', job.title, '--body', 'Owner-requested Jarvis job ' + job.id + '. Checks passed in the linked Actions run.'], {cwd: root, capture: true});
-      const pr_url = pr.code === 0 && /^https:\/\/github\.com\/fadedyouth987\/OBD2-SOFTWARE\/pull\/\d+$/.test(pr.output) ? pr.output : undefined;
+      const pr_url = pr.code === 0 && /^https:\/\/github\.com\/Rootcause-OBD\/OBD2-SOFTWARE\/pull\/\d+$/.test(pr.output) ? pr.output : undefined;
       result = {...result, status: 'published', branch, commit_sha, ...(pr_url ? {pr_url} : {}), summary: 'Changes committed and pushed to ' + branch + '. All selected checks passed.' + (pr_url ? ' Draft pull request created.' : ' Pull request creation was unavailable; the branch is ready to review.')};
     } else if(job.kind!=='gstack')result = {...result, status: 'passed', summary: job.kind === 'command' ? 'Owner project command exited successfully. See Actions logs for output.' : 'All selected checks passed.'};
   } catch (e) {

@@ -452,6 +452,35 @@ def test_abort_then_cannot_fetch_token(client: TestClient):
         assert tok.status_code == 409
 
 
+def test_abort_reason_is_kept_on_the_immo_audit(client: TestClient):
+    _require_db()
+    from app.db.models import ImmoAuditEntry
+    from app.db.session import tenant_session
+
+    with flags(immo=True):
+        token, job = _ready_job(client)
+        sid = job["session_id"]
+        aborted = client.post(
+            f"/api/v1/immo/sessions/{sid}/abort",
+            headers=_auth(token),
+            json={"reason": "Extended session refused:\nNRC 0x22"},
+        )
+        assert aborted.status_code == 200, aborted.text
+        tenant = client.get("/api/v1/auth/me", headers=_auth(token)).json()["workspace"]
+        with tenant_session(uuid.UUID(tenant["tenant_id"])) as s:
+            row = (
+                s.query(ImmoAuditEntry)
+                .filter(ImmoAuditEntry.session_id == uuid.UUID(sid))
+                .filter(ImmoAuditEntry.event == "aborted")
+                .one()
+            )
+            assert row.detail == "aborted: Extended session refused: NRC 0x22"
+        too_long = client.post(
+            f"/api/v1/immo/sessions/{sid}/abort", headers=_auth(token), json={"reason": "x" * 201}
+        )
+        assert too_long.status_code == 422
+
+
 def test_eligibility_reports_each_gate_and_profiles_follow_the_flag(client: TestClient):
     _require_db()
     sess = _dev_session(client)

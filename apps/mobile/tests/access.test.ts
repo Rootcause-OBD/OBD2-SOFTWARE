@@ -25,9 +25,17 @@ describe("plan matrix: every app feature for every plan matches plan_features.js
 });
 
 describe("plan rules people will notice", () => {
-  it("locks recording for Community and names Mobile as the cheapest plan that has it", () => {
-    expect(access("MOBILE_RECORDING", me("COMMUNITY"))).toEqual({ state: "locked", unlockWith: "Mobile" });
-    expect(cheapestPlanFor("MOBILE_RECORDING")).toBe("Mobile");
+  it("locks recording for Community and names the cheapest plan on sale that has it", () => {
+    // The Mobile plan isn't sold yet (PLAN_MOBILE_ENABLED off): point to Pro.
+    expect(access("MOBILE_RECORDING", me("COMMUNITY"))).toEqual({ state: "locked", unlockWith: "Pro" });
+    expect(access("MOBILE_RECORDING", null)).toEqual({ state: "locked", unlockWith: "Pro" });
+    expect(cheapestPlanFor("MOBILE_RECORDING")).toBe("Pro");
+    // Once the server offers it, Mobile is the cheapest.
+    const offered: Tier[] = ["COMMUNITY", "MOBILE", "PRO", "WORKSHOP", "FLEET"];
+    expect(access("MOBILE_RECORDING", { ...me("COMMUNITY"), offered_tiers: offered })).toEqual({
+      state: "locked",
+      unlockWith: "Mobile",
+    });
   });
 
   it("gives Community customer reports, the same as on the web", () => {

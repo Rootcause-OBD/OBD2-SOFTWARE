@@ -13,6 +13,7 @@ import { api, ApiError, type ServiceFunction, type ServiceFunctionList } from "@
 import { hexId, nrcText } from "@obd2/core/diag";
 import { EdgeRequestError } from "@/lib/edge-client";
 import { featureAccess } from "@/lib/entitlements";
+import { confirmSessionExit } from "@/lib/service-session";
 
 type Phase =
   | { kind: "idle" }
@@ -85,13 +86,12 @@ export default function ServicePage() {
   const exitSession = useCallback(
     async (fn: ServiceFunction) => {
       stopKeepAlive();
-      try {
-        await plain(fn, fn.procedure!.exit_session_hex);
-      } catch {
-        /* the session times out back to default on its own */
-      }
+      const p = fn.procedure!;
+      return confirmSessionExit(() => edge.diag({
+        tx: p.tx_id, rx: p.rx_id, protocol: "UDS", payloadHex: p.exit_session_hex,
+      }));
     },
-    [plain],
+    [edge],
   );
 
   const stepFor = (fn: ServiceFunction, hex: string, label: string): GatedStep => ({
@@ -124,8 +124,8 @@ export default function ServicePage() {
     const via = fn.source ? ` (${fn.source.name} ${fn.source.source_ref} v${fn.source.version})` : "";
     const [res] = await run([stepFor(fn, p.start_hex, `${fn.name}: start${via}`)], `${fn.name} on ${p.module}`);
     if (!res?.ok) {
-      await exitSession(fn);
-      setConfirmError(res?.message ?? "Not started.");
+      const exit = await exitSession(fn);
+      setConfirmError(`${res?.message ?? "Not started."}${exit.ok ? "" : ` ${exit.message}`}`);
       setPhase({ kind: "idle" });
       return;
     }
@@ -135,8 +135,8 @@ export default function ServicePage() {
       return;
     }
     setPhase({ kind: "exiting", fn });
-    await exitSession(fn);
-    setPhase({ kind: "done", fn, ok: true, message: `${fn.name} completed: ${p.module} accepted the request.` });
+    const exit = await exitSession(fn);
+    setPhase({ kind: "done", fn, ok: exit.ok, message: `${fn.name}: ${p.module} accepted the start request. ${exit.message}` });
   };
 
   const stop = async (fn: ServiceFunction) => {
@@ -149,7 +149,7 @@ export default function ServicePage() {
         const [res] = await run([stepFor(fn, p.stop_hex, `${fn.name}: stop`)], `Stop ${fn.name} on ${p.module}`);
         if (!res?.ok) {
           ok = false;
-          message = `Stop was refused (${res?.message}). Leaving the extended session instead, which ends it on most modules.`;
+          message = `Stop was refused (${res?.message}).`;
         }
       } else {
         try {
@@ -161,19 +161,20 @@ export default function ServicePage() {
       }
     }
     setPhase({ kind: "exiting", fn });
-    await exitSession(fn);
-    void record([
-      {
-        seq: Date.now() * 10,
-        at: new Date().toISOString(),
-        ecu: `${p.module} ${hexId(p.tx_id)}`,
-        service: "UDS 0x10",
-        tier: "A",
-        outcome: "response",
-        detail: `${fn.name}: returned to default session`,
-      },
-    ]);
-    setPhase({ kind: "done", fn, ok, message });
+    const exit = await exitSession(fn);
+    void record([{
+      seq: Date.now() * 10,
+      at: new Date().toISOString(),
+      ecu: `${p.module} ${hexId(p.tx_id)}`,
+      service: "UDS 0x10",
+      tier: "A",
+      outcome: exit.outcome,
+      nrc: exit.nrc,
+      detail: `${fn.name}: ${exit.message}`,
+    }]);
+    // Returning to default is the stop request for some verified procedures.
+    if (p.stop_hex === p.exit_session_hex) message = `${fn.name}:`;
+    setPhase({ kind: "done", fn, ok: ok && exit.ok, message: `${message} ${exit.message}` });
   };
 
   if (!job) return null;
@@ -242,7 +243,7 @@ export default function ServicePage() {
               </div>
             );
           })()}
-          <p className="mt-2 text-sm text-muted">Stay with the vehicle. Press Stop at any time; the module is returned to its default session.</p>
+          <p className="mt-2 text-sm text-muted">Stay with the vehicle. Press Stop to request the default session, then check the module response.</p>
         </Card>
       ) : null}
       {phase.kind === "done" ? (

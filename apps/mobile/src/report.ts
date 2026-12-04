@@ -37,7 +37,13 @@ export function reportHtml(input: {
           .map((m) => `<li>${esc(m.name)}: ${m.state === "complete" ? "complete" : "not ready"}</li>`)
           .join("")}</ul>`
       : "<p>Readiness not available.</p>";
-  const ai = diagnosis?.summary ? `<h2>Diagnosis</h2><p>${esc(diagnosis.summary)}</p>` : "";
+  const causes = (diagnosis?.ranked_causes ?? [])
+    .map((c) => `<li><strong>${esc(c.dtc)}</strong> (${esc(String(c.confidence_band).toLowerCase())} confidence): ${esc(c.hypothesis)}</li>`)
+    .join("");
+  const ai =
+    diagnosis && (diagnosis.summary || causes)
+      ? `<h2>Diagnosis</h2>${diagnosis.summary ? `<p>${esc(diagnosis.summary)}</p>` : ""}${causes ? `<ul>${causes}</ul>` : ""}`
+      : "";
   return `<!doctype html><html><head><meta charset="utf-8"><style>
 body{font-family:-apple-system,Roboto,sans-serif;color:#111;margin:32px}
 h1{font-size:22px}h2{font-size:17px;margin-top:24px}

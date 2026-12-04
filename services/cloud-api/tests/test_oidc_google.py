@@ -69,6 +69,9 @@ def google(monkeypatch):
     monkeypatch.setenv("GOOGLE_CLIENT_ID", GOOGLE_CLIENT)
     monkeypatch.setenv("GOOGLE_CLIENT_SECRET", GOOGLE_SECRET)
     monkeypatch.setenv("PUBLIC_APP_URL", "https://app.example.com")
+    # A developer's root .env may set an explicit callback; these tests check
+    # the default built from PUBLIC_APP_URL.
+    monkeypatch.setenv("OIDC_REDIRECT_URI", "")
     get_settings.cache_clear()
     fake = FakeGoogle()
     oidc.set_http_for_tests(lambda: httpx.Client(transport=httpx.MockTransport(fake.handler)))

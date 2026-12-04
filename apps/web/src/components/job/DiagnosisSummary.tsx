@@ -1,8 +1,8 @@
 "use client";
 
-import { Badge, ButtonLink, Card, EmptyState, type Tone } from "@/components/ui";
+import { Badge, Banner, ButtonLink, Card, EmptyState, type Tone } from "@/components/ui";
 import { useJob } from "@/context/job";
-import { engineView } from "@/lib/analysis";
+import { diagnosticCodes, diagnosisCauses, diagnosisIsStale, engineView, PREVIOUS_DIAGNOSIS_NOTE } from "@/lib/analysis";
 import { formatDateTime } from "@/lib/format";
 
 export const BAND_TONE: Record<string, Tone> = { HIGH: "ok", MEDIUM: "warn", LOW: "neutral" };
@@ -11,7 +11,9 @@ export function DiagnosisSummary() {
   const { job } = useJob();
   if (!job) return null;
   const d = job.diagnosis;
-  const top = d?.result.ranked_causes?.[0];
+  const causes = diagnosisCauses(d);
+  const top = causes[0];
+  const stale = diagnosisIsStale(d, job.dtcs.map((dtc) => dtc.code), job.vehicle_profile);
   return (
     <Card
       title="Root cause"
@@ -24,6 +26,7 @@ export function DiagnosisSummary() {
         </EmptyState>
       ) : top ? (
         <div className="space-y-2 text-sm">
+          {stale ? <Banner tone="info">{PREVIOUS_DIAGNOSIS_NOTE}</Banner> : null}
           <p className="flex flex-wrap items-center gap-2 text-xs text-muted">
             <Badge tone={engineView(d.result).tone}>{engineView(d.result).label}</Badge>
             {engineView(d.result).fallback ?? (d.result.quota_charged ? "Counted against this month's AI quota." : null)}
@@ -33,12 +36,12 @@ export function DiagnosisSummary() {
             <Badge tone={BAND_TONE[top.confidence_band] ?? "neutral"}>{top.confidence_band} confidence</Badge>
           </p>
           <p>{top.hypothesis}</p>
-          {d.result.ranked_causes.length > 1 ? (
-            <p className="text-xs text-muted">+{d.result.ranked_causes.length - 1} more in Copilot</p>
+          {causes.length > 1 ? (
+            <p className="text-xs text-muted">+{causes.length - 1} more in Copilot</p>
           ) : null}
         </div>
       ) : (
-        <p className="text-sm text-muted">No ranked causes were returned.</p>
+        <p className="text-sm text-muted">{diagnosticCodes(d.dtcs).length ? "No ranked causes were returned." : "No fault codes were supplied. This does not establish that the vehicle is fault-free."}</p>
       )}
     </Card>
   );

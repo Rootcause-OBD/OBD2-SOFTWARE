@@ -330,6 +330,16 @@ async fn audit_is_pushed_on_connect() {
     assert_eq!(a["rule_id"], "audit.consistent", "{a}");
     assert_eq!(a["severity"], "INFO");
     assert_eq!(a["evidence_json"]["modules"].as_array().unwrap().len(), 3);
+    // "Not recently cleared" is a claim; make it only with the distance in hand.
+    let known = !a["evidence_json"]["distance_since_clear_km"].is_null();
+    assert_eq!(
+        a["title"]
+            .as_str()
+            .unwrap()
+            .contains("not recently cleared"),
+        known,
+        "{a}"
+    );
 }
 
 #[tokio::test]

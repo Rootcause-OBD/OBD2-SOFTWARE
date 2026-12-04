@@ -27,14 +27,26 @@ export interface Job {
   id: string;
   vehicle_label: string | null;
   status: string;
-  created_at: string;
+  started_at: string | null;
+}
+
+/** POST /api/v1/diagnose/{job} (the same shape the web Copilot shows). */
+export interface RankedCause {
+  dtc: string;
+  confidence_band: "HIGH" | "MEDIUM" | "LOW" | string;
+  hypothesis: string;
+  multimeter_test?: string;
 }
 
 export interface Diagnosis {
-  summary?: string;
-  likely_causes?: { title: string; confidence?: string; explanation?: string }[];
-  next_checks?: string[];
-  [key: string]: unknown;
+  /** Model-written overview; null when the built-in rules answered. */
+  summary?: string | null;
+  ranked_causes: RankedCause[];
+  /** "Built-in rules" or the model's label. */
+  analysis_label?: string;
+  /** Why the rules answered instead of the model, in plain English. */
+  fallback_text?: string | null;
+  quota_charged?: boolean;
 }
 
 export class Api {

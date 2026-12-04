@@ -4,7 +4,7 @@
 #   - pgvector >= 0.8.0 (eng review contract assumption for iterative index scans, A-ENG-7)
 #   - neo4j healthy, with APOC loaded
 #   - redis answers PING
-#   - the S3 trace bucket exists
+#   - the S3 trace bucket exists, and the S3 API accepts a PUT, GET and DELETE in it
 # Usage: scripts/infra-gate.sh [--down]   (--down tears everything down afterwards)
 set -euo pipefail
 
@@ -51,6 +51,10 @@ BUCKETS=$("${COMPOSE[@]}" run --rm --no-deps --entrypoint /bin/sh s3-init -c \
 echo "$BUCKETS"
 grep -q -- "$BUCKET" <<<"$BUCKETS" || fail "bucket $BUCKET not found"
 
-echo "GATE PASS: postgres (timescaledb, vector $VEC), neo4j (apoc), redis, s3 bucket $BUCKET"
+echo "== S3 API (upload, download, delete)"
+scripts/s3-roundtrip.sh 90 || {
+  "${COMPOSE[@]}" logs --tail=100 s3; fail "the S3 API refused an upload (logs above)"; }
+
+echo "GATE PASS: postgres (timescaledb, vector $VEC), neo4j (apoc), redis, s3 bucket $BUCKET (round trip ok)"
 
 if [ "${1:-}" = "--down" ]; then "${COMPOSE[@]}" down -v; fi

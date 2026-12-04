@@ -1,4 +1,24 @@
-import type { AnalysisInfo } from "@/lib/api";
+import type { AnalysisInfo, Diagnosis } from "@/lib/api";
+
+export const PREVIOUS_DIAGNOSIS_NOTE =
+  "The saved diagnosis is from different fault codes or vehicle details. Review it as a previous result.";
+
+/** P0000 means no fault code; preserve numeric manufacturer codes such as 42. */
+export function diagnosticCodes(codes: string[]): string[] {
+  return [...new Set(codes.map((code) => code.trim().toUpperCase()).filter((code) => code && code !== "P0000"))];
+}
+
+/** Older saved runs may contain a fabricated P0000 cause; it is never fault evidence. */
+export function diagnosisCauses(diagnosis: Diagnosis | null) {
+  const supplied = new Set(diagnosticCodes(diagnosis?.dtcs ?? []));
+  return diagnosis?.result.ranked_causes.filter((cause) => supplied.has(cause.dtc.trim().toUpperCase())) ?? [];
+}
+
+export function diagnosisIsStale(diagnosis: Diagnosis | null, codes: string[], profile: string | null): boolean {
+  if (!diagnosis) return false;
+  return diagnosis.vehicle_profile !== (profile ?? "generic_obd2_uds") ||
+    diagnosticCodes(diagnosis.dtcs).sort().join(",") !== diagnosticCodes(codes).sort().join(",");
+}
 
 export interface EngineView {
   /** Badge text: "AI model" or "Built-in rules". */

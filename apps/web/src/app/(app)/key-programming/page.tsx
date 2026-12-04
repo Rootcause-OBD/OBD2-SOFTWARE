@@ -104,11 +104,13 @@ export default function KeyProgrammingPage() {
 
   const abort = async (id: string, reason: string) => {
     setBusy("abort");
+    let failed: string | null = null;
     try {
-      await api(`/api/v1/immo/sessions/${id}/abort`, { token, body: {} });
+      // The reason goes on the immobilizer audit trail.
+      await api(`/api/v1/immo/sessions/${id}/abort`, { token, body: { reason: reason.slice(0, 200) } });
     } catch (e) {
       // 409 means it already ended; anything else is shown.
-      if (!(e instanceof ApiError && e.status === 409)) setError(errText(e));
+      if (!(e instanceof ApiError && e.status === 409)) failed = errText(e);
     }
     if (connected && adapterId) {
       // Ending the vehicle session makes the daemon drop the immo lease (no silent resume).
@@ -120,7 +122,13 @@ export default function KeyProgrammingPage() {
     setAuthId(null);
     setStep("vehicle");
     setBusy(null);
-    setError(reason ? `Session aborted: ${reason}` : null);
+    setError(
+      failed
+        ? `Couldn't end the session on the server (${failed}). It expires on its own within 30 minutes.${reason ? ` Stopped because: ${reason}` : ""}`
+        : reason
+          ? `Session aborted: ${reason}`
+          : null,
+    );
   };
 
   const readVin = async () => {
@@ -306,7 +314,7 @@ export default function KeyProgrammingPage() {
       </ol>
       {error ? <Banner tone="danger">{error}</Banner> : null}
 
-      <div className="mt-4 grid gap-4 xl:grid-cols-[1.6fr_1fr]">
+      <div className="mt-4 grid grid-cols-1 gap-4 xl:grid-cols-[1.6fr_1fr]">
         <div className="space-y-4">
           {step === "vehicle" ? (
             <Card title="1. Vehicle" subtitle="Connect the adapter, read the VIN, and fit a battery maintainer.">

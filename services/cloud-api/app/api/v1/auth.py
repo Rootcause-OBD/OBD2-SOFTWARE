@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import os
+import re
 from datetime import UTC, datetime, timedelta
 from typing import Annotated
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, HTTPException, Query, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session as OrmSession
 
@@ -20,7 +21,13 @@ from app.observability.metrics import inc
 from app.services import oidc
 from app.services.aasra import default_verifier
 from app.services.accreditation import is_platform_admin
-from app.services.billing import entitlement_for, maybe_expire_grace, schematic_pages_used
+from app.services.billing import (
+    entitlement_for,
+    maybe_expire_grace,
+    offered_tiers,
+    tier_rank,
+    usage_this_period,
+)
 from app.services.flags import immo_feature_enabled
 from app.services.identity import (
     IdentityError,
@@ -53,10 +60,28 @@ class LeaseRequest(BaseModel):
     aasra_verified: bool | None = None
 
 
+# A web origin: scheme, host and optional port, nothing else. The edge daemon
+# compares the token's origin with the connection's Origin header byte for byte,
+# so a path, query or odd casing would only make a token that never works.
+_ORIGIN = re.compile(
+    r"https?://(\[[0-9a-f:.]+\]|[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?)(:(?P<port>[0-9]{1,5}))?"
+)
+
+
 class PairingRequest(BaseModel):
-    origin: str
+    origin: str = Field(max_length=270)
     tenant_id: str | None = None
     user_id: str | None = None
+
+    @field_validator("origin")
+    @classmethod
+    def _web_origin(cls, value: str) -> str:
+        m = _ORIGIN.fullmatch(value)
+        if not m:
+            raise ValueError("origin must be a web origin such as https://app.example.com")
+        if m.group("port") is not None and not 0 < int(m.group("port")) < 65536:
+            raise ValueError("origin port is out of range")
+        return value
 
 
 class DevSessionRequest(BaseModel):
@@ -487,9 +512,10 @@ def me(principal: RequirePrincipal) -> dict:
             raise HTTPException(status_code=401, detail="Unknown tenant")
         maybe_expire_grace(session, tenant)
         ent = entitlement_for(tenant)
+        ai_used, pages_used = usage_this_period(tenant)
         usage = {
-            "ai_diagnoses_used": int(tenant.ai_diagnoses_used or 0),
-            "schematic_pages_used": schematic_pages_used(session, principal.tenant_id),
+            "ai_diagnoses_used": ai_used,
+            "schematic_pages_used": pages_used,
             "quota_period_start": (
                 tenant.ai_quota_period_start.isoformat() if tenant.ai_quota_period_start else None
             ),
@@ -513,6 +539,8 @@ def me(principal: RequirePrincipal) -> dict:
         "workspaces": _workspace_list(principal.user_id),
         "entitlements": ent,
         "usage": usage,
+        # Plans this server sells, cheapest first (apps name the plan to upgrade to).
+        "offered_tiers": [t.value for t in sorted(offered_tiers(), key=tier_rank)],
         "immo_feature_enabled": immo_feature_enabled(),
         "platform_admin": is_platform_admin(principal.user_id),
         "dev_login_enabled": _dev_login_enabled(),

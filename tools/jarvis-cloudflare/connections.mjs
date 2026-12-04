@@ -1,11 +1,11 @@
 import {EXTRA_IDS,extraConfig,inspectExtra} from './business-connections.mjs';
 import {inspectOllama} from './model.mjs';
-import {MODEL} from './catalog.mjs';
+import {MODEL,isModelId} from './catalog.mjs';
 export const IDS=['ollama','cloudflare','neon','linear','resend',...EXTRA_IDS];
 const fail=(status,message)=>{throw Object.assign(new Error(message),{status})};
 const label=x=>String(x??'').replace(/[\u0000-\u001f\u007f]/g,' ').slice(0,160);
-export function configFor(id,value){if(id==='ollama')return {model:MODEL};if(EXTRA_IDS.includes(id))return extraConfig(id,value);if(!IDS.includes(id))fail(400,'Unsupported connection.');if(id==='cloudflare')return {account:'1b9ba67df90672e56eef56837ee8d176'};const v=String(value??'').trim();if(id==='neon'?!/^[a-z0-9][a-z0-9-]{2,79}$/.test(v):!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(v))fail(400,'Enter the exact authorized resource ID.');return {resource:v};}
-export async function inspectConnection(id,cfg,secret,request=fetch){if(id==='ollama')return inspectOllama(secret,request);if(EXTRA_IDS.includes(id))return inspectExtra(id,cfg,secret,request);if(typeof secret!=='string'||!secret.trim()||secret.length>1000||/[\r\n]/.test(secret))fail(400,'Scoped credential required.');cfg=configFor(id,cfg?.resource);let url,opts={method:'GET',headers:{Authorization:'Bearer '+secret,Accept:'application/json'},redirect:'manual',signal:AbortSignal.timeout(12000)};
+export function configFor(id,value){if(id==='ollama')return {model:isModelId(value)?value:MODEL};if(EXTRA_IDS.includes(id))return extraConfig(id,value);if(!IDS.includes(id))fail(400,'Unsupported connection.');if(id==='cloudflare')return {account:'1b9ba67df90672e56eef56837ee8d176'};const v=String(value??'').trim();if(id==='neon'?!/^[a-z0-9][a-z0-9-]{2,79}$/.test(v):!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(v))fail(400,'Enter the exact authorized resource ID.');return {resource:v};}
+export async function inspectConnection(id,cfg,secret,request=fetch){if(id==='ollama')return inspectOllama(secret,request,cfg?.model);if(EXTRA_IDS.includes(id))return inspectExtra(id,cfg,secret,request);if(typeof secret!=='string'||!secret.trim()||secret.length>1000||/[\r\n]/.test(secret))fail(400,'Scoped credential required.');cfg=configFor(id,cfg?.resource);let url,opts={method:'GET',headers:{Authorization:'Bearer '+secret,Accept:'application/json'},redirect:'manual',signal:AbortSignal.timeout(12000)};
 if(id==='cloudflare')url='https://api.cloudflare.com/client/v4/accounts/'+cfg.account+'/workers/scripts';
 if(id==='neon')url='https://console.neon.tech/api/v2/projects/'+encodeURIComponent(cfg.resource);
 if(id==='resend')url='https://api.resend.com/domains/'+encodeURIComponent(cfg.resource);

@@ -27,6 +27,16 @@ ENGINE_RULES = "rules"
 ENGINE_LLM = "llm"
 RULES_LABEL = "Built-in rules"
 BANDS = ("HIGH", "MEDIUM", "LOW")
+NO_FAULT_EVIDENCE = (
+    "No fault codes were supplied. This does not establish that the vehicle is fault-free. "
+    "Review scan completeness and symptoms before drawing a conclusion."
+)
+
+
+def normalize_diagnostic_codes(dtcs: list[str]) -> list[str]:
+    """Preserve genuine code order, including legacy numeric codes; ignore no-fault markers."""
+    codes = (code.strip().upper() for code in dtcs)
+    return list(dict.fromkeys(code for code in codes if code and code != "P0000"))
 
 
 def score_to_confidence_band(score: float) -> str:
@@ -78,6 +88,14 @@ def _build_guided_steps(
     ]
 
 
+def case_fits_platform(case: dict[str, Any], platform: dict[str, Any]) -> bool:
+    """Whether a resolved case comes from this kind of vehicle (its VIN's
+    manufacturer code is one of the platform's). Generic OBD-II has none."""
+    wmi = str(case.get("wmi_vds") or "").upper()
+    prefixes = [str(p).upper() for p in platform.get("wmi_prefixes") or [] if p]
+    return bool(wmi) and any(wmi.startswith(p) for p in prefixes)
+
+
 def diagnose_session(
     session_id: str,
     dtcs: list[str],
@@ -88,28 +106,46 @@ def diagnose_session(
     """The rules engine: a ranked diagnosis citing only known graph nodes and real case IDs."""
     platform = get_vehicle_platform(vehicle_profile)
     nodes = shared_graph_nodes or platform["shared_nodes"]
-    cases = matched_cases or []
-    canonical = f"session={session_id} profile={vehicle_profile} dtcs={','.join(sorted(dtcs))}"
-    _embedding = embed_canonical_text(canonical)
+    dtcs = normalize_diagnostic_codes(dtcs)
+    cases = (matched_cases or []) if dtcs else []
+    if dtcs:
+        canonical = f"session={session_id} profile={vehicle_profile} dtcs={','.join(sorted(dtcs))}"
+        _embedding = embed_canonical_text(canonical)
 
     ranked = []
-    for code in dtcs or ["P0000"]:
+    for code in dtcs:
         matching_for_dtc = [
             c for c in cases if code.upper() in [str(d).upper() for d in c.get("dtcs", [])]
         ]
+        # A case from this kind of vehicle is evidence; the same code fixed on a
+        # different make is only a hint. It may be cited, but it must not set
+        # the hypothesis or lift the confidence as if it were this car's fix.
+        same_vehicle = [c for c in matching_for_dtc if case_fits_platform(c, platform)]
+        other_vehicle = [c for c in matching_for_dtc if c not in same_vehicle]
         # Evidence-based score: start low, add for a platform note and each
         # real matching case. Never invent case IDs or a fixed 0.90/0.85/0.64.
         known_note = platform.get("common_dtcs", {}).get(code.upper())
         score = 0.35
         if known_note:
             score += 0.20
-        score += min(0.20 * len(matching_for_dtc), 0.50)
+        score += min(0.20 * len(same_vehicle), 0.50)
+        score += min(0.05 * len(other_vehicle), 0.10)
         band = score_to_confidence_band(score)
-        cited_case_ids = [str(c.get("case_id")) for c in matching_for_dtc if c.get("case_id")]
+        cited_case_ids = [
+            str(c.get("case_id")) for c in same_vehicle + other_vehicle if c.get("case_id")
+        ]
+        own_fix = next((c.get("verified_fix") for c in same_vehicle if c.get("verified_fix")), None)
+        other = next((c for c in other_vehicle if c.get("verified_fix")), None)
         fix_hint = (
-            matching_for_dtc[0].get("verified_fix")
-            if matching_for_dtc and matching_for_dtc[0].get("verified_fix")
-            else known_note
+            own_fix
+            or known_note
+            or (
+                f"Not confirmed for this vehicle. The same code on a "
+                f"{other.get('engine_family') or 'different vehicle'} was fixed by: "
+                f"{other.get('verified_fix')}"
+                if other
+                else None
+            )
             or f"Shared power/ground or bus dependency affecting {code} across {nodes[0]}."
         )
         ranked.append(
@@ -134,7 +170,7 @@ def diagnose_session(
         "mode": "RULES",
         "analysis": ENGINE_RULES,
         "analysis_label": RULES_LABEL,
-        "summary": None,
+        "summary": None if dtcs else NO_FAULT_EVIDENCE,
         "quota_charged": False,
         "embedding_model": EMBEDDING_MODEL,
         "shared_circuit_nodes": nodes,

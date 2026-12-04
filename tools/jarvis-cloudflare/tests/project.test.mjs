@@ -1,3 +1,9 @@
+import {businessReportProviders} from '../business-connections.mjs';
+import stagingPilot from '../pilot.mjs';
+import {oneCheck, sandboxArguments, sourceStream, config as dedicatedConfig} from '../dedicated-smoke.mjs';
+import {execFile as execFileCb, spawn as spawnChild} from 'node:child_process';
+import {promisify as promisifyUtil} from 'node:util';
+import {DEDICATED_STAGING_ORIGIN, DEDICATED_SMOKE_CHECK, DEDICATED_CHECKS, dedicatedCheckCommand} from '../dedicated-policy.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
@@ -9,7 +15,7 @@ import {automaticAllowed} from '../upgrade-policy.mjs';
 import {projectPath} from '../project-path.mjs';
 import {validateEdits, queueJob, claimJob, finishJob, verifyRunnerToken, AUDIENCE, WORKFLOW} from '../runner.mjs';
 import {applyText, applyEdits, safePath, run} from '../action-runner.mjs';
-import {sourceAllowed, codingRequest} from '../coding.mjs';
+import {sourceAllowed, codingRequest, repositoryReviewTools} from '../coding.mjs';
 import {ASSETS} from '../assets.mjs';
 import {menuEntries,filterEntries,slashQuery} from '../slash-menu.mjs';
 import {GSTACK_SCHEMA} from '../gstack-service.mjs';
@@ -18,8 +24,8 @@ import {GSTACK} from '../gstack-catalog.mjs';
 import {findGstackSkill,gstackRequest,normalizeGstackAnswer,validatePlan} from '../gstack-protocol.mjs';
 import {projectTool} from '../project-tools.mjs';
 import {runGstack,redactGstack,boundedGstackContext} from '../gstack-agent.mjs';
-import {ollamaInput,runModel,modelError,modelConfigured,OLLAMA_ENDPOINT} from '../model.mjs';
-import {MODEL} from '../catalog.mjs';
+import {ollamaInput,runModel,modelError,modelConfigured,OLLAMA_ENDPOINT,readOllamaStream,resolveModel} from '../model.mjs';
+import {MODEL,MODELS,isModelId} from '../catalog.mjs';
 
 const SHA = 'a'.repeat(40);
 const base = 'https://jarvis-rootcause.rootcause669.workers.dev';
@@ -33,7 +39,14 @@ async function environment(t, {mode = 'autonomous', paused = 0} = {}) {
     CREATE TABLE code_jobs(id TEXT PRIMARY KEY,title TEXT,kind TEXT,profile TEXT,base_sha TEXT,edits TEXT,status TEXT DEFAULT 'queued',created_at TEXT,started_at TEXT,completed_at TEXT,run_id TEXT,run_attempt TEXT,lease_until INTEGER,summary TEXT DEFAULT '',branch TEXT,pr_url TEXT,commit_sha TEXT,checks TEXT DEFAULT '[]');
     CREATE TABLE upgrade_proposals(id TEXT PRIMARY KEY,title TEXT,payload TEXT,status TEXT,created_at TEXT);
     CREATE TABLE activity(id TEXT,kind TEXT,detail TEXT,created_at TEXT);
-    CREATE TABLE sessions(hash TEXT,expires INTEGER);
+    CREATE TABLE sessions(hash TEXT,expires INTEGER,email TEXT);
+    CREATE TABLE chat_threads(id TEXT PRIMARY KEY,title TEXT,created_at TEXT,updated_at TEXT);
+    CREATE TABLE chat_thread_messages(id TEXT PRIMARY KEY,thread_id TEXT,role TEXT,content TEXT,created_at TEXT);
+    CREATE TABLE chat_work_links(ref TEXT PRIMARY KEY,thread_id TEXT,created_at TEXT);
+    CREATE TABLE llm_daily(day TEXT,kind TEXT,count INTEGER,PRIMARY KEY(day,kind));
+    CREATE TABLE llm_control(key TEXT PRIMARY KEY,value INTEGER);
+    CREATE TABLE skills(id TEXT PRIMARY KEY,title TEXT,content TEXT);
+    CREATE TABLE approvals(id TEXT PRIMARY KEY,title TEXT,status TEXT,created_at TEXT);
     CREATE TABLE limits(key TEXT PRIMARY KEY,count INTEGER,expires INTEGER);
     CREATE TABLE messages(id TEXT,role TEXT,content TEXT,created_at TEXT);
     CREATE TABLE tasks(id TEXT,title TEXT,status TEXT,priority TEXT,created_at TEXT);
@@ -45,7 +58,7 @@ async function environment(t, {mode = 'autonomous', paused = 0} = {}) {
   `);
   db.prepare('INSERT INTO upgrade_control VALUES(1,?,?,?)').run(mode, paused, new Date().toISOString());
   db.exec(GSTACK_SCHEMA);
-  db.prepare('INSERT INTO sessions VALUES(?,?)').run(await digest('owner-session'), Date.now() + 60000);
+  db.prepare('INSERT INTO sessions(hash,expires) VALUES(?,?)').run(await digest('owner-session'), Date.now() + 60000);
   const wrap = (sql, params = []) => ({
     bind(...values) { return wrap(sql, values); },
     async first() { return db.prepare(sql).get(...params) || null; },
@@ -72,7 +85,7 @@ function github(t,modelReply) {
   t.after(() => { globalThis.fetch = previous; });
   globalThis.fetch = async (url,options) => {
     if(url===OLLAMA_ENDPOINT&&modelReply)return Response.json({type:'message',...await modelReply(JSON.parse(options.body),options)});
-    assert.ok(String(url).startsWith('https://api.github.com/repos/fadedyouth987/OBD2-SOFTWARE/'));
+    assert.ok(String(url).startsWith('https://api.github.com/repos/Rootcause-OBD/OBD2-SOFTWARE/'));
     if (String(url).includes('/commits/')) return Response.json({sha: SHA});
     if (String(url).includes('/git/trees/')) return Response.json({tree: [{type: 'blob', path: 'docs/example.md', sha: 'b'.repeat(40), size: 14}]});
     if (String(url).includes('/git/blobs/')) return Response.json({encoding: 'base64', content: btoa('Original text\n')});
@@ -234,7 +247,7 @@ test('invalid or forged runner tokens cannot claim privileged jobs', async () =>
   const jwk = {...await crypto.subtle.exportKey('jwk', publicKey), kid: 'test', alg: 'RS256', use: 'sig'};
   const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url');
   const now = Math.floor(Date.now() / 1000);
-  const claims = {iss: 'https://token.actions.githubusercontent.com', aud: AUDIENCE, iat: now, nbf: now, exp: now + 300, repository: 'fadedyouth987/OBD2-SOFTWARE', repository_id: '1463737570', repository_owner_id: '208262000', ref: 'refs/heads/main', workflow_ref: WORKFLOW, event_name: 'schedule', run_id: '42', run_attempt: '1', workflow_sha: SHA};
+  const claims = {iss: 'https://token.actions.githubusercontent.com', aud: AUDIENCE, iat: now, nbf: now, exp: now + 300, repository: 'Rootcause-OBD/OBD2-SOFTWARE', repository_id: '1463737570', repository_owner_id: '364338788', ref: 'refs/heads/main', workflow_ref: WORKFLOW, event_name: 'schedule', run_id: '42', run_attempt: '1', workflow_sha: SHA};
   async function sign(payload) {
     const input = encode({alg: 'RS256', kid: 'test'}) + '.' + encode(payload);
     const signature = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', privateKey, new TextEncoder().encode(input));
@@ -242,6 +255,8 @@ test('invalid or forged runner tokens cannot claim privileged jobs', async () =>
   }
   assert.equal((await verifyRunnerToken(await sign(claims), {getKeys: async () => [jwk]})).run_id, '42');
   await assert.rejects(verifyRunnerToken(await sign({...claims, repository_id: '1'}), {getKeys: async () => [jwk]}), /not authorized/);
+  await assert.rejects(verifyRunnerToken(await sign({...claims, repository_owner_id: '208262000'}), {getKeys: async () => [jwk]}), /not authorized/);
+  await assert.rejects(verifyRunnerToken(await sign({...claims, repository:'fadedyouth987/OBD2-SOFTWARE'}), {getKeys: async () => [jwk]}), /not authorized/);
   await assert.rejects(verifyRunnerToken(await sign({...claims, ref: 'refs/heads/untrusted'}), {getKeys: async () => [jwk]}), /not authorized/);
   await assert.rejects(verifyRunnerToken(await sign({...claims, exp: now - 1}), {getKeys: async () => [jwk]}), /expired/);
 });
@@ -418,7 +433,8 @@ test('gstack questions use their own workflow budget rather than exhausting ordi
   assert.equal(resumed.status,'queued');
 });
 
-test('Ollama translates parallel tool results and retains its assistant blocks unchanged',async()=>{
+test('Ollama translates parallel tool results and retains its assistant blocks unchanged',async t=>{
+  const {env}=await environment(t);env.OLLAMA_API_KEY='test-only-key';
   const blocks=[{type:'thinking',thinking:'',signature:'opaque-signed-progress'},{type:'tool_use',id:'read1',name:'Read',input:{path:'README.md'}},{type:'tool_use',id:'bash1',name:'Bash',input:{command:'git status --short'}}];
   const answer=normalizeGstackAnswer({content:blocks,stop_reason:'tool_use'});
   assert.equal(answer.calls.length,2);assert.equal(answer.providerContent,blocks);
@@ -427,16 +443,17 @@ test('Ollama translates parallel tool results and retains its assistant blocks u
   assert.deepEqual(input.messages[2].content.map(b=>b.tool_use_id),['read1','bash1']);
   assert.equal(input.tools[0].input_schema.type,'object');assert.equal(input.temperature,undefined);
   assert.deepEqual(input.thinking,{type:'enabled'});assert.equal(input.output_config.effort,'low');
-  const reply=await runModel({OLLAMA_API_KEY:'test-only-key'},{messages:[{role:'user',content:'Hello'}]},async(url,options)=>{const body=JSON.parse(options.body);assert.equal(url,OLLAMA_ENDPOINT);assert.equal(options.headers.Authorization,'Bearer test-only-key');assert.equal(options.redirect,'manual');assert.equal(body.model,'glm-5.3');assert.equal(body.messages[0].role,'user');return Response.json({type:'message',content:[{type:'text',text:'Verified answer'}],stop_reason:'end_turn'});});
+  const reply=await runModel(env,{messages:[{role:'user',content:'Hello'}]},async(url,options)=>{const body=JSON.parse(options.body);assert.equal(url,OLLAMA_ENDPOINT);assert.equal(options.headers.Authorization,'Bearer test-only-key');assert.equal(options.redirect,'manual');assert.equal(body.model,MODEL);assert.equal(body.messages[0].role,'user');return Response.json({type:'message',content:[{type:'text',text:'Verified answer'}],stop_reason:'end_turn'});});
   assert.equal(reply.response,'Verified answer');
 });
 
-test('Ollama never runs a truncated tool action and exposes safe actionable provider errors',async()=>{
+test('Ollama never runs a truncated tool action and exposes safe actionable provider errors',async t=>{
+  const {env}=await environment(t);env.OLLAMA_API_KEY='test-only-key';
   assert.throws(()=>normalizeGstackAnswer({content:[{type:'tool_use',id:'w',name:'Write',input:{path:'a.ts',content:'partial'}}],stop_reason:'max_tokens'}),/response limit/);
   const error=modelError(Error('HTTP 402 insufficient credit secret=do-not-echo'));
   assert.equal(error.status,503);assert.match(error.message,/Ollama Cloud/);assert.doesNotMatch(error.message,/do-not-echo/);
-  await assert.rejects(runModel({OLLAMA_API_KEY:'test-only-key'},{messages:[{role:'user',content:'task'}]},async()=>Response.json({error:{message:'insufficient balance'}})),/credits/);
-  await assert.rejects(runModel({OLLAMA_API_KEY:'test-only-key'},{messages:[{role:'user',content:'task'}]},async()=>Response.json({type:'message',content:[{type:'tool_use',id:'partial',name:'Write',input:{}}],stop_reason:'max_tokens'})),/response limit/);
+  await assert.rejects(runModel(env,{messages:[{role:'user',content:'task'}]},async()=>Response.json({error:{message:'insufficient balance'}})),/credits/);
+  await assert.rejects(runModel(env,{messages:[{role:'user',content:'task'}]},async()=>Response.json({type:'message',content:[{type:'tool_use',id:'partial',name:'Write',input:{}}],stop_reason:'max_tokens'})),/response length limit/);
 });
 
 test('gstack compaction preserves the original task, latest answer and complete tool groups',()=>{
@@ -479,6 +496,45 @@ test('owner can verify, encrypt and remove an Ollama key without exposing it',as
   assert.equal(requests,2);
   await route(ownerRequest('/api/connections/disconnect',{id:'ollama'}),env);assert.equal(await modelConfigured(env),false);
   await assert.rejects(runModel(env,{messages:[{role:'user',content:'Hello'}]}),/Connect your Ollama API key/);assert.equal(requests,2);
+});
+
+test('the owner can select a model, which is validated live and then used for inference',async t=>{
+  const {env,db}=await environment(t);delete env.OLLAMA_API_KEY;env.ENCRYPTION_KEY='ab'.repeat(32);
+  db.prepare('INSERT INTO integrations VALUES(?,?,?,?)').run('ollama','{"model":"kimi-k2.7-code"}',await seal('saved-key',env.ENCRYPTION_KEY),'now');
+  const seen=[];
+  ollama(t,body=>{seen.push(body.model);return Response.json({type:'message',content:[{type:'text',text:'OK'}],stop_reason:'end_turn'});});
+  const ownerRequest=(path,b)=>new Request(base+path,{method:'POST',headers:{'Content-Type':'application/json',Origin:base,'X-Jarvis-Request':'1',Cookie:'__Host-jarvis=owner-session'},body:JSON.stringify(b)});
+  // Default until selected.
+  assert.equal(await resolveModel(env),'kimi-k2.7-code');
+  const chosen=await(await route(ownerRequest('/api/model',{model:'qwen3-coder:480b-cloud'}),env)).json();
+  assert.equal(chosen.model,'qwen3-coder:480b-cloud');assert.equal(chosen.result.verified,true);
+  assert.equal(seen.at(-1),'qwen3-coder:480b-cloud','selection is confirmed by a live check against the chosen model');
+  assert.equal(await resolveModel(env),'qwen3-coder:480b-cloud');
+  // The saved key is untouched and still works; inference now uses the selected model.
+  assert.notEqual(db.prepare("SELECT secret FROM integrations WHERE id='ollama'").get().secret,'');
+  const out=await runModel(env,{messages:[{role:'user',content:'Hi'}]});
+  assert.equal(out.providerModel,'qwen3-coder:480b-cloud');assert.equal(seen.at(-1),'qwen3-coder:480b-cloud');
+  // The selectable catalogue is published, with the default present and labelled.
+  assert.ok(MODELS.some(m=>m.id==='kimi-k2.7-code'&&m.label));assert.ok(MODELS.every(m=>isModelId(m.id)));
+});
+
+test('an unavailable model selection is rejected with a clear error and does not change the active model',async t=>{
+  const {env,db}=await environment(t);delete env.OLLAMA_API_KEY;env.ENCRYPTION_KEY='ab'.repeat(32);
+  db.prepare('INSERT INTO integrations VALUES(?,?,?,?)').run('ollama','{"model":"kimi-k2.7-code"}',await seal('saved-key',env.ENCRYPTION_KEY),'now');
+  ollama(t,()=>new Response('missing-model-secret-detail',{status:404}));
+  const req=new Request(base+'/api/model',{method:'POST',headers:{'Content-Type':'application/json',Origin:base,'X-Jarvis-Request':'1',Cookie:'__Host-jarvis=owner-session'},body:JSON.stringify({model:'qwen3-coder:480b-cloud'})});
+  await assert.rejects(route(req,env),e=>e.status===503&&/Qwen3 Coder/.test(e.message)&&/Model API/.test(e.message)&&!/missing-model-secret-detail/.test(e.message));
+  assert.equal(await resolveModel(env),'kimi-k2.7-code','the failed selection leaves the previous model active');
+  // Selecting a model needs a connected key.
+  db.exec('DELETE FROM integrations');
+  await assert.rejects(route(new Request(base+'/api/model',{method:'POST',headers:{'Content-Type':'application/json',Origin:base,'X-Jarvis-Request':'1',Cookie:'__Host-jarvis=owner-session'},body:JSON.stringify({model:'kimi-k2.7-code'})}),env),e=>e.status===409);
+});
+
+test('a malformed model id is refused before any provider call',async t=>{
+  const {env}=await environment(t);delete env.OLLAMA_API_KEY;env.ENCRYPTION_KEY='ab'.repeat(32);
+  let called=false;ollama(t,()=>{called=true;return Response.json({type:'message',content:[],stop_reason:'end_turn'});});
+  await assert.rejects(route(new Request(base+'/api/model',{method:'POST',headers:{'Content-Type':'application/json',Origin:base,'X-Jarvis-Request':'1',Cookie:'__Host-jarvis=owner-session'},body:JSON.stringify({model:'not a/valid model!!'})}),env),e=>e.status===400);
+  assert.equal(called,false);
 });
 
 test('bad Ollama credentials do not replace an existing encrypted connection',async t=>{
@@ -524,11 +580,12 @@ test('agent task plans persist through progress, chat polling and saved workflow
   const nextClaims={...claims,run_id:'43'};await claimJob(env,nextClaims);assert.deepEqual((await gstackContext(env,nextClaims,{id:next.id})).plan,plan);
 });
 
-test('Ollama bounds provider responses and retains safe authentication and rate-limit errors',async()=>{
-  const input={messages:[{role:'user',content:'Hello'}]},env={OLLAMA_API_KEY:'test-only-key'};
+test('Ollama bounds provider responses and retains safe authentication and rate-limit errors',async t=>{
+  const {env}=await environment(t);env.OLLAMA_API_KEY='test-only-key';
+  const input={messages:[{role:'user',content:'Hello'}]};
   await assert.rejects(runModel(env,input,async()=>new Response('x'.repeat(1000001))),/oversized/);
   await assert.rejects(runModel(env,input,async()=>new Response('raw secret diagnostic',{status:429})),error=>error.status===503&&/quota/.test(error.message)&&!/raw secret/.test(error.message));
-  await assert.rejects(runModel({},input,()=>{throw Error('must not run');}),/Connect your Ollama API key/);
+  await assert.rejects(runModel({...env,OLLAMA_API_KEY:undefined},input,()=>{throw Error('must not run');}),/Connect your Ollama API key/);
 });
 
 test('the coding agent performs exact edits and checkpoints its published plan',async t=>{
@@ -545,4 +602,491 @@ test('the coding agent performs exact edits and checkpoints its published plan',
   const runner=async(cmd,args)=>({code:0,output:cmd==='git'&&args.includes('rev-parse')?GSTACK.revision:cmd==='git'?'':'SESSION_ID: fixture\nTEL_START: 1\n'});
   const result=await runGstack({job:{id:'agent-edit',base_sha:SHA,edits:[{skill:'review',message:'Fix answer in source.ts'}]},root:repo,api,run:runner,safePath,runtimeRoot:runtime});
   assert.equal(result.status,'passed');assert.equal(progress[0].messages[0].plan[0].step,'Fix the source');assert.match(result.files[0].content,/43/);assert.match(await readFile(join(repo,'source.ts'),'utf8'),/43/);
+});
+
+
+test('transferred repository is canonical even with a legacy saved GitHub config', async t => {
+  const {env,db}=await environment(t);
+  db.prepare('INSERT INTO integrations VALUES(?,?,?,?)').run('github',JSON.stringify({repo:'fadedyouth987/OBD2-SOFTWARE'}),'',new Date().toISOString());
+  const previous=globalThis.fetch;t.after(()=>{globalThis.fetch=previous;});
+  globalThis.fetch=async url=>{assert.equal(String(url),'https://api.github.com/repos/Rootcause-OBD/OBD2-SOFTWARE/pulls?state=open&per_page=8');return Response.json([]);};
+  const res=await route(new Request(base+'/api/integrations/github',{headers:{Cookie:'__Host-jarvis=owner-session'}}),env);
+  assert.equal((await res.json()).repo,'Rootcause-OBD/OBD2-SOFTWARE');
+  assert.equal(JSON.parse(db.prepare("SELECT config FROM integrations WHERE id='github'").get().config).repo,'fadedyouth987/OBD2-SOFTWARE');
+});
+
+const dedicatedTestToken = '8'.repeat(64);
+const dedicatedRunId = '1b8eb53b-6ded-49ca-9b66-a6bffd1baf2c';
+
+test('dedicated runner takes only smoke checks, reports evidence and leaves other jobs for Actions', async t => {
+  const {env, db} = await environment(t);
+  env.JARVIS_DEDICATED_SMOKE = '1';
+  env.JARVIS_DEDICATED_SMOKE_TOKEN = dedicatedTestToken;
+  github(t);
+  const normal = await queueJob(env, {title:'Web check', profile:'web', base_sha: SHA, kind:'check'});
+  const smoke = await queueJob(env,{title:'Smoke check',profile:'smoke',base_sha:SHA,kind:'check'});
+  for (const [origin, secret, operation, status] of [
+    [base, dedicatedTestToken, 'claim', 404],
+    [DEDICATED_STAGING_ORIGIN, '2'.repeat(64), 'claim', 401],
+    [DEDICATED_STAGING_ORIGIN, dedicatedTestToken, 'gstack/ai', 404],
+  ]) {
+    const req = new Request(origin + '/api/runner/' + operation, {method:'POST', headers:{
+      authorization: 'JarvisDedicated ' + secret, 'x-jarvis-run-id':dedicatedRunId
+    }});
+    assert.equal((await stagingPilot.fetch(req, env)).status,status);
+  }
+  const unauthorized = new Request(base+'/api/runner/claim',{method:'POST',headers:{authorization:'JarvisDedicated '+dedicatedTestToken,'x-jarvis-run-id':dedicatedRunId}});
+  assert.equal((await worker.fetch(unauthorized,env)).status,401);
+  await assert.rejects(claimJob(env,{run_id:'dedicated:'+dedicatedRunId,run_attempt:'1',workflow_sha:null,dedicated:true}), /lane is disabled/);
+  const actions = {run_id:'123', run_attempt:'1', workflow_sha:SHA};
+  assert.equal((await claimJob(env, actions, {dedicatedSmoke:true})).job.id, normal.id);
+  await finishJob(env, actions, {id:normal.id,status:'passed',summary:'Verified',checks:[{name:'web tests',exit_code:0}]});
+  assert.equal((await claimJob(env, actions, {dedicatedSmoke:true})).job, null);
+  const result = await oneCheck({token:dedicatedTestToken, runId:dedicatedRunId,
+    request:(url,init)=>stagingPilot.fetch(new Request(url,init),env), execute: async sha => {
+      assert.equal(sha, SHA);
+      assert.equal(db.prepare('SELECT status FROM code_jobs WHERE id=?').get(smoke.id).status,'running');
+      await assert.rejects(()=>finishJob(env,actions,{id:smoke.id,status:'passed',summary:'Wrong runner',checks:[]}), {status:409});
+      return 0;
+    }
+  });
+  assert.deepEqual(result.checks,[{name:DEDICATED_SMOKE_CHECK,exit_code:0}]);
+  const stored = db.prepare('SELECT status,run_id,branch,pr_url FROM code_jobs WHERE id=?').get(smoke.id);
+  assert.equal(stored.status,'passed');
+  assert.equal(stored.run_id,'dedicated:'+dedicatedRunId);
+  assert.equal(stored.branch,null);
+  assert.equal(stored.pr_url,null);
+});
+
+test('dedicated runner fails closed and keeps credentials out of the sandbox command', async t => {
+  const image = 'node@sha256:'+'c'.repeat(64);
+  assert.throws(()=>dedicatedConfig({JARVIS_DEDICATED_SMOKE_TOKEN:dedicatedTestToken,JARVIS_SMOKE_IMAGE:'node:latest'}),/digest/);
+  const localImage = 'sha256:'+'d'.repeat(64);
+  assert.equal(dedicatedConfig({JARVIS_DEDICATED_SMOKE_TOKEN:dedicatedTestToken,JARVIS_SMOKE_IMAGE:localImage,JARVIS_SOURCE_MIRROR:'/source'}).image,localImage);
+  assert.throws(()=>dedicatedConfig({JARVIS_DEDICATED_SMOKE_TOKEN:dedicatedTestToken,JARVIS_SMOKE_IMAGE:'--bad@'+localImage,JARVIS_SOURCE_MIRROR:'/source'}),/digest/);
+  const args = sandboxArguments(image,'test-smoke',DEDICATED_CHECKS.smoke);
+  for(const option of ['--network','none','--read-only','--cap-drop','--user','--pids-limit'])assert.ok(args.includes(option));
+  assert.ok(!args.some(arg=>/token|mount|\/var\/run\/docker/i.test(arg)));
+  // Only the allowlisted check command is ever run in the sandbox.
+  assert.ok(args.at(-1).endsWith('exec '+DEDICATED_CHECKS.smoke));
+  const {env} = await environment(t);
+  env.JARVIS_DEDICATED_SMOKE_TOKEN = dedicatedTestToken;
+  const request = (url,init)=>stagingPilot.fetch(new Request(url,init),env);
+  await assert.rejects(()=>oneCheck({token:dedicatedTestToken,runId:dedicatedRunId,request}),/HTTP 403/);
+  env.JARVIS_DEDICATED_SMOKE = '1';
+  await queueJob(env,{title:'Smoke',profile:'smoke',kind:'check',base_sha:SHA});
+  const failed = await oneCheck({token:dedicatedTestToken,runId:dedicatedRunId,request,execute:async()=>17});
+  assert.equal(failed.status,'failed');
+  assert.equal(failed.checks[0].exit_code,17);
+});
+
+test('the isolated lane runs a job-selected allowlisted check and validates the reported command', async t => {
+  const {env, db} = await environment(t);
+  env.JARVIS_DEDICATED_SMOKE = '1';
+  env.JARVIS_DEDICATED_SMOKE_TOKEN = dedicatedTestToken;
+  github(t);
+  // An unknown isolated check is refused at queue time, before any runner sees it.
+  await assert.rejects(queueJob(env,{title:'Bad check',profile:'smoke',kind:'check',base_sha:SHA,check:'rm-rf'}),/Unknown isolated check/);
+  // A specific check only makes sense for the isolated smoke lane.
+  await assert.rejects(queueJob(env,{title:'Web check',profile:'web',kind:'check',base_sha:SHA,check:'tests'}),/isolated smoke check/);
+  const job = await queueJob(env,{title:'Full jarvis tests',profile:'smoke',kind:'check',base_sha:SHA,check:'tests'});
+  assert.equal(dedicatedCheckCommand(JSON.parse(db.prepare('SELECT edits FROM code_jobs WHERE id=?').get(job.id).edits)),DEDICATED_CHECKS.tests);
+  let ranCommand=null;
+  const result = await oneCheck({token:dedicatedTestToken, runId:dedicatedRunId,
+    request:(url,init)=>stagingPilot.fetch(new Request(url,init),env),
+    execute: async (sha, command) => { assert.equal(sha,SHA); ranCommand=command; return 0; }});
+  assert.equal(ranCommand,DEDICATED_CHECKS.tests,'the sandbox runs the job-selected allowlisted command');
+  assert.deepEqual(result.checks,[{name:DEDICATED_CHECKS.tests,exit_code:0}]);
+  assert.equal(db.prepare('SELECT status FROM code_jobs WHERE id=?').get(job.id).status,'passed');
+});
+
+test('a dedicated result cannot claim a different check than the job selected', async t => {
+  const {env} = await environment(t);
+  env.JARVIS_DEDICATED_SMOKE = '1';
+  env.JARVIS_DEDICATED_SMOKE_TOKEN = dedicatedTestToken;
+  github(t);
+  const job = await queueJob(env,{title:'Isolated tests',profile:'smoke',kind:'check',base_sha:SHA,check:'tests'});
+  const claims = {run_id:'dedicated:'+dedicatedRunId, run_attempt:'1', workflow_sha:null, dedicated:true};
+  assert.equal((await claimJob(env, claims, {dedicatedSmoke:true})).job.id, job.id);
+  // Reporting the default smoke command for a job that selected the full test battery is rejected.
+  await assert.rejects(finishJob(env, claims, {id:job.id,status:'passed',summary:'spoof',checks:[{name:DEDICATED_SMOKE_CHECK,exit_code:0}]}),/Invalid dedicated check result/);
+  // The correct allowlisted command is accepted.
+  await finishJob(env, claims, {id:job.id,status:'passed',summary:'ok',checks:[{name:DEDICATED_CHECKS.tests,exit_code:0}]});
+});
+
+test('isolated verification queues from an approved agent proposal and refuses other profiles', async t => {
+  const {env, db} = await environment(t);
+  const ownerRequest=(path,b)=>new Request(base+path,{method:'POST',headers:{'Content-Type':'application/json',Origin:base,'X-Jarvis-Request':'1',Cookie:'__Host-jarvis=owner-session'},body:JSON.stringify(b)});
+  const agentId=crypto.randomUUID();
+  const agentPayload={title:'Tweak jarvis',profile:'agent',base_sha:SHA,edits:[{path:'tools/jarvis-cloudflare/catalog.mjs',find:'old text',replace:'new text'}]};
+  db.prepare('INSERT INTO upgrade_proposals VALUES(?,?,?,?,?)').run(agentId,'Tweak jarvis',JSON.stringify(agentPayload),'pending',new Date().toISOString());
+  const webId=crypto.randomUUID();
+  db.prepare('INSERT INTO upgrade_proposals VALUES(?,?,?,?,?)').run(webId,'Web change',JSON.stringify({title:'Web change',profile:'web',base_sha:SHA,edits:[{path:'apps/web/a.ts',find:'a',replace:'b'}]}),'pending',new Date().toISOString());
+  // The offline sandbox only runs node-only agent checks, so a web proposal is refused.
+  await assert.rejects(route(ownerRequest('/api/runner/verify',{id:webId}),env),/agent-profile/);
+  // An unknown or non-pending proposal cannot be verified.
+  await assert.rejects(route(ownerRequest('/api/runner/verify',{id:crypto.randomUUID()}),env),{status:409});
+  const queued=await(await route(ownerRequest('/api/runner/verify',{id:agentId}),env)).json();
+  // The verify job uses a fresh id (so it never collides with the eventual publish patch),
+  // carries the proposal's own edits (the client cannot supply its own), and does not consume the proposal.
+  assert.notEqual(queued.id,agentId);
+  const job=db.prepare('SELECT kind,profile,base_sha,edits FROM code_jobs WHERE id=?').get(queued.id);
+  assert.equal(job.kind,'verify');
+  assert.equal(job.profile,'agent');
+  assert.equal(job.base_sha,SHA);
+  assert.deepEqual(JSON.parse(job.edits),agentPayload.edits);
+  assert.equal(db.prepare('SELECT status FROM upgrade_proposals WHERE id=?').get(agentId).status,'pending');
+});
+
+test('a verify job is reserved for the isolated lane and never claimed by Actions', async t => {
+  const {env} = await environment(t);
+  env.JARVIS_DEDICATED_SMOKE = '1';
+  env.JARVIS_DEDICATED_SMOKE_TOKEN = dedicatedTestToken;
+  const edits=[{path:'tools/jarvis-cloudflare/catalog.mjs',find:'old text',replace:'new text'}];
+  const verify=await queueJob(env,{title:'Verify',kind:'verify',profile:'agent',base_sha:SHA,edits,proposalId:crypto.randomUUID()});
+  // Actions (non-dedicated) never claims a verify job — it cannot apply the edits.
+  assert.equal((await claimJob(env,{run_id:'99',run_attempt:'1',workflow_sha:SHA})).job,null);
+  // The isolated lane claims it.
+  const claims={run_id:'dedicated:'+dedicatedRunId,run_attempt:'1',workflow_sha:null,dedicated:true};
+  assert.equal((await claimJob(env,claims,{dedicatedSmoke:true})).job.id,verify.id);
+});
+
+test('the isolated lane applies a verify job’s edits and runs the full jarvis suite', async t => {
+  const {env, db} = await environment(t);
+  env.JARVIS_DEDICATED_SMOKE = '1';
+  env.JARVIS_DEDICATED_SMOKE_TOKEN = dedicatedTestToken;
+  const edits=[{path:'tools/jarvis-cloudflare/catalog.mjs',find:'old text',replace:'new text'}];
+  const verify=await queueJob(env,{title:'Verify',kind:'verify',profile:'agent',base_sha:SHA,edits,proposalId:crypto.randomUUID()});
+  let seen=null;
+  const result=await oneCheck({token:dedicatedTestToken,runId:dedicatedRunId,
+    request:(url,init)=>stagingPilot.fetch(new Request(url,init),env),
+    execute:async(sha,command,passedEdits)=>{assert.equal(sha,SHA);seen={command,passedEdits};return 0;}});
+  assert.equal(seen.command,DEDICATED_CHECKS.tests,'a verify runs the full jarvis test battery');
+  assert.deepEqual(seen.passedEdits,edits,'the approved edits are handed to the sandbox to apply');
+  assert.deepEqual(result.checks,[{name:DEDICATED_CHECKS.tests,exit_code:0}]);
+  const stored=db.prepare('SELECT status,branch,pr_url FROM code_jobs WHERE id=?').get(verify.id);
+  assert.equal(stored.status,'passed');
+  // A verify never publishes: no branch or PR is recorded.
+  assert.equal(stored.branch,null);
+  assert.equal(stored.pr_url,null);
+  // A dedicated result that reports a different command than the job's is rejected.
+  const verify2=await queueJob(env,{title:'Verify2',kind:'verify',profile:'agent',base_sha:SHA,edits,proposalId:crypto.randomUUID()});
+  const claims={run_id:'dedicated:'+dedicatedRunId,run_attempt:'1',workflow_sha:null,dedicated:true};
+  assert.equal((await claimJob(env,claims,{dedicatedSmoke:true})).job.id,verify2.id);
+  await assert.rejects(finishJob(env,claims,{id:verify2.id,status:'passed',summary:'spoof',checks:[{name:DEDICATED_CHECKS.smoke,exit_code:0}]}),/Invalid dedicated check result/);
+});
+
+test('a verify job’s approved edits are applied into the tree streamed to the sandbox', async t => {
+  const execFile=promisifyUtil(execFileCb);
+  const repo=await mkdtemp(join(tmpdir(),'jarvis-src-'));
+  t.after(()=>rm(repo,{recursive:true,force:true}));
+  await mkdir(join(repo,'tools/jarvis-cloudflare'),{recursive:true});
+  await writeFile(join(repo,'tools/jarvis-cloudflare/catalog.mjs'),'export const MARKER="old text";\n');
+  await writeFile(join(repo,'keep.txt'),'unchanged\n');
+  const g=['-C',repo,'-c','user.email=t@example.com','-c','user.name=Test'];
+  await execFile('git',[...g,'init','-q']);
+  await execFile('git',[...g,'add','-A']);
+  await execFile('git',[...g,'commit','-q','-m','base']);
+  const sha=(await execFile('git',['-C',repo,'rev-parse','HEAD'])).stdout.trim();
+  // sourceStream applies the approved edits on the host and streams the patched tree.
+  const {child,cleanup}=await sourceStream({},['-C',repo],sha,[{path:'tools/jarvis-cloudflare/catalog.mjs',find:'old text',replace:'new text'}]);
+  const out=await mkdtemp(join(tmpdir(),'jarvis-out-'));
+  t.after(()=>rm(out,{recursive:true,force:true}));
+  await new Promise((resolve,reject)=>{
+    const untar=spawnChild('tar',['-xf','-','-C',out]);
+    untar.on('error',reject);untar.on('close',c=>c===0?resolve():reject(new Error('extract exit '+c)));
+    untar.stdin.on('error',()=>{});
+    child.stdout.pipe(untar.stdin);
+  });
+  await cleanup();
+  // The edited file reflects the patch; every untouched file is carried through intact.
+  assert.equal((await readFile(join(out,'tools/jarvis-cloudflare/catalog.mjs'),'utf8')).trim(),'export const MARKER="new text";');
+  assert.equal((await readFile(join(out,'keep.txt'),'utf8')).trim(),'unchanged');
+});
+
+test('mission API: owner can create, list, get and control missions; scope is server-derived', async t => {
+  const {env, db} = await environment(t);
+  const ownerReq=(method,path,b)=>new Request(base+path,{method,headers:{'Content-Type':'application/json',Origin:base,'X-Jarvis-Request':'1',Cookie:'__Host-jarvis=owner-session'},...(b!==undefined?{body:JSON.stringify(b)}:{})});
+  const steps=[{kind:'inspect',task:'Inspect the module'},{kind:'patch',task:'Draft a fix'},{kind:'test',task:'Run tests'},{kind:'review',task:'Review'}];
+  // Create: owner/workspace in the body are ignored — scope comes from the session.
+  const createRes=await route(ownerReq('POST','/api/missions',{objective:'Improve diagnostics',steps,owner:'attacker@example.com',workspace:'workspace-002'}),env);
+  assert.equal(createRes.status,201);
+  const created=await createRes.json();
+  assert.equal(created.status,'queued');
+  assert.equal(created.steps.length,4);
+  assert.ok(/^[a-z0-9-]{8,80}$/.test(created.id));
+  assert.equal(created.active,null);
+  // The stored row is owned by the session owner and the fixed workspace, not the body.
+  const row=db.prepare('SELECT owner,workspace FROM jarvis_missions_v1 WHERE id=?').get(created.id);
+  assert.equal(row.owner,'jackbradley669@gmail.com');
+  assert.equal(row.workspace,'rootcause');
+  // The active-slice lease key is never exposed by the API.
+  assert.ok(!JSON.stringify(created).includes('lease'));
+  // List and get.
+  const listed=await(await route(ownerReq('GET','/api/missions'),env)).json();
+  assert.equal(listed.missions.length,1);
+  assert.equal(listed.missions[0].id,created.id);
+  assert.equal((await(await route(ownerReq('GET','/api/missions/'+created.id),env)).json()).id,created.id);
+  // Owner controls: pause -> resume -> cancel.
+  assert.equal((await(await route(ownerReq('POST','/api/missions/'+created.id+'/control',{action:'pause'}),env)).json()).status,'paused');
+  assert.equal((await(await route(ownerReq('POST','/api/missions/'+created.id+'/control',{action:'resume'}),env)).json()).status,'queued');
+  assert.equal((await(await route(ownerReq('POST','/api/missions/'+created.id+'/control',{action:'cancel'}),env)).json()).status,'cancelled');
+  // A terminal mission cannot be controlled again.
+  await assert.rejects(route(ownerReq('POST','/api/missions/'+created.id+'/control',{action:'pause'}),env),e=>e.status===409);
+  // An unknown control action is a 400.
+  const second=await(await route(ownerReq('POST','/api/missions',{objective:'Second',steps}),env)).json();
+  await assert.rejects(route(ownerReq('POST','/api/missions/'+second.id+'/control',{action:'deploy'}),env),e=>e.status===400);
+});
+
+test('mission API rejects invalid missions, requires auth, and isolates scope', async t => {
+  const {env, db} = await environment(t);
+  const ownerReq=(method,path,b)=>new Request(base+path,{method,headers:{'Content-Type':'application/json',Origin:base,'X-Jarvis-Request':'1',Cookie:'__Host-jarvis=owner-session'},...(b!==undefined?{body:JSON.stringify(b)}:{})});
+  // Unauthenticated access is refused before any mission handler runs.
+  await assert.rejects(route(new Request(base+'/api/missions',{method:'GET'}),env),e=>e.status===401);
+  // Invalid input is a 400 (not a 500): a patch with no later test/review, and a missing objective.
+  await assert.rejects(route(ownerReq('POST','/api/missions',{objective:'Bad',steps:[{kind:'patch',task:'Edit'}]}),env),e=>e.status===400);
+  await assert.rejects(route(ownerReq('POST','/api/missions',{steps:[{kind:'inspect',task:'Look'}]}),env),e=>e.status===400);
+  // Create one mission as this owner (also lazily creates the table).
+  const mine=await(await route(ownerReq('POST','/api/missions',{objective:'Mine',steps:[{kind:'inspect',task:'Look'}]}),env)).json();
+  // A mission owned by someone else must be invisible to this owner and not gettable.
+  db.prepare('INSERT INTO jarvis_missions_v1 (id,owner,workspace,revision,state) VALUES (?,?,?,?,?)').run('other-owner-mission','someone-else@example.com','rootcause',0,'{}');
+  const listed=await(await route(ownerReq('GET','/api/missions'),env)).json();
+  assert.equal(listed.missions.length,1);
+  assert.equal(listed.missions[0].id,mine.id);
+  await assert.rejects(route(ownerReq('GET','/api/missions/other-owner-mission'),env),e=>e.status===404);
+});
+
+test('staging Worker and its fresh schema are isolated, authenticated, and disabled by default', async t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  const schema = await readFile(new URL('../pilot-schema.sql', import.meta.url), 'utf8');
+  db.exec(schema);
+  assert.equal(db.prepare('SELECT enabled FROM runner_config').get().enabled, 0);
+  assert.equal(db.prepare('SELECT count(*) AS count FROM code_jobs').get().count, 0);
+  db.prepare('UPDATE runner_config SET enabled=1 WHERE id=1').run();
+  db.exec(schema);
+  assert.equal(db.prepare('SELECT enabled FROM runner_config').get().enabled, 1);
+  const request = (origin, path, method = 'GET') => new Request(origin + path, {method});
+  const health = await stagingPilot.fetch(request(DEDICATED_STAGING_ORIGIN, '/health'), {});
+  assert.deepEqual(await health.json(), {ok:true, scope:'rootcause-staging-smoke'});
+  assert.equal((await stagingPilot.fetch(request(base, '/health'), {})).status, 404);
+  assert.equal((await stagingPilot.fetch(request(DEDICATED_STAGING_ORIGIN, '/api/chat','POST'), {})).status, 404);
+  assert.equal((await stagingPilot.fetch(request(DEDICATED_STAGING_ORIGIN, '/api/runner/claim','POST'), {})).status, 401);
+});
+
+
+test('read-only manual chat can use the existing fallback without an Ollama key; tool and write requests cannot',async t=>{
+  const {env,db}=await environment(t);delete env.OLLAMA_API_KEY;
+  let fallbackCalls=0;env.AI={run:async()=>{fallbackCalls++;return {response:'Fallback answer'};}};
+  const input={messages:[{role:'user',content:'Hello'}],workload:'manual',allowFallback:true,allowPartialResponse:true,chatFastPath:true};
+  const result=await runModel(env,input,()=>{throw Error('Primary must not run without a key');});
+  assert.match(result.response,/Fallback answer/);assert.match(result.response,/no execution performed/);assert.equal(fallbackCalls,1);
+  await assert.rejects(runModel(env,{...input,allowFallback:false}),/Connect your Ollama API key/);
+  await assert.rejects(runModel(env,{...input,tools:[{name:'Read'}]}),/Connect your Ollama API key/);
+  assert.equal(fallbackCalls,1);
+  assert.equal(db.prepare("SELECT count FROM llm_daily WHERE kind='fallback'").get().count,1);
+});
+
+
+test('business reporting selects only existing scoped read-only connectors and avoids action or planning requests',()=>{
+  assert.deepEqual(businessReportProviders('How much money is RootCause making and where is it spending?'),['xero']);
+  assert.deepEqual(businessReportProviders('Show current marketing performance'),['google-ads','meta-ads','ga4']);
+  assert.deepEqual(businessReportProviders('Show our current sales pipeline'),['hubspot']);
+  assert.deepEqual(businessReportProviders('Send emails to our sales leads'),[]);
+  assert.deepEqual(businessReportProviders('How to plan a marketing campaign'),[]);
+  assert.deepEqual(businessReportProviders('Forecast revenue for next year'),[]);
+});
+
+test('natural language business report retrieves scoped Xero sample and prevents claims of full ledger',async t=>{
+  const {env,db}=await environment(t);env.ENCRYPTION_KEY='ab'.repeat(32);
+  const tenant='12345678-1234-1234-1234-123456789012';
+  db.prepare('INSERT INTO integrations VALUES(?,?,?,?)').run('xero',JSON.stringify({resource:tenant}),await seal('test-xero-key',env.ENCRYPTION_KEY),'now');
+  const previous=globalThis.fetch;t.after(()=>{globalThis.fetch=previous;});let read=0;
+  globalThis.fetch=async(url,options)=>{
+    if(url==='https://api.xero.com/connections'){read++;assert.equal(options.headers.Authorization,'Bearer test-xero-key');return Response.json([{tenantId:tenant}]);}
+    if(String(url).startsWith('https://api.xero.com/api.xro/2.0/Invoices')){read++;assert.equal(options.headers['xero-tenant-id'],tenant);return Response.json({Invoices:[{CurrencyCode:'AUD',Status:'AUTHORISED',Type:'ACCREC',AmountDue:123}]});}
+    assert.equal(url,OLLAMA_ENDPOINT);const body=JSON.parse(options.body);
+    assert.match(body.system,/Business report evidence/);assert.match(body.system,/"amountDue":123/);assert.match(body.system,/"sampleOnly":true/);assert.doesNotMatch(body.system,/test-xero-key/);
+    return Response.json({type:'message',content:[{type:'text',text:'The sample contains A$123 due, not a full ledger.'}]});
+  };
+  const data=await(await route(request('How much money is RootCause making?'),env)).json();
+  assert.equal(read,2);assert.equal(data.job,null);assert.match(data.reply,/sample/);
+});
+
+
+test('interactive repository tools are pinned, bounded and refuse excluded paths without executing anything',async t=>{
+ const {env,db}=await environment(t);const tree=[{path:'docs/extra.md',sha:'b'.repeat(40),size:30},{path:'.env',sha:'c'.repeat(40),size:20}];
+ db.prepare('INSERT INTO repo_snapshot VALUES(1,?,?,?,?)').run('Rootcause-OBD/OBD2-SOFTWARE',SHA,JSON.stringify({sha:SHA,tree}),new Date().toISOString());
+ const previous=globalThis.fetch;t.after(()=>{globalThis.fetch=previous;});let fetched=0;
+ globalThis.fetch=async url=>{fetched++;assert.equal(String(url),'https://api.github.com/repos/Rootcause-OBD/OBD2-SOFTWARE/git/blobs/'+'b'.repeat(40));return Response.json({encoding:'base64',content:btoa('First line\nActual extra evidence\nThird line')});};
+ const code={revision:SHA,files:[]};
+ const out=await repositoryReviewTools(env,code,'',[{name:'ListRepositoryPaths',input:{query:'docs'}},{name:'ReadRepositoryFile',input:{path:'.env'}},{name:'ReadRepositoryFile',input:{path:'docs/extra.md',startLine:2,endLine:2}},{name:'Bash',input:{command:'echo forbidden'}}]);
+ assert.deepEqual(out[0].result.paths,['docs/extra.md']);assert.match(out[1].result.error,/not available/);
+ assert.match(out[2].result.content,/2: Actual extra evidence/);assert.match(out[3].result.error,/Unsupported/);
+ assert.equal(fetched,1);assert.equal(code.files.length,1);assert.equal(code.files[0].revision,SHA);
+});
+
+
+test('read-only chat can request additional exact source and answer without creating an execution job',async t=>{
+ const {env,db}=await environment(t);
+ const previous=globalThis.fetch;t.after(()=>{globalThis.fetch=previous;});let modelCalls=0,additionalReads=0;
+ globalThis.fetch=async(url,options)=>{
+  if(url===OLLAMA_ENDPOINT){
+   const body=JSON.parse(options.body);modelCalls++;
+   if(modelCalls===1){assert.ok(body.tools.some(tool=>tool.name==='ReadRepositoryFile'));return Response.json({type:'message',stop_reason:'tool_use',content:[{type:'tool_use',id:'read-extra',name:'ReadRepositoryFile',input:{path:'docs/extra.md',startLine:1,endLine:1}}]});}
+   assert.equal(body.tools,undefined);assert.match(body.system,/Additional pinned source tool evidence/);assert.match(body.system,/Actual dependency evidence/);
+   return Response.json({type:'message',stop_reason:'end_turn',content:[{type:'text',text:'The extra source confirms the dependency.'}]});
+  }
+  assert.ok(String(url).startsWith('https://api.github.com/repos/Rootcause-OBD/OBD2-SOFTWARE/'));
+  if(String(url).includes('/commits/'))return Response.json({sha:SHA});
+  if(String(url).includes('/git/trees/'))return Response.json({tree:[{type:'blob',path:'docs/example.md',sha:'b'.repeat(40),size:14},{type:'blob',path:'docs/extra.md',sha:'c'.repeat(40),size:30}]});
+  if(String(url).endsWith('b'.repeat(40)))return Response.json({encoding:'base64',content:btoa('Original text\n')});
+  if(String(url).endsWith('c'.repeat(40))){additionalReads++;return Response.json({encoding:'base64',content:btoa('Actual dependency evidence\n')});}
+  throw Error('Unexpected source request');
+ };
+ const data=await(await route(request('Review docs/example.md'),env)).json();
+ assert.equal(modelCalls,2);assert.equal(additionalReads,1);assert.equal(data.job,null);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM code_jobs').get().n,0);
+ assert.ok(data.source.files.some(f=>f.path==='docs/extra.md'));assert.match(data.reply,/extra source confirms/);
+});
+
+// --- Chat delivery: persistence, streaming, failure and recovery ---------------
+const sse=events=>new Response(events.map(e=>'event: '+e.type+'\ndata: '+JSON.stringify(e)+'\n\n').join(''),{headers:{'content-type':'text/event-stream'}});
+const textEvents=(chunks,stop='end_turn')=>[{type:'message_start',message:{id:'m1',type:'message',role:'assistant',content:[],stop_reason:null}},{type:'content_block_start',index:0,content_block:{type:'text',text:''}},...chunks.map(text=>({type:'content_block_delta',index:0,delta:{type:'text_delta',text}})),{type:'content_block_stop',index:0},{type:'message_delta',delta:{stop_reason:stop}},{type:'message_stop'}];
+function chatRequest(payload){
+  return new Request(base+'/api/chat',{method:'POST',headers:{'Content-Type':'application/json',Origin:base,'X-Jarvis-Request':'1',Cookie:'__Host-jarvis=owner-session'},body:JSON.stringify(payload)});
+}
+async function readEvents(response){
+  const text=await response.text();
+  return text.split(/\n\n/).filter(chunk=>chunk.startsWith('event:')).map(chunk=>{const [head,...rest]=chunk.split('\n');return {event:head.slice(7),data:JSON.parse(rest.join('\n').slice(6))};});
+}
+const savedMessages=db=>db.prepare('SELECT role,content FROM messages ORDER BY rowid').all().map(m=>({role:m.role,content:m.content}));
+
+test('streamed chat delivers live text, then the authoritative saved reply, without queueing work',async t=>{
+  const {env,db}=await environment(t);let streamed;
+  ollama(t,body=>{streamed=body.stream;return sse(textEvents(['Cash ','flow ','looks ','steady.']));});
+  const response=await route(chatRequest({message:'Give me a quick finance summary',stream:true}),env,{waitUntil(){}});
+  assert.match(response.headers.get('content-type'),/text\/event-stream/);
+  const events=await readEvents(response);
+  assert.equal(streamed,true);
+  assert.equal(events[0].event,'saved');
+  assert.deepEqual(events.filter(e=>e.event==='delta').map(e=>e.data.text).join(''),'Cash flow looks steady.');
+  const done=events.find(e=>e.event==='done');assert.equal(done.data.reply,'Cash flow looks steady.');assert.equal(done.data.job,null);
+  assert.ok(events.findIndex(e=>e.event==='delta')<events.findIndex(e=>e.event==='done'));
+  assert.deepEqual(savedMessages(db),[{role:'user',content:'Give me a quick finance summary'},{role:'assistant',content:'Cash flow looks steady.'}]);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM code_jobs').get().n,0);
+});
+
+test('a provider outage saves the owner message and an explicit failure reply instead of an empty conversation',async t=>{
+  const {env,db}=await environment(t);
+  // Ordinary chat: the fast path reports a visible "could not finish" reply.
+  ollama(t,()=>new Response('upstream secret detail',{status:500}));
+  const data=await(await route(chatRequest({message:'What is on the roadmap?'}),env)).json();
+  assert.equal(data.modelUnavailable,true);assert.equal(data.job,null);assert.doesNotMatch(data.reply,/upstream secret/);
+  let saved=savedMessages(db);
+  assert.deepEqual(saved.map(m=>m.role),['user','assistant']);assert.equal(saved[0].content,'What is on the roadmap?');assert.equal(saved[1].content,data.reply);
+  // A thrown failure (here: capacity on a review that cannot use the fast path) still leaves a reply.
+  db.exec('DELETE FROM messages');
+  const failed=route(chatRequest({message:'Summarise the board',connection:'xero'}),env);
+  await assert.rejects(failed,e=>e.status===409);
+  saved=savedMessages(db);
+  assert.deepEqual(saved.map(m=>m.role),['user','assistant']);
+  assert.match(saved[1].content,/Connect this service first\. Your message is saved; no reply was completed\./);
+});
+
+test('streamed provider failure reports an error event and still leaves a saved reply',async t=>{
+  const {env,db}=await environment(t);
+  ollama(t,()=>new Response('nope',{status:429}));
+  const events=await readEvents(await route(chatRequest({message:'Summarise support status',stream:true}),env));
+  const last=events.at(-1);
+  assert.ok(last.event==='error'||last.data.modelUnavailable===true,'turn ends with an explicit failure');
+  assert.doesNotMatch(JSON.stringify(events),/nope/);
+  const saved=savedMessages(db);assert.deepEqual(saved.map(m=>m.role),['user','assistant']);assert.ok(saved[1].content.length>20);
+  // A failure thrown inside a streamed turn becomes an error event with the same saved note.
+  db.exec('DELETE FROM messages');
+  const thrown=await readEvents(await route(chatRequest({message:'Check Xero',connection:'xero',stream:true}),env));
+  assert.deepEqual(thrown.map(e=>e.event),['saved','error']);assert.equal(thrown[1].data.status,409);
+  assert.match(savedMessages(db).at(-1).content,/no reply was completed/);
+});
+
+test('an empty model reply is never saved as a blank answer',async t=>{
+  const {env,db}=await environment(t);
+  ollama(t,()=>sse(textEvents([])));
+  const events=await readEvents(await route(chatRequest({message:'Hello there',stream:true}),env));
+  const last=events.at(-1);assert.ok(last.event==='error'||last.data.modelUnavailable===true);
+  const saved=savedMessages(db);assert.equal(saved.length,2);assert.equal(saved[1].role,'assistant');assert.ok(saved[1].content.trim().length>20);
+});
+
+test('a stream that drops mid-reply keeps the visible text and marks it interrupted',async t=>{
+  const {env,db}=await environment(t);
+  ollama(t,()=>{const events=textEvents(['Part one of ','the answer']).slice(0,4);return sse(events);});
+  const events=await readEvents(await route(chatRequest({message:'Explain our pricing tiers',stream:true}),env));
+  const done=events.find(e=>e.event==='done');
+  assert.match(done.data.reply,/^Part one of the answer/);assert.match(done.data.reply,/interrupted before this reply finished/);
+  assert.match(savedMessages(db).at(-1).content,/interrupted/);
+});
+
+test('the reply is saved even when the client disconnects, and reloading the thread recovers it',async t=>{
+  const {env,db}=await environment(t);let release;const gate=new Promise(r=>{release=r;});
+  ollama(t,async()=>{await gate;return sse(textEvents(['Recovered ','reply.']));});
+  const pending=[];const response=await route(chatRequest({message:'Draft a customer onboarding checklist',stream:true}),env,{waitUntil:p=>pending.push(p)});
+  const early=savedMessages(db);
+  assert.deepEqual(early.map(m=>m.role),['user','assistant'],'owner message and a pending reply row are written before inference');
+  assert.equal(early[0].content,'Draft a customer onboarding checklist');
+  assert.ok(!/Recovered/.test(early[1].content),'the reply row is still a pending placeholder, not a usable answer');
+  await response.body.cancel();release();await Promise.all(pending);
+  const settled=savedMessages(db);
+  assert.deepEqual(settled.map(m=>m.content),['Draft a customer onboarding checklist','Recovered reply.']);
+  assert.equal(settled.length,2,'the pending row is updated in place, not appended, so recovery finds exactly one reply');
+});
+
+test('a mid-stream provider error after visible text keeps the shown text instead of discarding it',async t=>{
+  const {env,db}=await environment(t);
+  ollama(t,()=>sse([...textEvents(['Here is the ','start']).slice(0,4),{type:'error',error:{type:'overloaded_error',message:'secret capacity note'}}]));
+  const events=await readEvents(await route(chatRequest({message:'Explain onboarding',stream:true}),env,{waitUntil(){}}));
+  const done=events.find(e=>e.event==='done');
+  assert.ok(done,'an interrupted reply is still delivered rather than replaced by a generic outage note');
+  assert.match(done.data.reply,/^Here is the start/);
+  assert.match(done.data.reply,/interrupted/);
+  assert.doesNotMatch(JSON.stringify(events),/secret capacity note/);
+  assert.match(savedMessages(db).at(-1).content,/interrupted/);
+});
+
+test('a failed attachment review keeps the owner message',async t=>{
+  const {env,db}=await environment(t);
+  ollama(t,()=>new Response('x',{status:503}));
+  await assert.rejects(route(chatRequest({message:'Review this file',attachments:[{name:'notes.txt',type:'text/plain',content:'hello'}]}),env));
+  const saved=savedMessages(db);assert.match(saved[0].content,/Review this file\nAttached: notes\.txt/);assert.equal(saved[1].role,'assistant');
+});
+
+test('code edits are never streamed and a primary outage does not fall back for writes',async t=>{
+  const {env}=await environment(t);let streamFlag=null;
+  github(t,async body=>{streamFlag=body.stream;return {content:[{type:'text',text:JSON.stringify({reply:'Edited.',title:'Edit docs',profile:'smoke',edits:[{path:'docs/example.md',search:'Original text',replace:'Updated text'}]})}]};});
+  const events=await readEvents(await route(chatRequest({message:'Fix docs/example.md to say Updated text',stream:true}),env));
+  assert.equal(streamFlag,false);
+  assert.ok(!events.some(e=>e.event==='delta'),'patch JSON must not be shown as live text');
+  assert.ok(events.some(e=>e.event==='done'||e.event==='error'));
+});
+
+test('stream reader rebuilds tool calls only when complete and fails closed on truncation',async()=>{
+  const toolEvents=[{type:'message_start',message:{type:'message',content:[]}},{type:'content_block_start',index:0,content_block:{type:'tool_use',id:'t1',name:'Read',input:{}}},{type:'content_block_delta',index:0,delta:{type:'input_json_delta',partial_json:'{"path":"docs/'}},{type:'content_block_delta',index:0,delta:{type:'input_json_delta',partial_json:'a.md"}'}},{type:'content_block_stop',index:0},{type:'message_delta',delta:{stop_reason:'tool_use'}},{type:'message_stop'}];
+  const ok=await readOllamaStream(sse(toolEvents),()=>{});
+  assert.deepEqual(ok.content,[{type:'tool_use',id:'t1',name:'Read',input:{path:'docs/a.md'}}]);assert.equal(ok.stop_reason,'tool_use');
+  await assert.rejects(readOllamaStream(sse(toolEvents.slice(0,3)),()=>{}),e=>e.transportFailure===true);
+  const broken=[...toolEvents.slice(0,3),{type:'content_block_stop',index:0},{type:'message_delta',delta:{stop_reason:'tool_use'}},{type:'message_stop'}];
+  await assert.rejects(readOllamaStream(sse(broken),()=>{}),/incomplete tool call/);
+  await assert.rejects(readOllamaStream(sse([{type:'error',error:{type:'overloaded_error',message:'secret-ish detail'}}]),()=>{}),e=>e.status===503&&!/secret-ish/.test(e.message));
+});
+
+test('an idle stream times out instead of hanging the conversation',async()=>{
+  const stalled=new Response(new ReadableStream({start(c){c.enqueue(new TextEncoder().encode('event: message_start\ndata: {"type":"message_start","message":{"content":[]}}\n\n'));}}),{headers:{'content-type':'text/event-stream'}});
+  const started=Date.now();
+  await assert.rejects(readOllamaStream(stalled,()=>{},{idle:50}),e=>e.transportFailure===true);
+  assert.ok(Date.now()-started<2000);
+});
+
+test('a provider that ignores stream:true still delivers its text once',async t=>{
+  const {env}=await environment(t);const seen=[];
+  const result=await runModel(env,{messages:[{role:'user',content:'Hi'}],workload:'manual',allowPartialResponse:true,onText:t=>seen.push(t)},async()=>Response.json({type:'message',content:[{type:'text',text:'Whole reply'}],stop_reason:'end_turn'}));
+  assert.equal(result.response,'Whole reply');assert.deepEqual(seen,['Whole reply']);
 });
