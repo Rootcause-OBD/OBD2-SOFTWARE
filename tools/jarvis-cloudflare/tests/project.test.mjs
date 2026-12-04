@@ -236,6 +236,32 @@ test('manual implementation still saves a reviewable proposal', async t => {
   assert.equal(db.prepare('SELECT status FROM upgrade_proposals').get().status, 'pending');
 });
 
+test('an ordinary message still answers when GitHub source reads are rate limited', async t => {
+  const {env} = await environment(t);
+  const previous=globalThis.fetch;t.after(()=>{globalThis.fetch=previous;});
+  let disclosed=false;
+  globalThis.fetch=async(url,options)=>{
+    if(url===OLLAMA_ENDPOINT){const body=JSON.parse(options.body);disclosed=/live repository source could not be opened/i.test(body.system);return Response.json({type:'message',content:[{type:'text',text:'From saved notes: live source was unavailable this turn; please try again shortly.'}]});}
+    assert.ok(String(url).startsWith('https://api.github.com/repos/Rootcause-OBD/OBD2-SOFTWARE/'));
+    return new Response('API rate limit exceeded',{status:403});
+  };
+  const response=await route(request('Review docs/example.md'), env);
+  assert.equal(response.status,200,'a GitHub rate limit must not block an ordinary message');
+  const data=await response.json();
+  assert.ok(data.reply && data.reply.length>0);
+  assert.equal(data.source,null,'no live source is claimed when the repository could not be read');
+  assert.equal(data.job,null);
+  assert.equal(disclosed,true,'the model is told live source was unavailable so it will not fabricate file contents');
+});
+
+test('an explicit execution request still fails clearly when GitHub is unavailable', async t => {
+  const {env} = await environment(t);
+  const previous=globalThis.fetch;t.after(()=>{globalThis.fetch=previous;});
+  globalThis.fetch=async(url)=>{if(String(url).startsWith('https://api.github.com/'))return new Response('API rate limit exceeded',{status:403});throw Error('Unexpected call: '+url);};
+  const req=new Request(base+'/api/chat',{method:'POST',headers:{'Content-Type':'application/json',Origin:base,'X-Jarvis-Request':'1',Cookie:'__Host-jarvis=owner-session'},body:JSON.stringify({message:'Fix docs/example.md',execute:true})});
+  await assert.rejects(()=>route(req, env),e=>e.status===502&&/could not open the connected RootCause repository/.test(e.message),'an execution request that needs live source must report the failure, never act on unseen files');
+});
+
 test('coding followups retain source request context', () => {
   assert.match(codingRequest('fix it', [{role: 'user', content: 'Review docs/example.md'}]), /docs\/example.md/);
   assert.equal(codingRequest('What is the weather?', []), null);
