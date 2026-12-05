@@ -1,24 +1,70 @@
-export function menuEntries(skills = [], integrations = []) {
-  const tools = [
-    ['agent', 'Coding agent', 'Find files, plan, edit and test a multi-step project task', '/agent '],
-    ['fix', 'Fix or implement code', 'Prepare and execute a repository change', 'Fix '],
-    ['command', 'Run project command', 'Execute an explicit command in RootCause', 'run command: '],
-    ['web-tests', 'Run web checks', 'Types, tests, lint and build', 'Run web tests'],
-    ['api-tests', 'Run backend checks', 'Database and Python tests', 'Run backend tests'],
-    ['mobile-tests', 'Run Android checks', 'Types, tests and JavaScript bundle', 'Run Android tests'],
-    ['rust-tests', 'Run Rust checks', 'Rust workspace tests', 'Run Rust tests'],
-    ['full-tests', 'Run all checks', 'All project checks', 'Run full tests'],
-    ['merge', 'Merge a pull request', 'Choose the PR number before sending', 'merge PR #'],
-    ['deploy', 'Run deployment workflow', 'Choose a configured workflow before sending', 'run workflow '],
-  ].map(([id, title, description, prefix]) => ({id: 'tool-' + id, title, description, prefix, kind: 'tool', group: 'Tools'}));
+export function menuEntries(skills = [], integrations = [], disabledIds = []) {
+  const disabled = new Set(disabledIds || []);
+  const gstackOn = !disabled.has('pack:gstack');
+  const patchOn = !disabled.has('tool:code-patch');
+  const shellOn = !disabled.has('tool:project-shell');
+
+  const rawTools = [
+    ['agent', 'Coding agent', 'Find files, plan, edit and test a multi-step project task', '/agent ', gstackOn],
+    ['fix', 'Fix or implement code', 'Prepare and execute a repository change', 'Fix ', patchOn],
+    ['command', 'Run project command', 'Execute an explicit command in RootCause', 'run command: ', shellOn],
+    ['web-tests', 'Run web checks', 'Types, tests, lint and build', 'Run web tests', shellOn],
+    ['api-tests', 'Run backend checks', 'Database and Python tests', 'Run backend tests', shellOn],
+    ['mobile-tests', 'Run Android checks', 'Types, tests and JavaScript bundle', 'Run Android tests', shellOn],
+    ['rust-tests', 'Run Rust checks', 'Rust workspace tests', 'Run Rust tests', shellOn],
+    ['full-tests', 'Run all checks', 'All project checks', 'Run full tests', shellOn],
+    ['merge', 'Merge a pull request', 'Choose the PR number before sending', 'merge PR #', shellOn],
+    ['deploy', 'Run deployment workflow', 'Choose a configured workflow before sending', 'run workflow ', shellOn],
+  ];
+  const tools = rawTools
+    .filter(([, , , , enabled]) => enabled)
+    .map(([id, title, description, prefix]) => ({id: 'tool-' + id, title, description, prefix, kind: 'tool', group: 'Tools'}));
+
   const workspaces = [
+    ['settings', 'Settings'], ['skills', 'Skills & Plugins'], ['missions', 'Missions'],
     ['runner', 'Code runner'], ['brain', 'Autonomous brain'], ['tasks', 'Tasks'],
-    ['memory', 'Memory'], ['approvals', 'Approvals'], ['plugins', 'Integrations'],
-    ['models', 'Model API'], ['activity', 'Activity'], ['settings', 'Settings'],
+    ['memory', 'Memory'], ['approvals', 'Approvals'], ['plugins', 'Connections'],
+    ['models', 'Model API'], ['activity', 'Activity'],
   ].map(([page, title]) => ({id: 'workspace-' + page, title, description: 'Open ' + title.toLowerCase(), page, kind: 'workspace', group: 'Workspaces'}));
-  const ordered=[...skills.filter(s=>s.origin==='gstack'),...skills.filter(s=>s.origin!=='gstack')];
-  return [...tools, ...ordered.map(skill => ({id: 'skill-' + skill.id, skill: skill.id, title: skill.title, command:skill.command, ...(skill.origin==='gstack'?{prefix:'/'+skill.command+' '}:{}), description:skill.origin==='gstack'?(skill.requires?'Requires: '+skill.requires:skill.description):(skill.category || 'Custom skill'), kind: 'skill', group: skill.origin==='gstack'?'gstack':'Skills'})), ...workspaces,
-    ...integrations.filter(i => i.has_secret && !['github', 'stripe', 'ollama'].includes(i.id)).map(i => ({id: 'connection-' + i.id, connection: i.id, title: i.id.replace(/-/g, ' '), description: 'Review connected provider evidence', prefix: 'Review the connected ' + i.id + ' evidence.', kind: 'connection', group: 'Connections'}))];
+
+  const activeSkills = skills.filter(s => {
+    if (s.enabled === false) return false;
+    if (disabled.has('skill:' + s.id)) return false;
+    if (s.origin === 'gstack' && !gstackOn) return false;
+    if (s.origin === 'playbook' && disabled.has('pack:playbooks')) return false;
+    return true;
+  });
+  const ordered = [...activeSkills.filter(s => s.origin === 'gstack'), ...activeSkills.filter(s => s.origin !== 'gstack')];
+
+  const activeConnections = integrations.filter(i =>
+    i.has_secret &&
+    !['github', 'stripe', 'ollama'].includes(i.id) &&
+    !disabled.has('connector:' + i.id)
+  );
+
+  return [
+    ...tools,
+    ...ordered.map(skill => ({
+      id: 'skill-' + skill.id,
+      skill: skill.id,
+      title: skill.title,
+      command: skill.command,
+      ...(skill.origin==='gstack' ? {prefix: '/' + skill.command + ' '} : {}),
+      description: skill.origin==='gstack' ? (skill.requires ? 'Requires: ' + skill.requires : skill.description) : (skill.category || 'Custom skill'),
+      kind: 'skill',
+      group: skill.origin==='gstack' ? 'gstack' : 'Skills',
+    })),
+    ...workspaces,
+    ...activeConnections.map(i => ({
+      id: 'connection-' + i.id,
+      connection: i.id,
+      title: i.id.replace(/-/g, ' '),
+      description: 'Review connected provider evidence',
+      prefix: 'Review the connected ' + i.id + ' evidence.',
+      kind: 'connection',
+      group: 'Connections',
+    })),
+  ];
 }
 
 export function slashQuery(value, caret = value.length) {
@@ -42,7 +88,7 @@ export function attachSlashMenu({input, menu, trigger, getEntries, onSelect}) {
   input.setAttribute('aria-haspopup', 'listbox');
   input.setAttribute('aria-controls', 'slash-options');
   input.setAttribute('aria-expanded', 'false');
-  const element = (tag, className, text) => { const el = doc.createElement(tag); el.className = className; if (text !== undefined) el.textContent = text; return el; };
+  const element = (tag, className, text) => { const el = doc.createElement(tag); className && (el.className = className); if (text !== undefined) el.textContent = text; return el; };
   function close() {
     menu.hidden = true;
     input.setAttribute('aria-expanded', 'false');
@@ -71,7 +117,7 @@ export function attachSlashMenu({input, menu, trigger, getEntries, onSelect}) {
     entries = filterEntries(getEntries(), query.query);
     active = 0;
     menu.replaceChildren();
-    const header = element('div', 'slash-header', 'Tools & skills');
+    const header = element('div', 'slash-header', 'Tools, skills & plugins');
     header.append(element('span', 'slash-count', String(entries.length)));
     const list = element('div', 'slash-options');
     list.id = 'slash-options'; list.setAttribute('role', 'listbox'); list.setAttribute('aria-label', 'Tools and skills');
@@ -86,7 +132,7 @@ export function attachSlashMenu({input, menu, trigger, getEntries, onSelect}) {
       option.addEventListener('click', () => select(index));
       list.append(option);
     });
-    if (!entries.length) list.append(element('p', 'slash-empty', 'No matching tools or skills.'));
+    if (!entries.length) list.append(element('p', 'slash-empty', 'No matching enabled tools or skills.'));
     menu.append(header, list, element('div', 'slash-footer', '↑ ↓ navigate · Enter choose · Esc close'));
     menu.hidden = false;
     input.setAttribute('aria-expanded', 'true');

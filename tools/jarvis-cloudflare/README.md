@@ -315,3 +315,17 @@ rootless Docker runner, ran 44/44 passing tests at RootCause main `329c2d4`,
 and recorded exit code 0 back in the pilot database. Unauthenticated claims
 returned HTTP 401. The cloud job intake is paused after that proof; regular
 coding jobs have not moved over. See [draft PR #32](https://github.com/Rootcause-OBD/OBD2-SOFTWARE/pull/32).
+
+
+## Unified Skills & Plugins Registry & Settings Hub (Codex / Claude / Antigravity Architecture)
+
+JARVIS organizes capabilities and controls into clean, modular boundaries while remaining strictly isolated from **Workspace A (RootCause OBD-II Platform)** and **Workspace 002**:
+
+- **Skills & Plugins Registry (`registry.mjs`, `/api/plugins`, `/api/plugins/toggle`, `hub-ui.mjs`):**
+  - Unifies capability packs (`pack:gstack`, `pack:playbooks`), core agent tools (`tool:repo-read`, `tool:code-patch`, `tool:project-shell`, `tool:web-fetch`, `tool:voice`), all 106+ playbooks/gstack/custom skills, and 18 read-only connectors.
+  - Persists enable/disable state in D1 (`jarvis_plugin_state`, lazy idempotent init) and enforces toggles across `/api/chat` and the `/` command palette (`slash-menu.mjs`).
+- **Unified 5-Tab Settings Hub (`settings.mjs`, `/api/settings`, `/dashboard/settings`):**
+  - **General & Workspace** · **Models & Providers** · **Skills & Plugins** · **Execution & Safety** · **Connections & Secrets**.
+  - Enforces configurable queue & daily job guardrails (`maxConcurrentJobs`, `maxDailyCodeJobs`, `maxDailyGstackRuns`) in `runner.mjs` and Workers AI read-only fallback policy.
+- **Autonomous Missions v1 Runtime (`mission-runtime.mjs`):**
+  - Implements SHA-256 verified durable evidence storage (`d1EvidenceStore`), candidate path/diff verification (`verifyCandidateChanges`), credential-free isolated slice execution (`createIsolatedMissionExecutor`), scheduler lease recovery (`tickMissionScheduler`), and owner-gated draft-PR publication (`publishReviewedMissionCandidate`).
