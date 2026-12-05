@@ -2,7 +2,7 @@ name: JARVIS reconciliation checks
 
 on:
   push:
-    branches: [jarvis/reconciliation-2026-12-03]
+    branches: [main, jarvis/reconciliation-2026-12-03]
     paths:
       - 'tools/jarvis-cloudflare/**'
       - '.github/workflows/jarvis-reconciliation-checks.yml'
