@@ -14,7 +14,7 @@ const exec = promisify(execFile);
 // The command is one of the allowlisted DEDICATED_CHECKS strings, resolved from the
 // claimed job; it is never taken from untrusted input. The sandbox stays fully
 // hardened (no network, read-only source, dropped caps, non-root, resource-limited).
-// Existing /work is a root-owned tmpfs. Preserve its metadata when unpacking a patched tree.
+// Unpack into a child directory owned by the sandbox user, not the root-owned mount point.
 export const sandboxArguments = (image, name, command) => [
   'run', '--interactive', '--rm', '--name', name, '--pull', 'never',
   '--network', 'none', '--read-only', '--cap-drop', 'ALL',
@@ -22,7 +22,7 @@ export const sandboxArguments = (image, name, command) => [
   '--pids-limit', '128', '--memory', '768m', '--memory-swap', '768m', '--cpus', '2',
   '--tmpfs', '/work:rw,nosuid,nodev,mode=1777,size=512m',
   '--tmpfs', '/tmp:rw,nosuid,nodev,noexec,mode=1777,size=64m',
-  '--workdir', '/work', '--entrypoint', '/bin/sh', image, '-ec', 'tar --no-overwrite-dir -xf - && exec ' + command,
+  '--workdir', '/work', '--entrypoint', '/bin/sh', image, '-ec', 'mkdir -m 700 /work/project && cd /work/project && tar -xf - && exec ' + command,
 ];
 
 export function config(env) {
