@@ -1401,3 +1401,170 @@ test('a signed-in chat can test an exact proposal on the laptop without dispatch
  db.prepare('UPDATE upgrade_proposals SET payload=? WHERE id=?').run(JSON.stringify(changed),id);
  assert.equal((await open()).status,409,'editing the proposal invalidates the previous verification');
 });
+
+test('plain review code opens pinned product evidence, saves findings and never queues even with execute selected',async t=>{
+ const {env,db}=await environment(t);
+ const stamp=new Date().toISOString();
+ db.prepare("INSERT INTO code_jobs(id,title,kind,profile,base_sha,edits,status,created_at) VALUES(?,?,?,?,?,?,?,?)").run('prior','Paused workflow','gstack','gstack',SHA,'[]','completed',stamp);
+ db.prepare("INSERT INTO gstack_runs(id,skill,thread_id,status,updated_at) VALUES(?,?,?,?,?)").run('prior','autoplan','legacy','needs_input',stamp);
+ const previous=globalThis.fetch;t.after(()=>{globalThis.fetch=previous;});
+ const paths=['docs/status.md','apps/web/src/lib/scan.ts','apps/mobile/src/obd/scan.ts','services/cloud-api/app/api/v1/diagnose.py'];
+ const tree=paths.map((path,i)=>({type:'blob',path,sha:String(i+1).repeat(40),size:50}));
+ let reads=0;
+ globalThis.fetch=async(url,options={})=>{
+  if(url===OLLAMA_ENDPOINT){
+   const body=JSON.parse(options.body);
+   assert.ok(body.tools?.every(x=>['ListRepositoryPaths','ReadRepositoryFile'].includes(x.name)));
+   assert.match(body.system,/Work through the current pass now without asking for a component/);
+   for(const path of paths)assert.ok(body.system.includes(path));
+   return Response.json({type:'message',stop_reason:'end_turn',content:[{type:'text',text:'docs/status.md:1 records a gap; apps/web/src/lib/scan.ts:1 was inspected.'}]});
+  }
+  assert.equal(options.method??'GET','GET');assert.match(String(url),/^https:\/\/api\.github\.com\/repos\/Rootcause-OBD\/OBD2-SOFTWARE\//);
+  if(String(url).includes('/commits/'))return Response.json({sha:SHA});
+  if(String(url).includes('/git/trees/'))return Response.json({tree});
+  if(tree.some(f=>String(url).endsWith('/git/blobs/'+f.sha))){reads++;return Response.json({encoding:'base64',content:btoa('TODO: validate one scenario\n')});}
+  throw Error('Unexpected request: '+url);
+ };
+ const data=await(await route(chatRequest({message:'review code',execute:true,skill:'gstack-autoplan'}),env)).json();
+ assert.equal(data.job,null);assert.equal(reads,4);assert.equal(data.source.revision,SHA);
+ assert.deepEqual(data.source.files.map(f=>f.path),paths);
+ assert.match(data.reply,/docs\/status\.md:1 records a gap/);
+ assert.match(data.reply,/Audit pass 1\/7/);
+ assert.match(data.reply,/next audit pass/);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM code_jobs').get().n,1);
+ assert.equal(db.prepare("SELECT status FROM gstack_runs WHERE id='prior'").get().status,'needs_input');
+ assert.equal(db.prepare('SELECT count(*) AS n FROM upgrade_proposals').get().n,0);
+});
+
+test('unscoped review uses real excerpts when the model asks for a path instead of reviewing',async t=>{
+ const {env,db}=await environment(t);
+ const previous=globalThis.fetch;t.after(()=>{globalThis.fetch=previous;});
+ globalThis.fetch=async url=>{
+  if(url===OLLAMA_ENDPOINT)return Response.json({type:'message',stop_reason:'end_turn',content:[{type:'text',text:'Which module should I review?'}]});
+  if(String(url).includes('/commits/'))return Response.json({sha:SHA});
+  if(String(url).includes('/git/trees/'))return Response.json({tree:[{type:'blob',path:'docs/status.md',sha:'b'.repeat(40),size:48}]});
+  if(String(url).endsWith('b'.repeat(40)))return Response.json({encoding:'base64',content:btoa('TODO: verify adapter compatibility\n')});
+  throw Error('Unexpected request');
+ };
+ const events=await readEvents(await route(chatRequest({message:'Please review the code and find unfinished work',stream:true}),env,{waitUntil(){}}));
+ const rendered=JSON.stringify(events);
+ assert.doesNotMatch(rendered,/Which module/);
+ assert.match(rendered,/docs\/status\.md:1/);
+ assert.match(rendered,/not confirmed defects/);
+ assert.match(rendered,/not recorded as done/);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM code_jobs').get().n,0);
+});
+
+test('generic review intent does not swallow focused reviews or conversation',async()=>{
+ const {broadCodeReview}=await import('../evidence-routing.mjs');
+ for(const q of ['review code','Can you please review the code and find missing features','audit RootCause','do a code review','Review the repo for issues','look through the RootCause code'])assert.equal(broadCodeReview(q),true,q);
+ for(const q of ['Review apps/web/src/lib/scan.ts','Review the code in billing','Review the codebase for Android UI regressions','What is a code review?','Do not review code','Fix code','Review the code style guide'])assert.equal(broadCodeReview(q),false,q);
+});
+
+test('a failed GitHub lookup does not ask for a path or improvise findings', async t=>{
+ const {env,db}=await environment(t);
+ const previous=globalThis.fetch;t.after(()=>{globalThis.fetch=previous;});
+ globalThis.fetch=async url=>{
+  assert.match(String(url),/^https:\/\/api\.github\.com\/repos\/Rootcause-OBD\/OBD2-SOFTWARE\//);
+  return new Response('API rate limit exceeded',{status:403});
+ };
+ await assert.rejects(route(request('review code'),env),/could not open the connected RootCause repository/);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM code_jobs').get().n,0);
+});
+
+
+test('Jack’s broad website debug request starts with website source and cannot queue', async t=>{
+ const {env,db}=await environment(t);
+ const prior=globalThis.fetch;t.after(()=>{globalThis.fetch=prior;});
+ const paths=['apps/web/src/app/page.tsx','apps/web/src/context/auth.tsx','apps/web/src/app/signup/page.tsx','apps/web/src/app/(app)/workshop/billing/page.tsx','apps/web/src/app/(app)/jobs/new/page.tsx','apps/web/src/lib/api.ts','apps/web/e2e/session-flow.spec.ts'];
+ const tree=[...paths,'apps/mobile/app/index.tsx','tools/jarvis-cloudflare/worker.mjs'].map((path,i)=>({type:'blob',path,sha:String(i+1).repeat(40),size:80}));
+ const blobs=[];
+ globalThis.fetch=async (url,options={})=>{
+  if(url===OLLAMA_ENDPOINT){
+   assert.match(JSON.parse(options.body).system,/Start the read-only RootCause website review now/);
+   return Response.json({type:'message',stop_reason:'end_turn',content:[{type:'text',text:'Which module should I review?'}]});
+  }
+  assert.equal(options.method??'GET','GET');
+  if(String(url).includes('/commits/'))return Response.json({sha:SHA});
+  if(String(url).includes('/git/trees/'))return Response.json({tree});
+  const file=tree.find(f=>String(url).endsWith('/git/blobs/'+f.sha));
+  if(file){blobs.push(file.path);return Response.json({encoding:'base64',content:btoa('TODO: verify browser state\n')});}
+  throw Error('Unexpected request');
+ };
+ const data=await(await route(chatRequest({message:'please debugg the entire website',execute:true,skill:'gstack-autoplan'}),env)).json();
+ assert.equal(data.job,null);assert.equal(data.source.revision,SHA);
+ assert.deepEqual(data.source.files.map(f=>f.path),paths);assert.deepEqual(blobs,paths);
+ assert.doesNotMatch(data.reply,/Which module/);assert.match(data.reply,/Source markers to verify/);
+ assert.match(data.reply,/Browser behavior and backend integrations were not tested/);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM code_jobs').get().n,0);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM upgrade_proposals').get().n,0);
+});
+
+test('website intent is bounded so scoped edits and ordinary questions retain their routing', async()=>{
+ const {websiteReview,reviewPlan}=await import('../evidence-routing.mjs');
+ for(const q of ['please debugg the entire website','could you troubleshoot our web app?','Review the entire RootCause site for issues','audit frontend'])assert.equal(websiteReview(q),true,q);
+ for(const q of ['How do I debug the website?','Fix the website checkout','Review apps/web/src/app/page.tsx','debug the website signup error','Do not review the website','debug the entire repo'])assert.equal(websiteReview(q),false,q);
+ const plan=reviewPlan([{path:'apps/mobile/app/index.tsx',size:30}], 'please debugg the entire website',()=>true);
+ assert.equal(plan.website,true);assert.deepEqual(plan.files,[]);
+});
+
+test('unscoped natural-language reviews reject path questions and unrelated historical runner causes',async()=>{
+ const {broadCodeReview,reviewNeedsEvidence}=await import('../evidence-routing.mjs');
+ for(const s of ['Please review the entire RootCause software','Can you check all our code for bugs?','Go through everything','Inspect the project and report unfinished work'])assert.ok(broadCodeReview(s),s);
+ for(const s of ['Review the code in apps/web','Fix the project','Do not review the code','Which feature is unfinished?'])assert.ok(!broadCodeReview(s),s);
+ const files=[{path:'README.md',startLine:1,endLine:8}];
+ assert.equal(reviewNeedsEvidence('README.md:3 lists the scope. Which module should I check?',files),true);
+ assert.equal(reviewNeedsEvidence('README.md looks relevant. Point me at a file.',files),true);
+ assert.equal(reviewNeedsEvidence('README.md:9 shows a bug.',files),true);
+ assert.equal(reviewNeedsEvidence('README.md:3 lists a requirement; [previous run](https://github.com/org/repo/actions/runs/123) stopped for the same reason.',files),true);
+ assert.equal(reviewNeedsEvidence('README.md:3 lists the scope. No test result was provided.',files),false);
+});
+
+test('an audit resumes its saved Git revision across intervening chat turns, not across threads',async t=>{
+ const {env,db}=await environment(t);
+ const old=globalThis.fetch;t.after(()=>{globalThis.fetch=old;});
+ const other='12345678-1234-1234-1234-123456789abc';
+ db.prepare('INSERT INTO chat_threads VALUES(?,?,?,?)').run(other,'Separate',new Date().toISOString(),new Date().toISOString());
+ const visible=['docs/status.md','packages/schemas/plan_features.json'];
+ const paths=visible.map((path,i)=>({type:'blob',path,sha:String(i+2).repeat(40),size:50}));
+ let phase=1;const commits=[];
+ globalThis.fetch=async(url,opts={})=>{
+  if(url===OLLAMA_ENDPOINT){
+   const body=JSON.parse(opts.body);
+   assert.doesNotMatch(JSON.stringify(body),/UNRELATED_RUN_REASON|UNRELATED_CHAT_HISTORY/);
+   assert.match(body.system,/Current review responses must cite/);
+   return Response.json({type:'message',stop_reason:'end_turn',content:[{type:'text',text:visible[phase-1]+':1 contains the relevant source evidence.'}]});
+  }
+  assert.equal(opts.method??'GET','GET');
+  if(String(url).includes('/commits/')){commits.push(String(url).split('/').at(-1));return Response.json({sha:SHA});}
+  if(String(url).includes('/git/trees/'))return Response.json({tree:paths});
+  if(String(url).includes('/git/blobs/'))return Response.json({encoding:'base64',content:btoa('Evidence line.\n')});
+  throw Error('Unexpected request');
+ };
+ db.prepare("INSERT INTO code_jobs(id,title,kind,profile,base_sha,edits,status,created_at,summary) VALUES(?,?,?,?,?,?,?,?,?)").run('irrelevant','Old gstack run','gstack','gstack',SHA,'[]','failed','2026-11-30','UNRELATED_RUN_REASON');
+ const first=await(await route(chatRequest({message:'Please review the entire RootCause software',execute:true}),env)).json();
+ assert.match(first.reply,/Audit pass 1\/7/);
+ assert.equal(db.prepare("SELECT next_pass FROM chat_audit_checkpoints WHERE thread_id='legacy'").get().next_pass,2);
+ const insert=db.prepare('INSERT INTO messages VALUES(?,?,?,?)');
+ for(let i=0;i<18;i++)insert.run('other'+i,i%2?'assistant':'user','UNRELATED_CHAT_HISTORY',new Date(Date.now()+100000+i).toISOString());
+ const missing=await(await route(chatRequest({message:'Next audit pass',thread:other}),env)).json();
+ assert.match(missing.reply,/no audit to continue/);
+ phase=2;
+ const second=await(await route(chatRequest({message:'Next audit pass'}),env)).json();
+ assert.match(second.reply,/Audit pass 2\/7/);
+ assert.deepEqual(commits,['main',SHA]);
+ assert.equal(db.prepare("SELECT next_pass FROM chat_audit_checkpoints WHERE thread_id='legacy'").get().next_pass,3);
+ assert.equal(db.prepare('SELECT COUNT(*) n FROM code_jobs').get().n,1);
+});
+
+test('broad review with reachable GitHub but no eligible source stops without a model or queue',async t=>{
+ const {env,db}=await environment(t);const previous=globalThis.fetch;t.after(()=>{globalThis.fetch=previous;});
+ globalThis.fetch=async url=>{
+  assert.notEqual(url,OLLAMA_ENDPOINT);
+  if(String(url).includes('/commits/'))return Response.json({sha:SHA});
+  if(String(url).includes('/git/trees/'))return Response.json({tree:[{type:'blob',path:'.env',sha:'b'.repeat(40),size:50}]});
+  throw Error('Source exclusion failed');
+ };
+ await assert.rejects(route(chatRequest({message:'Review all our code',execute:true}),env),/No source files were available/);
+ assert.equal(db.prepare('SELECT count(*) n FROM code_jobs').get().n,0);
+});
