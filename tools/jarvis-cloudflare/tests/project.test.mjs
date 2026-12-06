@@ -17,7 +17,7 @@ import {validateEdits, queueJob, claimJob, finishJob, verifyRunnerToken, AUDIENC
 import {applyText, applyEdits, safePath, run} from '../action-runner.mjs';
 import {sourceAllowed, codingRequest, repositoryReviewTools} from '../coding.mjs';
 import {ASSETS} from '../assets.mjs';
-import {menuEntries,filterEntries,slashQuery} from '../slash-menu.mjs';
+import {composerChoices,menuEntries,filterEntries,slashQuery,chatConnector} from '../slash-menu.mjs';
 import {GSTACK_SCHEMA} from '../gstack-service.mjs';
 import {gstackAI,gstackContext,gstackProgress,gstackRuns} from '../gstack-service.mjs';
 import {GSTACK} from '../gstack-catalog.mjs';
@@ -1036,7 +1036,7 @@ test('a provider outage saves the owner message and an explicit failure reply in
   await assert.rejects(failed,e=>e.status===409);
   saved=savedMessages(db);
   assert.deepEqual(saved.map(m=>m.role),['user','assistant']);
-  assert.match(saved[1].content,/Connect this service first\. Your message is saved; no reply was completed\./);
+  assert.match(saved[1].content,/Connect this service first in Settings.*Your message is saved; no reply was completed\./);
 });
 
 test('streamed provider failure reports an error event and still leaves a saved reply',async t=>{
@@ -1050,7 +1050,7 @@ test('streamed provider failure reports an error event and still leaves a saved 
   // A failure thrown inside a streamed turn becomes an error event with the same saved note.
   db.exec('DELETE FROM messages');
   const thrown=await readEvents(await route(chatRequest({message:'Check Xero',connection:'xero',stream:true}),env));
-  assert.deepEqual(thrown.map(e=>e.event),['saved','error']);assert.equal(thrown[1].data.status,409);
+  assert.deepEqual(thrown.map(e=>e.event),['saved','status','error']);assert.equal(thrown.at(-1).data.status,409);
   assert.match(savedMessages(db).at(-1).content,/no reply was completed/);
 });
 
@@ -1160,6 +1160,194 @@ test('the runner copy list is closed under local imports',async()=>{
     }
   }
   assert.deepEqual(missing,[],'runner files import siblings missing from the copy list:\n'+missing.join('\n'));
+});
+
+test('composer only offers supported connected sources and enabled skills; workflow commands stay in slash menu', async ()=>{
+ const {IDS}=await import('../connections.mjs');
+ const {CATALOG}=await import('../catalog.mjs');
+ const active=[...CATALOG,...GSTACK.skills.map(s=>({...s,origin:'gstack'})),{id:'custom-fixture',title:'Custom Fixture',origin:'custom'}];
+ const providerIds=[...new Set([...IDS,'github','stripe'])];
+ const choices=composerChoices(active,providerIds.map(id=>({id,has_secret:1})),[]);
+ assert.deepEqual(choices.filter(x=>x.group==='Connections').map(x=>x.value).sort(),providerIds.filter(x=>x!=='ollama').map(x=>'connector:'+x).sort());
+ assert.ok(providerIds.filter(x=>x!=='ollama').every(chatConnector));
+ assert.equal(choices.filter(x=>x.group==='Skills').length,CATALOG.length+1);
+ assert.ok(menuEntries(active,[]).some(x=>x.group==='gstack'));
+ assert.deepEqual(composerChoices([{id:'disabled',enabled:false}], [{id:'github',has_secret:1},{id:'stripe',has_secret:0},{id:'fake',has_secret:1}],['connector:github']),[]);
+});
+
+test('selected custom skill is applied, unknown and disabled selections do not fall back', async t=>{
+ const {env,db}=await environment(t);
+ db.prepare('INSERT INTO skills VALUES(?,?,?)').run('custom-fixture','Workshop Support','SYNTHETIC_SUPPORT_GUIDANCE');
+ ollama(t,body=>{assert.match(body.system,/Selected skill: Workshop Support/);assert.match(body.system,/SYNTHETIC_SUPPORT_GUIDANCE/);return Response.json({type:'message',stop_reason:'end_turn',content:[{type:'text',text:'Support triage reply'}]});});
+ const out=await(await route(chatRequest({message:'Triage today',skill:'custom-fixture'}),env)).json();
+ assert.equal(out.reply,'Support triage reply');
+ await assert.rejects(route(chatRequest({message:'Triage today',skill:'not-installed'}),env),/selected skill is unavailable/);
+ const {setPluginEnabled}=await import('../registry.mjs');await setPluginEnabled(env,'skill:custom-fixture',false);
+ await assert.rejects(route(chatRequest({message:'Triage today',skill:'custom-fixture'}),env),/selected skill is disabled/);
+ assert.equal(db.prepare('SELECT count(*) n FROM code_jobs').get().n,0);
+});
+
+test('GitHub and Stripe menu selections fetch only scoped fixture data; conflicting choices never fetch',async t=>{
+ const {env,db}=await environment(t);env.ENCRYPTION_KEY='a1'.repeat(32);
+ const insert=db.prepare('INSERT INTO integrations VALUES(?,?,?,?)');
+ insert.run('github','{}',await seal('test-github-fixture',env.ENCRYPTION_KEY),new Date().toISOString());
+ insert.run('stripe','{}',await seal('sk_test_fixture',env.ENCRYPTION_KEY),new Date().toISOString());
+ const old=globalThis.fetch;t.after(()=>{globalThis.fetch=old;});
+ const calls=[];
+ globalThis.fetch=async(url,opts={})=>{
+  if(url===OLLAMA_ENDPOINT){
+   const body=JSON.parse(opts.body);
+   assert.match(body.system,/Read-only connector evidence/);
+   assert.doesNotMatch(body.system,/sk_test_fixture|test-github-fixture|sub_private/);
+   assert.match(body.system,/Fixture pull request|read-only subscription status sample/);
+   return Response.json({type:'message',stop_reason:'end_turn',content:[{type:'text',text:'Read-only summary'}]});
+  }
+  calls.push(String(url));assert.equal(opts.method??'GET','GET');
+  if(String(url).includes('api.github.com/repos/Rootcause-OBD/OBD2-SOFTWARE/pulls'))return Response.json([{number:9,title:'Fixture pull request',draft:true}]);
+  if(String(url)==='https://api.stripe.com/v1/subscriptions?limit=10')return Response.json({data:[{id:'sub_private',status:'active',livemode:false}],has_more:false});
+  throw Error('Unexpected route');
+ };
+ await assert.rejects(route(chatRequest({message:'Check pulls',skill:'tool-health',connection:'github'}),env),/Clear the skill/);
+ await assert.rejects(route(chatRequest({message:'Check pulls',connection:'github',execute:true}),env),/Clear the skill/);
+ await assert.rejects(route(chatRequest({message:'Inspect model',connection:'ollama'}),env),/not available in chat/);
+ assert.equal(calls.length,0);
+ for(const connection of ['github','stripe']){
+  const out=await(await route(chatRequest({message:'Show evidence',connection}),env)).json();
+  assert.equal(out.reply,'Read-only summary');assert.equal(out.job,null);
+ }
+ assert.equal(calls.length,2);
+ assert.equal(db.prepare('SELECT count(*) n FROM code_jobs').get().n,0);
+});
+
+function ownerApi(path,{method='POST',payload,authenticated=true}={}){
+ return new Request(base+'/api/'+path,{method,headers:{'content-type':'application/json',Origin:base,'X-Jarvis-Request':'1',...(authenticated?{Cookie:'__Host-jarvis=owner-session'}:{})},...(payload!==undefined?{body:JSON.stringify(payload)}:{})});
+}
+const externalFixture={
+ openai:{key:'sk-proj-fixture_client_only',model:'gpt-fixture',base:'https://api.openai.com',generation:'/v1/responses'},
+ anthropic:{key:'sk-ant-fixture_client_only',model:'claude-fixture',base:'https://api.anthropic.com',generation:'/v1/messages'},
+};
+for(const [id,c] of Object.entries(externalFixture))test(id+' verifies catalog without inference and sends only explicitly approved text',async t=>{
+ const {env,db}=await environment(t);env.ENCRYPTION_KEY='e4'.repeat(32);
+ db.prepare('INSERT INTO memories VALUES(?,?,?,?)').run('history','Private memory','PRIVATE_FIXTURE_BUSINESS_DATA',new Date().toISOString());
+ const at=globalThis.fetch;t.after(()=>{globalThis.fetch=at;});
+ const calls=[];
+ globalThis.fetch=async (url,opts={})=>{
+  calls.push([String(url),opts.method]);assert.ok(String(url).startsWith(c.base));assert.equal(opts.redirect,'manual');
+  assert.equal(opts.headers.Authorization??opts.headers['x-api-key'],id==='openai'?'Bearer '+c.key:c.key);
+  if(opts.method==='GET'){assert.equal(url,c.base+'/v1/models/'+c.model);assert.equal(opts.body,undefined);return Response.json({id:c.model});}
+  assert.equal(url,c.base+c.generation);
+  const payload=JSON.parse(opts.body);
+  assert.doesNotMatch(opts.body,/PRIVATE_FIXTURE|fixture_client_only/);
+  assert.equal(payload.tools,undefined);
+  if(id==='openai'){assert.equal(payload.store,false);assert.equal(payload.input,'One explicit message');assert.equal(payload.max_output_tokens,800);return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:'OpenAI fixture reply'}]}]});}
+  assert.deepEqual(payload.messages,[{role:'user',content:'One explicit message'}]);assert.equal(payload.max_tokens,800);
+  assert.equal(opts.headers['anthropic-version'],'2023-06-01');
+  return Response.json({stop_reason:'end_turn',content:[{type:'text',text:'Anthropic fixture reply'}]});
+ };
+ const setup={id,model:c.model,secret:c.key};
+ await assert.rejects(route(ownerApi('model-providers',{payload:setup,authenticated:false}),env),e=>e.status===401);
+ assert.equal(calls.length,0);
+ const saved=await(await route(ownerApi('model-providers',{payload:setup}),env)).json();
+ assert.equal(saved.catalogVerified,true);assert.equal(saved.inferenceTested,false);
+ assert.equal(calls.length,1);assert.equal(calls[0][1],'GET');
+ const cipher=db.prepare('SELECT secret FROM integrations WHERE id=?').get(id).secret;
+ assert.ok(cipher.length>20&&!cipher.includes(c.key));
+ await assert.rejects(route(chatRequest({message:'One explicit message',chatModel:id}),env),/Confirm the external model/);
+ await assert.rejects(route(chatRequest({message:'One explicit message',chatModel:id,confirmExternal:true,connection:'github'}),env),/plain text message/);
+ await assert.rejects(route(chatRequest({message:c.key,chatModel:id,confirmExternal:true}),env),/Do not paste credentials/);
+ assert.equal(calls.length,1);assert.equal(savedMessages(db).length,0);
+ const reply=await(await route(chatRequest({message:'One explicit message',chatModel:id,confirmExternal:true}),env)).json();
+ assert.match(reply.reply,/fixture reply/);assert.equal(reply.job,null);assert.equal(reply.source,null);
+ assert.equal(calls.length,2);assert.equal(calls[1][1],'POST');
+ assert.equal(db.prepare('SELECT count(*) n FROM code_jobs').get().n,0);
+ assert.doesNotMatch(JSON.stringify(savedMessages(db)),/fixture_client_only/);
+ await route(ownerApi('model-providers/disconnect',{payload:{id,confirm:true}}),env);
+ await assert.rejects(route(chatRequest({message:'One explicit message',chatModel:id,confirmExternal:true}),env),/Connect this provider/);
+ assert.equal(calls.length,2);
+});
+
+test('external model limit reports failure without a cross-provider retry',async t=>{
+ const {env,db}=await environment(t);env.ENCRYPTION_KEY='21'.repeat(32);
+ db.prepare('INSERT INTO integrations VALUES(?,?,?,?)').run('openai',JSON.stringify({model:'gpt-fixture'}),await seal(externalFixture.openai.key,env.ENCRYPTION_KEY),new Date().toISOString());
+ const old=globalThis.fetch;t.after(()=>{globalThis.fetch=old;});let calls=0;
+ globalThis.fetch=async(url)=>{calls++;assert.equal(url,'https://api.openai.com/v1/responses');return new Response('PRIVATE_PROVIDER_ERROR',{status:429});};
+ await assert.rejects(route(chatRequest({message:'One explicit message',chatModel:'openai',confirmExternal:true}),env),e=>e.status===429&&/No other provider/.test(e.message)&&!/PRIVATE/.test(e.message));
+ assert.equal(calls,1);assert.doesNotMatch(JSON.stringify(savedMessages(db)),/PRIVATE_PROVIDER_ERROR/);
+});
+
+test('disabled connectors cannot use direct check or legacy routes and approvals do not perform writes',async t=>{
+ const {env,db}=await environment(t);
+ const {setPluginEnabled}=await import('../registry.mjs');
+ for(const id of ['github','stripe','cloudflare'])await setPluginEnabled(env,'connector:'+id,false);
+ const old=globalThis.fetch;t.after(()=>{globalThis.fetch=old;});let calls=0;
+ globalThis.fetch=async()=>{calls++;throw Error('No external calls expected');};
+ await assert.rejects(route(ownerApi('connections/check',{payload:{id:'cloudflare'}}),env),/currently disabled/);
+ for(const id of ['github','stripe'])await assert.rejects(route(ownerApi('integrations/'+id,{method:'GET'}),env),/currently disabled/);
+ const id=crypto.randomUUID();db.prepare('INSERT INTO approvals VALUES(?,?,?,?)').run(id,'Draft billing review','pending',new Date().toISOString());
+ const approval=await(await route(ownerApi('approvals/'+id,{method:'PATCH',payload:{status:'approved'}}),env)).json();
+ assert.equal(approval.executed,false);assert.equal(calls,0);
+});
+
+test('pin and rename save independently; Trash hides a chat without deleting its messages or work',async t=>{
+ const {env,db}=await environment(t);
+ const a='99999999-1111-2222-3333-444444444444',b='88888888-1111-2222-3333-444444444444';
+ for(const [id,title,date] of [[a,'Older','2026-12-01T00:00:00Z'],[b,'Newer','2026-12-06T00:00:00Z']])db.prepare('INSERT INTO chat_threads VALUES(?,?,?,?)').run(id,title,date,date);
+ db.prepare('INSERT INTO chat_thread_messages VALUES(?,?,?,?,?)').run('m1',a,'user','Saved original','2026-12-01T00:00:01Z');
+ db.prepare('INSERT INTO chat_work_links VALUES(?,?,?)').run('fixture-work',a,'2026-12-01T00:00:01Z');
+ const patch=(id,payload)=>route(ownerApi('threads/'+id,{method:'PATCH',payload}),env);
+ const list=async()=>await(await route(ownerApi('threads',{method:'GET'}),env)).json();
+ assert.deepEqual((await list()).threads.map(t=>t.id),[b,a]);
+ await patch(a,{action:'rename',title:'Workshop demo'});
+ await patch(a,{action:'pin',pinned:true});
+ const pinned=(await list()).threads[0];assert.deepEqual([pinned.id,pinned.title,pinned.pinned],[a,'Workshop demo',true]);
+ await assert.rejects(patch(a,{action:'trash'}),/Confirm moving/);
+ await assert.rejects(route(ownerApi('threads/'+a,{method:'PATCH',payload:{action:'trash',confirm:true},authenticated:false}),env),e=>e.status===401);
+ await patch(a,{action:'trash',confirm:true});const removed=await list();
+ assert.deepEqual(removed.threads.map(x=>x.id),[b]);assert.equal(removed.trash[0].title,'Workshop demo');
+ await assert.rejects(route(chatRequest({message:'Do not start',thread:a}),env),/in Trash/);
+ assert.equal(db.prepare('SELECT COUNT(*) n FROM chat_thread_messages WHERE thread_id=?').get(a).n,1);
+ assert.equal(db.prepare('SELECT COUNT(*) n FROM chat_work_links WHERE thread_id=?').get(a).n,1);
+ await patch(a,{action:'restore'});const restored=await list();
+ assert.equal(restored.trash.length,0);assert.equal(restored.threads[0].title,'Workshop demo');assert.equal(restored.threads[0].pinned,true);
+});
+
+test('legacy chat can be organised and branching copies only prior messages, not jobs', async t=>{
+ const {env,db}=await environment(t);
+ for(const [id,role,content,time] of [['m1','user','Question','2026-12-01T00:00:01Z'],['m2','assistant','Answer','2026-12-01T00:00:02Z'],['m3','user','Newer request','2026-12-01T00:00:03Z']]){
+  db.prepare('INSERT INTO messages VALUES(?,?,?,?)').run(id,role,content,time);
+ }
+ await route(ownerApi('threads/legacy',{method:'PATCH',payload:{action:'rename',title:'Workshop history'}}),env);
+ const fork=await(await route(ownerApi('threads/legacy/branch',{payload:{messageId:'m2'}}),env)).json();
+ assert.equal(fork.title,'Branch: Workshop history');assert.equal(fork.copied,2);
+ assert.deepEqual(db.prepare('SELECT content FROM chat_thread_messages WHERE thread_id=? ORDER BY created_at').all(fork.id).map(r=>r.content),['Question','Answer']);
+ assert.equal(db.prepare('SELECT COUNT(*) n FROM chat_work_links WHERE thread_id=?').get(fork.id).n,0);
+ await route(ownerApi('threads/legacy',{method:'PATCH',payload:{action:'trash',confirm:true}}),env);
+ await assert.rejects(route(ownerApi('threads/legacy/branch',{payload:{messageId:'m2'}}),env),/in Trash/);
+ assert.equal(db.prepare('SELECT COUNT(*) n FROM messages').get().n,3);
+});
+
+test('personal settings persist and affect presentation, never permissions or model selection', async t=>{
+ const {env,db}=await environment(t);
+ const save=payload=>route(ownerApi('settings/personal',{payload}),env);
+ await assert.rejects(save({assistantName:'<script>',yourName:'Jack',replyStyle:'brief'}),/display name/);
+ const p={assistantName:'Workshop Assistant',yourName:'Jack B.',replyStyle:'brief'};
+ assert.deepEqual(await(await save({...p,allowUnapprovedDeploy:true,model:'external'})).json(),p);
+ assert.deepEqual(await(await route(ownerApi('settings/personal',{method:'GET'}),env)).json(),p);
+ ollama(t,body=>{assert.match(body.system,/Presentation preferences only/);assert.match(body.system,/Workshop Assistant/);assert.match(body.system,/keep wording brief/);assert.doesNotMatch(body.system,/allowUnapprovedDeploy/);return Response.json({type:'message',stop_reason:'end_turn',content:[{type:'text',text:'Reply fixture'}]});});
+ const reply=await(await route(chatRequest({message:'Hello'}),env)).json();
+ assert.equal(reply.reply,'Reply fixture');assert.equal(db.prepare('SELECT COUNT(*) n FROM code_jobs').get().n,0);
+});
+
+test('conversation and personal setting mutations reject cross-origin requests and invalid chat IDs',async t=>{
+ const {env,db}=await environment(t);
+ const id='55555555-4444-3333-2222-111111111111';
+ db.prepare('INSERT INTO chat_threads VALUES(?,?,?,?)').run(id,'Keep this','2026-12-06T00:00:00Z','2026-12-06T00:00:00Z');
+ const forged=new Request(base+'/api/threads/'+id,{method:'PATCH',headers:{Cookie:'__Host-jarvis=owner-session','Content-Type':'application/json','X-Jarvis-Request':'1',Origin:'https://untrusted.example'},body:'{"action":"trash","confirm":true}'});
+ await assert.rejects(route(forged,env),e=>e.status===403);
+ await assert.rejects(route(ownerApi('threads/not-a-chat',{method:'PATCH',payload:{action:'pin',pinned:true}}),env),e=>e.status===404);
+ await assert.rejects(route(ownerApi('settings/personal',{payload:{assistantName:'Jarvis',yourName:'Jack',replyStyle:'execute everything'},authenticated:false}),env),e=>e.status===401);
+ const listed=await(await route(ownerApi('threads',{method:'GET'}),env)).json();
+ assert.deepEqual(listed.trash,[]);assert.equal(listed.threads[0].title,'Keep this');
 });
 
 test('a signed-in chat can test an exact proposal on the laptop without dispatching Actions or publishing', async t=>{
