@@ -265,6 +265,8 @@ def test_checkout_creates_session_for_owner(client: TestClient, monkeypatch: pyt
     assert res.status_code == 200, res.text
     assert res.json()["checkout_url"].startswith("https://checkout.stripe.test/")
     assert captured["mode"] == "subscription"
+    assert "customer_creation" not in captured
+    assert "customer" not in captured
     assert captured["payment_method_collection"] == "always"
     assert captured["client_reference_id"] == owner["tenant_id"]
     assert captured["subscription_data"]["trial_period_days"] == 14

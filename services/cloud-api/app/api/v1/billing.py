@@ -211,10 +211,10 @@ def create_checkout_session(req: CheckoutRequest, principal: RequirePrincipal) -
     }
     if trial:
         params["subscription_data"]["trial_period_days"] = TRIAL_DAYS
+    # Subscription Checkout creates a Customer automatically when none is
+    # supplied. Stripe rejects customer_creation in subscription mode.
     if customer_id:
         params["customer"] = customer_id
-    else:
-        params["customer_creation"] = "always"
 
     try:
         stripe.api_key = settings.stripe_secret_key
