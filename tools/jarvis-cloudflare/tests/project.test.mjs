@@ -230,7 +230,7 @@ test('implementation chat reads current source and opens a pull request directly
   db.prepare('INSERT INTO integrations VALUES(?,?,?,?)').run('github','{}',await seal('test-repository-token',env.ENCRYPTION_KEY),new Date().toISOString());
   github(t,args=>{
     assert.equal(args.model,MODEL);
-    assert.match(args.system, /CAN apply your concrete edits/);
+    assert.match(args.system, /Only the server can save a proposal, queue a job, run checks, or publish a PR/);
     assert.match(args.system, /Original text/);
     return {content:[{type:'text',text:JSON.stringify({reply: 'Prepared the requested change.', title: 'Correct example', profile: 'docs', edits: [{path: 'docs/example.md', find: 'Original text', replace: 'Corrected text'}]})}]};
   });
@@ -1160,4 +1160,56 @@ test('the runner copy list is closed under local imports',async()=>{
     }
   }
   assert.deepEqual(missing,[],'runner files import siblings missing from the copy list:\n'+missing.join('\n'));
+});
+
+test('a signed-in chat can test an exact proposal on the laptop without dispatching Actions or publishing', async t=>{
+ const {env,db}=await environment(t,{mode:'autonomous'});
+ env.JARVIS_WORKSTATION='1';
+ env.JARVIS_WORKSTATION_TOKEN='3'.repeat(64);
+ const id='34a042a9-5d23-4082-bbd9-c60bf3432463';
+ const other='9aafaeca-e9a0-48c4-aa41-39e630e9cca2';
+ const at=new Date().toISOString();
+ const edits=[{path:'tools/jarvis-cloudflare/brain.mjs',find:'before',replace:'after'}];
+ const draft={title:'Short description',profile:'agent',base_sha:SHA,edits};
+ db.prepare("INSERT INTO chat_threads VALUES(?,'Other chat',?,?)").run(other,at,at);
+ db.prepare("INSERT INTO upgrade_proposals VALUES(?,?,?,'pending',?)").run(id,draft.title,JSON.stringify(draft),at);
+ db.prepare("INSERT INTO chat_work_links VALUES(?,'legacy',?)").run(id,at);
+ const call=(path,body,auth=true)=>worker.fetch(new Request(base+'/api/'+path,{method:body?'POST':'GET',headers:{
+  ...(auth?{Cookie:'__Host-jarvis=owner-session'}:{}),Origin:base,'X-Jarvis-Request':'1','Content-Type':'application/json'
+ },...(body?{body:JSON.stringify(body)}:{})}),env);
+ t.mock.method(globalThis,'fetch',async url=>assert.fail('Unexpected outgoing request: '+url));
+ const open=()=>call('upgrade/decision',{id,action:'approve',confirm:true});
+ const post={id,confirm:true,thread:'legacy'};
+ assert.equal((await open()).status,409);
+ assert.equal((await call('chat/work/verify',post,false)).status,401);
+ assert.equal((await call('chat/work/verify',{...post,thread:other})).status,404);
+ assert.equal((await call('chat/work/verify',{...post,confirm:false})).status,400);
+ const job=await (await call('chat/work/verify',post)).json();
+ assert.equal(job.status,'queued');
+ assert.equal((await (await call('chat/work/verify',post)).json()).id,job.id);
+ const queued=await (await call('chat/work?thread=legacy')).json();
+ assert.equal(queued.find(x=>x.id===job.id).workstation,true);
+ assert.equal(queued.find(x=>x.id===id).laptopPassed,false);
+ assert.equal((await (await call('chat/work?thread='+other)).json()).length,0);
+ const normal=await queueJob(env,{kind:'check',profile:'smoke',title:'Not a laptop job',base_sha:SHA});
+ const request=(url,init)=>worker.fetch(new Request(url,init),env);
+ await assert.rejects(oneCheck({token:dedicatedTestToken,origin:base,runId:dedicatedRunId,request}),/HTTP 401/);
+ const result=await oneCheck({token:env.JARVIS_WORKSTATION_TOKEN,origin:base,runId:dedicatedRunId,request,execute:async(sha,command,patch)=>{
+  assert.equal(sha,SHA);assert.deepEqual(patch,edits);assert.equal(command,DEDICATED_CHECKS.tests);
+  assert.equal(db.prepare('SELECT status FROM code_jobs WHERE id=?').get(job.id).status,'running');
+  assert.equal((await open()).status,409);
+  return 0;
+ }});
+ assert.equal(result.status,'passed');
+ assert.equal(await oneCheck({token:env.JARVIS_WORKSTATION_TOKEN,origin:base,runId:dedicatedRunId,request}),null);
+ assert.equal(db.prepare('SELECT status FROM code_jobs WHERE id=?').get(normal.id).status,'queued');
+ const done=await (await call('chat/work?thread=legacy')).json();
+ assert.equal(done.find(x=>x.id===job.id).status,'passed');
+ assert.equal(done.find(x=>x.id===job.id).runUrl,null);
+ assert.equal(done.find(x=>x.id===job.id).prUrl,null);
+ assert.equal(done.find(x=>x.id===id).laptopPassed,true);
+ assert.equal(db.prepare('SELECT status FROM upgrade_proposals WHERE id=?').get(id).status,'pending');
+ const changed={...draft,edits:[{...edits[0],replace:'different'}]};
+ db.prepare('UPDATE upgrade_proposals SET payload=? WHERE id=?').run(JSON.stringify(changed),id);
+ assert.equal((await open()).status,409,'editing the proposal invalidates the previous verification');
 });

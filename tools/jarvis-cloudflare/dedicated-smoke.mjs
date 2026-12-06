@@ -6,7 +6,7 @@ import {join} from 'node:path';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
-import {DEDICATED_STAGING_ORIGIN, dedicatedJobCommand, dedicatedLaneJob} from './dedicated-policy.mjs';
+import {DEDICATED_STAGING_ORIGIN, WORKSTATION_ORIGIN, dedicatedJobCommand, dedicatedLaneJob} from './dedicated-policy.mjs';
 import {applyEdits} from './apply-edits.mjs';
 
 const exec = promisify(execFile);
@@ -25,21 +25,26 @@ export const sandboxArguments = (image, name, command) => [
 ];
 
 export function config(env) {
-  const {JARVIS_DEDICATED_SMOKE_TOKEN: token, JARVIS_SMOKE_IMAGE: image, JARVIS_SOURCE_MIRROR: mirror} = env;
-  if (!/^[a-f0-9]{64}$/.test(token ?? '')) throw new Error('Set JARVIS_DEDICATED_SMOKE_TOKEN to the staging runner secret.');
+  const {JARVIS_DEDICATED_SMOKE_TOKEN, JARVIS_WORKSTATION_TOKEN, JARVIS_SMOKE_IMAGE: image, JARVIS_SOURCE_MIRROR: mirror} = env;
+  if(JARVIS_WORKSTATION_TOKEN && JARVIS_DEDICATED_SMOKE_TOKEN) throw new Error('Choose either the laptop workspace or staging runner.');
+  const workstation = !!JARVIS_WORKSTATION_TOKEN;
+  const token = workstation ? JARVIS_WORKSTATION_TOKEN : JARVIS_DEDICATED_SMOKE_TOKEN;
+  const origin = workstation ? WORKSTATION_ORIGIN : DEDICATED_STAGING_ORIGIN;
+  if (!/^[a-f0-9]{64}$/.test(token ?? '')) throw new Error('Set the secret for the selected runner lane.');
   if (!/^(?:[a-z0-9][a-z0-9./:_-]*@)?sha256:[a-f0-9]{64}$/.test(image ?? '')) throw new Error('Pin JARVIS_SMOKE_IMAGE by digest.');
   if (!mirror?.startsWith('/')) throw new Error('Set JARVIS_SOURCE_MIRROR to an absolute local repository path.');
-  return {token, image, mirror};
+  return {token, image, mirror, origin};
 }
 
-export async function oneCheck({token, execute, request = fetch, runId = randomUUID()}) {
+export async function oneCheck({token, execute, request = fetch, runId = randomUUID(), origin = DEDICATED_STAGING_ORIGIN}) {
+  if(![DEDICATED_STAGING_ORIGIN,WORKSTATION_ORIGIN].includes(origin))throw new Error('Unknown runner origin.');
   const rpc = async (operation, input) => {
-    const response = await request(DEDICATED_STAGING_ORIGIN + '/api/runner/' + operation, {
+    const response = await request(origin + '/api/runner/' + operation, {
       method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15_000),
       headers: {authorization: 'JarvisDedicated ' + token, 'x-jarvis-run-id': runId, 'content-type': 'application/json'},
       body: JSON.stringify(input),
     });
-    if (!response.ok) throw new Error('Staging runner ' + operation + ' returned HTTP ' + response.status);
+    if (!response.ok) throw new Error('Isolated runner ' + operation + ' returned HTTP ' + response.status);
     return response.json();
   };
   const {job} = await rpc('claim', {});
@@ -49,20 +54,20 @@ export async function oneCheck({token, execute, request = fetch, runId = randomU
   // check job runs the pristine source. The command is always allowlisted.
   const edits = job.kind === 'verify' ? job.edits : null;
   if (!/^[a-f0-9-]{36}$/.test(job.id) || !/^[a-f0-9]{40}$/.test(job.base_sha) ||
-      !dedicatedLaneJob(job.kind, job.profile) || !command ||
+      !dedicatedLaneJob(job.kind, job.profile) || (origin===WORKSTATION_ORIGIN&&job.kind!=='verify') || !command ||
       (edits !== null && (!Array.isArray(edits) || !edits.length))) throw new Error('Unexpected dedicated runner job.');
   let result;
   try {
     const code = await execute(job.base_sha, command, edits);
     if (!Number.isInteger(code) || code < 0) throw new Error('Invalid check exit code.');
     result = {status: code === 0 ? 'passed' : 'failed', checks: [{name: command, exit_code: code}],
-      summary: code === 0 ? 'Isolated staging check passed.' : 'Isolated staging check failed with exit code ' + code + '.'};
+      summary: code === 0 ? 'Isolated check passed. Nothing was published.' : 'Isolated check failed with exit code ' + code + '. Nothing was published.'};
   } catch {
     result = {status: 'failed', checks: [{name: 'Dedicated runner setup or execution', exit_code: 1}],
       summary: 'Dedicated runner setup or execution failed; inspect the staging runner logs.'};
   }
   const response = await rpc('result', {id: job.id, ...result});
-  if (response.ok !== true) throw new Error('Staging did not acknowledge the result.');
+  if (response.ok !== true) throw new Error('Server did not acknowledge the result.');
   return result;
 }
 
@@ -141,7 +146,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const once = process.argv.includes('--once');
   do {
     try {
-      const result = await oneCheck({token: cfg.token, execute: (sha, command, edits) => executeCheck(sha, cfg, command, edits)});
+      const result = await oneCheck({token: cfg.token, origin: cfg.origin, execute: (sha, command, edits) => executeCheck(sha, cfg, command, edits)});
       if (result) console.log(result.summary);
       if (once && result?.status !== 'passed') process.exitCode = result ? 1 : 2;
     } catch (e) {
