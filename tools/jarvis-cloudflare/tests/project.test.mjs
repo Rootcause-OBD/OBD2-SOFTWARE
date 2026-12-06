@@ -1161,3 +1161,73 @@ test('the runner copy list is closed under local imports',async()=>{
   }
   assert.deepEqual(missing,[],'runner files import siblings missing from the copy list:\n'+missing.join('\n'));
 });
+
+test('plain review code opens pinned product evidence, saves findings and never queues even with execute selected',async t=>{
+ const {env,db}=await environment(t);
+ const stamp=new Date().toISOString();
+ db.prepare("INSERT INTO code_jobs(id,title,kind,profile,base_sha,edits,status,created_at) VALUES(?,?,?,?,?,?,?,?)").run('prior','Paused workflow','gstack','gstack',SHA,'[]','completed',stamp);
+ db.prepare("INSERT INTO gstack_runs(id,skill,thread_id,status,updated_at) VALUES(?,?,?,?,?)").run('prior','autoplan','legacy','needs_input',stamp);
+ const previous=globalThis.fetch;t.after(()=>{globalThis.fetch=previous;});
+ const paths=['docs/status.md','apps/web/src/lib/scan.ts','apps/mobile/src/obd/scan.ts','services/cloud-api/app/api/v1/diagnose.py'];
+ const tree=paths.map((path,i)=>({type:'blob',path,sha:String(i+1).repeat(40),size:50}));
+ let reads=0;
+ globalThis.fetch=async(url,options={})=>{
+  if(url===OLLAMA_ENDPOINT){
+   const body=JSON.parse(options.body);
+   assert.ok(body.tools?.every(x=>['ListRepositoryPaths','ReadRepositoryFile'].includes(x.name)));
+   assert.match(body.system,/Work through the current pass now without asking for a component/);
+   for(const path of paths)assert.ok(body.system.includes(path));
+   return Response.json({type:'message',stop_reason:'end_turn',content:[{type:'text',text:'docs/status.md:1 records a gap; apps/web/src/lib/scan.ts:1 was inspected.'}]});
+  }
+  assert.equal(options.method??'GET','GET');assert.match(String(url),/^https:\/\/api\.github\.com\/repos\/Rootcause-OBD\/OBD2-SOFTWARE\//);
+  if(String(url).includes('/commits/'))return Response.json({sha:SHA});
+  if(String(url).includes('/git/trees/'))return Response.json({tree});
+  if(tree.some(f=>String(url).endsWith('/git/blobs/'+f.sha))){reads++;return Response.json({encoding:'base64',content:btoa('TODO: validate one scenario\n')});}
+  throw Error('Unexpected request: '+url);
+ };
+ const data=await(await route(chatRequest({message:'review code',execute:true,skill:'gstack-autoplan'}),env)).json();
+ assert.equal(data.job,null);assert.equal(reads,4);assert.equal(data.source.revision,SHA);
+ assert.deepEqual(data.source.files.map(f=>f.path),paths);
+ assert.match(data.reply,/docs\/status\.md:1 records a gap/);
+ assert.match(data.reply,/Audit pass 1\/7/);
+ assert.match(data.reply,/next audit pass/);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM code_jobs').get().n,1);
+ assert.equal(db.prepare("SELECT status FROM gstack_runs WHERE id='prior'").get().status,'needs_input');
+ assert.equal(db.prepare('SELECT count(*) AS n FROM upgrade_proposals').get().n,0);
+});
+
+test('unscoped review uses real excerpts when the model asks for a path instead of reviewing',async t=>{
+ const {env,db}=await environment(t);
+ const previous=globalThis.fetch;t.after(()=>{globalThis.fetch=previous;});
+ globalThis.fetch=async url=>{
+  if(url===OLLAMA_ENDPOINT)return Response.json({type:'message',stop_reason:'end_turn',content:[{type:'text',text:'Which module should I review?'}]});
+  if(String(url).includes('/commits/'))return Response.json({sha:SHA});
+  if(String(url).includes('/git/trees/'))return Response.json({tree:[{type:'blob',path:'docs/status.md',sha:'b'.repeat(40),size:48}]});
+  if(String(url).endsWith('b'.repeat(40)))return Response.json({encoding:'base64',content:btoa('TODO: verify adapter compatibility\n')});
+  throw Error('Unexpected request');
+ };
+ const events=await readEvents(await route(chatRequest({message:'Please review the code and find unfinished work',stream:true}),env,{waitUntil(){}}));
+ const rendered=JSON.stringify(events);
+ assert.doesNotMatch(rendered,/Which module/);
+ assert.match(rendered,/docs\/status\.md:1/);
+ assert.match(rendered,/not confirmed defects/);
+ assert.match(rendered,/not recorded as done/);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM code_jobs').get().n,0);
+});
+
+test('generic review intent does not swallow focused reviews or conversation',async()=>{
+ const {broadCodeReview}=await import('../evidence-routing.mjs');
+ for(const q of ['review code','Can you please review the code and find missing features','audit RootCause','do a code review','Review the repo for issues','look through the RootCause code'])assert.equal(broadCodeReview(q),true,q);
+ for(const q of ['Review apps/web/src/lib/scan.ts','Review the code in billing','Review the codebase for Android UI regressions','What is a code review?','Do not review code','Fix code','Review the code style guide'])assert.equal(broadCodeReview(q),false,q);
+});
+
+test('a failed GitHub lookup does not ask for a path or improvise findings', async t=>{
+ const {env,db}=await environment(t);
+ const previous=globalThis.fetch;t.after(()=>{globalThis.fetch=previous;});
+ globalThis.fetch=async url=>{
+  assert.match(String(url),/^https:\/\/api\.github\.com\/repos\/Rootcause-OBD\/OBD2-SOFTWARE\//);
+  return new Response('API rate limit exceeded',{status:403});
+ };
+ await assert.rejects(route(request('review code'),env),/could not open the connected RootCause repository/);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM code_jobs').get().n,0);
+});

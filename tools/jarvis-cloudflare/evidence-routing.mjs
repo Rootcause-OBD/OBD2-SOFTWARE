@@ -1,6 +1,6 @@
 // RootCause read-only review routing. Only paths already in the pinned tree are selected.
 const PASSES = [
-  ['Repository map', ['README.md','docs/PLAN.md','docs/status.md','docs/architecture.md','DESIGN.md','package.json'], []],
+  ['Repository map and initial product risks', ['docs/status.md','docs/PLAN.md','README.md','apps/web/src/lib/scan.ts','apps/mobile/src/obd/scan.ts','services/cloud-api/app/api/v1/diagnose.py','apps/edge-daemon/src/main.rs'], []],
   ['Subscriptions: web, Android and billing', ['packages/schemas/plan_features.json','apps/web/src/app/(app)/workshop/billing/page.tsx','apps/mobile/src/plan/access.ts','apps/mobile/app/dongle/scan.tsx','services/cloud-api/app/api/v1/billing.py','services/cloud-api/app/services/billing.py','services/cloud-api/app/api/v1/auth.py'], ['apps/web/','apps/mobile/','services/cloud-api/']],
   ['Web application', ['apps/web/src/context/auth.tsx','apps/web/src/lib/entitlements.ts','apps/web/src/lib/api.ts','apps/web/src/app/(app)/workshop/page.tsx'], ['apps/web/src/app/','apps/web/tests/']],
   ['Android application', ['apps/mobile/app/index.tsx','apps/mobile/app/dongle/live.tsx','apps/mobile/src/state.tsx','apps/mobile/src/plan/access.ts','apps/mobile/src/web/policy.ts'], ['apps/mobile/app/','apps/mobile/tests/']],
@@ -10,7 +10,34 @@ const PASSES = [
 ];
 const billing = /\b(?:subscription[s]?|billing|pricing|tier[s]?|entitlement[s]?|checkout|stripe)\b/i;
 const audit = /\b(?:whole|entire|full|all)\s+(?:(?:the|rootcause|software|source)\s+){0,3}(?:repo(?:sitory)?|codebase)\b|\b(?:whole[- ]repo(?:sitory)?|repository-wide)\b|\baudit\s+(?:the\s+)?entire\s+rootcause\b|\baudit\s+pass\b/i;
-export const isAuditRequest = query => audit.test(String(query));
+export function broadCodeReview(query) {
+ const text=String(query??'').trim().replace(/\s+/g,' ');
+ // Generic owner requests have no filename or module to score. Do not turn
+ // targeted reviews, definitions, or ordinary chat into a repository audit.
+ const request=text.match(/^(?:(?:hey jarvis[, ]+|please\b[, ]*|(?:can|could|would) you\b\s*)*)(?:(?:(?:do|run|start)\s+(?:a\s+)?(?:code|repo(?:sitory)?)\s+review(?:\s+(?:of|on)\s+(?:the\s+)?(?:rootcause|(?:the )?(?:code|codebase|repo(?:sitory)?)))?)|(?:(?:review|audit|inspect|look through|go through)\s+(?:the\s+|our\s+|my\s+)?(?:(?:rootcause(?:'s)?\s+)?(?:source(?: code)?|code(?:base)?|repo(?:sitory)?)|rootcause)))([\s\S]*)$/i);
+ if(!request)return false;
+ const tail=request[1].trim();
+ return /^[.!?]*$/.test(tail)||/^(?:[,.:;-]?\s*)?(?:(?:and\s+)?(?:please\s+)?(?:find|flag|identify|look for|check for|see (?:if|what)|tell me|report|list)\b|for\s+(?:bugs?|issues?|problems?|gaps?|missing|unfinished|incomplete)\b)/i.test(tail);
+}
+export const isAuditRequest = query => audit.test(String(query))||broadCodeReview(query);
+
+export function reviewNeedsEvidence(answer, files) {
+ // Avoid sending the same path question after the server already found code.
+ // The fallback is deliberately factual, not a substitute for model analysis.
+ if(!answer?.trim())return true;
+ const asksForScope=/\b(?:which|what)\s+(?:specific\s+)?(?:file|module|component|path|area)\b|\b(?:specify|provide|select|choose|tell me|point me to)\b[^.?!\n]{0,55}\b(?:file|module|component|path|area)\b/i.test(answer);
+ return asksForScope && !files.some(f=>answer.includes(f.path));
+}
+export function reviewEvidenceFallback(files) {
+ const marker=/\bTODO\b|\bFIXME\b|\bnot (?:yet )?(?:verified|implemented|supported)\b|\b(?:still |remain[s]? )?(?:unverified|unfinished|unimplemented)\b|\breal[- ]car confirmation open\b/i;
+ const flags=[];
+ for(const file of files){
+  const line=file.content?.split('\n').find(l=>marker.test(l));
+  const matched=line?.match(/^(\d+):\s*(.+)$/);
+  if(matched)flags.push('- '+file.path+':'+matched[1]+' — '+matched[2].slice(0,200));
+ }
+ return 'I opened the source for this pass, but the model did not finish a usable findings review.'+(flags.length?'\n\nSource markers to verify (not confirmed defects):\n'+flags.slice(0,4).join('\n'):'\n\nNo explicit unfinished-work marker was found in the opened excerpts. This is not a clean bill of health.');
+}
 export const explicitReadOnly = query => /\bread[- ]only\b|\b(?:don['’]t|do not|no)\s+(?:edit|modify|change)(?:\s+(?:any|the|my|repo|source|code|files|production|workspace)|\b)/i.test(String(query));
 export const groundingQuery = query => /\b(?:how|why|which|where|does|compare|what)\b/i.test(query)&&billing.test(query);
 export const bareAck = query => /^(?:ok(?:ay)?|thanks|thank you|yep|yeah|yes)[.!\s]*$/i.test(String(query).trim());
@@ -33,7 +60,17 @@ export function nextAuditRequest(history) {
 // On a numbered subscription pass, start near the logic under review, not imports
 // or unrelated comments that happen to contain the words "audit" and "pass".
 export function reviewExcerptStart(path,lines,pass,query) {
- if(pass!==2||/\blines?\s+\d+/i.test(query))return null;
+ if(/\blines?\s+\d+/i.test(query))return null;
+ if(pass===1){
+  const pattern={
+   'apps/web/src/lib/scan.ts':/export async function scanModule/,
+   'apps/mobile/src/obd/scan.ts':/export async function scanCodes/,
+   'services/cloud-api/app/api/v1/diagnose.py':/def run_with_quota/,
+  }[path];
+  const found=pattern?lines.findIndex(line=>pattern.test(line)):-1;
+  return found<0?0:Math.max(0,found-5);
+ }
+ if(pass!==2)return null;
  if(path==='packages/schemas/plan_features.json')return 0;
  const anchors={
   'apps/web/src/app/(app)/workshop/billing/page.tsx':/portal|checkout/i,
