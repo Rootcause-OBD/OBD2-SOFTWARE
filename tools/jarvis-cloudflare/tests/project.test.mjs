@@ -383,7 +383,10 @@ test('gstack requests preserve real slash invocation and owner question continua
   assert.deepEqual(gstackRequest('/gstack qa https://example.com'),{skill:'qa',message:'https://example.com'});
   assert.deepEqual(gstackRequest('Inspect authentication','gstack-review'),{skill:'review',message:'Inspect authentication'});
   const previous={id:'123',skill:'office-hours',status:'needs_input'};
-  assert.equal(gstackRequest('Workshops in Adelaide',null,previous).resume,'123');
+  assert.equal(gstackRequest('Workshops in Adelaide',null,previous),null);
+  assert.equal(gstackRequest('Workshops in Adelaide','gstack-office-hours',previous),null);
+  assert.equal(gstackRequest('Continue',null,previous).resume,'123');
+  assert.deepEqual(gstackRequest('Continue office-hours: Workshop size','gstack-autoplan',previous),{skill:'office-hours',message:'Workshop size',resume:'123'});
   assert.equal(gstackRequest('/unknown new task',null,previous),null);
   assert.equal(gstackRequest('ordinary chat'),null);
 });
@@ -1160,4 +1163,39 @@ test('the runner copy list is closed under local imports',async()=>{
     }
   }
   assert.deepEqual(missing,[],'runner files import siblings missing from the copy list:\n'+missing.join('\n'));
+});
+
+test('a timed-out workflow never looks queued or resumable, even with stale checkpoint status',async t=>{
+ const {env,db}=await environment(t);
+ const job=await queueJob(env,{title:'Autoplan',kind:'gstack',profile:'gstack',base_sha:SHA,edits:[{skill:'autoplan',message:'Plan milestone',thread:'legacy'}]});
+ db.prepare("UPDATE code_jobs SET status='failed',summary='Runner stopped or timed out.',completed_at='2026-12-06T21:30:00.000Z' WHERE id=?").run(job.id);
+ db.prepare("UPDATE gstack_runs SET report='Earlier progress',status='queued',updated_at='2026-12-06T21:20:00.000Z' WHERE id=?").run(job.id);
+ const cards=await gstackRuns(env,'legacy');
+ assert.equal(cards[0].status,'failed');
+ assert.equal(cards[0].report,'Runner stopped or timed out.');
+ assert.equal(cards[0].updated_at,'2026-12-06T21:30:00.000Z');
+ const out=await(await route(chatRequest({message:'Continue autoplan',skill:'gstack-review',execute:true}),env)).json();
+ assert.match(out.reply,/last \/autoplan run failed/);
+ assert.equal(out.job,null);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM code_jobs').get().n,1);
+ // Even a stale checkpoint that looks paused is not a valid resume target.
+ db.prepare("UPDATE gstack_runs SET status='needs_input' WHERE id=?").run(job.id);
+ await assert.rejects(queueJob(env,{title:'Resume',kind:'gstack',profile:'gstack',base_sha:SHA,edits:[{skill:'autoplan',message:'Resume',thread:'legacy',resume:job.id}]}),/cannot be resumed/);
+});
+
+test('an unrelated chat cannot answer or advance a paused workflow', async t=>{
+ const {env,db}=await environment(t);
+ const job=await queueJob(env,{title:'Autoplan',kind:'gstack',profile:'gstack',base_sha:SHA,edits:[{skill:'autoplan',message:'Plan milestone',thread:'legacy'}]});
+ db.prepare("UPDATE code_jobs SET status='needs_input' WHERE id=?").run(job.id);
+ db.prepare("UPDATE gstack_runs SET status='needs_input' WHERE id=?").run(job.id);
+ ollama(t,()=>Response.json({type:'message',stop_reason:'end_turn',content:[{type:'text',text:'Normal chat reply.'}]}));
+ const text='What does a lever do?';
+ const response=await(await route(chatRequest({message:text}),env)).json();
+ assert.equal(response.reply,'Normal chat reply.');
+ assert.equal(response.job,null);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM code_jobs').get().n,1);
+ assert.equal(db.prepare('SELECT status FROM gstack_runs WHERE id=?').get(job.id).status,'needs_input');
+ const resumed=await(await route(chatRequest({message:'Continue autoplan: use the draft',execute:true}),env)).json();
+ assert.match(resumed.reply,/checkpoint is from the runner.*Nothing was queued or changed/);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM code_jobs').get().n,1);
 });

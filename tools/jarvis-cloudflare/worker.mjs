@@ -250,10 +250,11 @@ async function chatTurn(env,b,thread,content,attachments,hooks={},userMessage=nu
   const continuing=!b.connection&&auditContinuation(content);
   const auditOnly=continuing||explicitReadOnly(content)||isAuditRequest(content);
   const named=!b.connection&&!auditOnly?namedGstackResume(content):null;
-  const historySql='SELECT g.id,g.skill,g.status,c.base_sha FROM gstack_runs g JOIN code_jobs c ON c.id=g.id WHERE g.thread_id=?';
-  const previous=named?await first(env,historySql+' AND g.skill=? ORDER BY c.created_at DESC,g.rowid DESC LIMIT 1',thread,named.skill):await first(env,historySql+' ORDER BY g.updated_at DESC LIMIT 1',thread);
+  const historySql="SELECT g.id,g.skill,CASE WHEN c.status='needs_input' AND g.status<>'needs_input' THEN 'unavailable' ELSE c.status END AS status,c.base_sha FROM gstack_runs g JOIN code_jobs c ON c.id=g.id WHERE g.thread_id=?";
+  const previous=named?await first(env,historySql+' AND g.skill=? ORDER BY c.created_at DESC,g.rowid DESC LIMIT 1',thread,named.skill):await first(env,historySql+' ORDER BY c.created_at DESC,g.rowid DESC LIMIT 1',thread);
   if(named&&previous?.status!=='needs_input'&&!['queued','running'].includes(previous?.status)){
-   const reply='There is no /'+named.skill+' checkpoint waiting for input in this conversation. Nothing was queued. To start it from scratch, use /'+named.skill+'.';
+   const terminal=previous&&['failed','cancelled'].includes(previous.status);
+   const reply=terminal?'The last /'+named.skill+' run '+(previous.status==='failed'?'failed':'was cancelled')+'; it is not queued or waiting for an answer. Nothing new was queued. Check the run report before starting it again.':'There is no /'+named.skill+' checkpoint waiting for input in this conversation. Nothing was queued. To start it from scratch, use /'+named.skill+'.';
    return {reply,job:null,source:null};
   }
   if(named){
@@ -268,6 +269,7 @@ async function chatTurn(env,b,thread,content,attachments,hooks={},userMessage=nu
   if(requested){
    const gstackSkillObj=GSTACK.skills.find(s=>s.command===requested.skill||s.id===requested.skill);
    if(!isCapabilityEnabled(disabled,'skill:'+(gstackSkillObj?.id||requested.skill),'gstack'))fail(409,'Skill /'+requested.skill+' is disabled. Enable it in Skills & Plugins to run it.');
+   if(requested.resume)return {reply:'The saved /'+requested.skill+' checkpoint is from the runner. This direct-chat build cannot resume it. Nothing was queued or changed.',job:null,source:null};
    // No runner: a gstack request is handled directly in chat. A review reads and
    // reviews the live source now; a change prepares exact edits and opens a pull
    // request. It falls through to the coding/review path below.
