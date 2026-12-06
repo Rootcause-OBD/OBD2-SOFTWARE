@@ -17,7 +17,7 @@ import {validateEdits, queueJob, claimJob, finishJob, verifyRunnerToken, AUDIENC
 import {applyText, applyEdits, safePath, run} from '../action-runner.mjs';
 import {sourceAllowed, codingRequest, repositoryReviewTools} from '../coding.mjs';
 import {ASSETS} from '../assets.mjs';
-import {menuEntries,filterEntries,slashQuery} from '../slash-menu.mjs';
+import {composerChoices,menuEntries,filterEntries,slashQuery,chatConnector} from '../slash-menu.mjs';
 import {GSTACK_SCHEMA} from '../gstack-service.mjs';
 import {gstackAI,gstackContext,gstackProgress,gstackRuns} from '../gstack-service.mjs';
 import {GSTACK} from '../gstack-catalog.mjs';
@@ -1036,7 +1036,7 @@ test('a provider outage saves the owner message and an explicit failure reply in
   await assert.rejects(failed,e=>e.status===409);
   saved=savedMessages(db);
   assert.deepEqual(saved.map(m=>m.role),['user','assistant']);
-  assert.match(saved[1].content,/Connect this service first\. Your message is saved; no reply was completed\./);
+  assert.match(saved[1].content,/Connect this service first in Settings.*Your message is saved; no reply was completed\./);
 });
 
 test('streamed provider failure reports an error event and still leaves a saved reply',async t=>{
@@ -1050,7 +1050,7 @@ test('streamed provider failure reports an error event and still leaves a saved 
   // A failure thrown inside a streamed turn becomes an error event with the same saved note.
   db.exec('DELETE FROM messages');
   const thrown=await readEvents(await route(chatRequest({message:'Check Xero',connection:'xero',stream:true}),env));
-  assert.deepEqual(thrown.map(e=>e.event),['saved','error']);assert.equal(thrown[1].data.status,409);
+  assert.deepEqual(thrown.map(e=>e.event),['saved','status','error']);assert.equal(thrown.at(-1).data.status,409);
   assert.match(savedMessages(db).at(-1).content,/no reply was completed/);
 });
 
@@ -1160,4 +1160,61 @@ test('the runner copy list is closed under local imports',async()=>{
     }
   }
   assert.deepEqual(missing,[],'runner files import siblings missing from the copy list:\n'+missing.join('\n'));
+});
+
+test('composer only offers supported connected sources and enabled skills; workflow commands stay in slash menu', async ()=>{
+ const {IDS}=await import('../connections.mjs');
+ const {CATALOG}=await import('../catalog.mjs');
+ const active=[...CATALOG,...GSTACK.skills.map(s=>({...s,origin:'gstack'})),{id:'custom-fixture',title:'Custom Fixture',origin:'custom'}];
+ const providerIds=[...new Set([...IDS,'github','stripe'])];
+ const choices=composerChoices(active,providerIds.map(id=>({id,has_secret:1})),[]);
+ assert.deepEqual(choices.filter(x=>x.group==='Connections').map(x=>x.value).sort(),providerIds.filter(x=>x!=='ollama').map(x=>'connector:'+x).sort());
+ assert.ok(providerIds.filter(x=>x!=='ollama').every(chatConnector));
+ assert.equal(choices.filter(x=>x.group==='Skills').length,CATALOG.length+1);
+ assert.ok(menuEntries(active,[]).some(x=>x.group==='gstack'));
+ assert.deepEqual(composerChoices([{id:'disabled',enabled:false}], [{id:'github',has_secret:1},{id:'stripe',has_secret:0},{id:'fake',has_secret:1}],['connector:github']),[]);
+});
+
+test('selected custom skill is applied, unknown and disabled selections do not fall back', async t=>{
+ const {env,db}=await environment(t);
+ db.prepare('INSERT INTO skills VALUES(?,?,?)').run('custom-fixture','Workshop Support','SYNTHETIC_SUPPORT_GUIDANCE');
+ ollama(t,body=>{assert.match(body.system,/Selected skill: Workshop Support/);assert.match(body.system,/SYNTHETIC_SUPPORT_GUIDANCE/);return Response.json({type:'message',stop_reason:'end_turn',content:[{type:'text',text:'Support triage reply'}]});});
+ const out=await(await route(chatRequest({message:'Triage today',skill:'custom-fixture'}),env)).json();
+ assert.equal(out.reply,'Support triage reply');
+ await assert.rejects(route(chatRequest({message:'Triage today',skill:'not-installed'}),env),/selected skill is unavailable/);
+ const {setPluginEnabled}=await import('../registry.mjs');await setPluginEnabled(env,'skill:custom-fixture',false);
+ await assert.rejects(route(chatRequest({message:'Triage today',skill:'custom-fixture'}),env),/selected skill is disabled/);
+ assert.equal(db.prepare('SELECT count(*) n FROM code_jobs').get().n,0);
+});
+
+test('GitHub and Stripe menu selections fetch only scoped fixture data; conflicting choices never fetch',async t=>{
+ const {env,db}=await environment(t);env.ENCRYPTION_KEY='a1'.repeat(32);
+ const insert=db.prepare('INSERT INTO integrations VALUES(?,?,?,?)');
+ insert.run('github','{}',await seal('test-github-fixture',env.ENCRYPTION_KEY),new Date().toISOString());
+ insert.run('stripe','{}',await seal('sk_test_fixture',env.ENCRYPTION_KEY),new Date().toISOString());
+ const old=globalThis.fetch;t.after(()=>{globalThis.fetch=old;});
+ const calls=[];
+ globalThis.fetch=async(url,opts={})=>{
+  if(url===OLLAMA_ENDPOINT){
+   const body=JSON.parse(opts.body);
+   assert.match(body.system,/Read-only connector evidence/);
+   assert.doesNotMatch(body.system,/sk_test_fixture|test-github-fixture|sub_private/);
+   assert.match(body.system,/Fixture pull request|read-only subscription status sample/);
+   return Response.json({type:'message',stop_reason:'end_turn',content:[{type:'text',text:'Read-only summary'}]});
+  }
+  calls.push(String(url));assert.equal(opts.method??'GET','GET');
+  if(String(url).includes('api.github.com/repos/Rootcause-OBD/OBD2-SOFTWARE/pulls'))return Response.json([{number:9,title:'Fixture pull request',draft:true}]);
+  if(String(url)==='https://api.stripe.com/v1/subscriptions?limit=10')return Response.json({data:[{id:'sub_private',status:'active',livemode:false}],has_more:false});
+  throw Error('Unexpected route');
+ };
+ await assert.rejects(route(chatRequest({message:'Check pulls',skill:'tool-health',connection:'github'}),env),/Clear the skill/);
+ await assert.rejects(route(chatRequest({message:'Check pulls',connection:'github',execute:true}),env),/Clear the skill/);
+ await assert.rejects(route(chatRequest({message:'Inspect model',connection:'ollama'}),env),/not available in chat/);
+ assert.equal(calls.length,0);
+ for(const connection of ['github','stripe']){
+  const out=await(await route(chatRequest({message:'Show evidence',connection}),env)).json();
+  assert.equal(out.reply,'Read-only summary');assert.equal(out.job,null);
+ }
+ assert.equal(calls.length,2);
+ assert.equal(db.prepare('SELECT count(*) n FROM code_jobs').get().n,0);
 });
