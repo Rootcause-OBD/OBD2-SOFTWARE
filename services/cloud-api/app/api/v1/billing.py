@@ -17,7 +17,6 @@ from app.db.session import tenant_session
 from app.observability.metrics import count
 from app.services.billing import (
     ACTIONABLE_EVENTS,
-    IMMO_ELIGIBLE,
     TRIAL_DAYS,
     BillingApplyError,
     apply_stripe_event,
@@ -120,10 +119,10 @@ def create_checkout_session(req: CheckoutRequest, principal: RequirePrincipal) -
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"The {req.tier.value.title()} plan isn't offered",
         )
-    if req.immo_addon and req.tier not in IMMO_ELIGIBLE:
+    if req.immo_addon:
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="The IMMO add-on is only available on Workshop and Fleet",
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Real-vehicle key programming is not available for purchase",
         )
 
     settings = get_settings()
@@ -139,14 +138,6 @@ def create_checkout_session(req: CheckoutRequest, principal: RequirePrincipal) -
             detail=f"Stripe price ID for {req.tier.value} {req.interval} is not configured",
         )
     line_items = [{"price": price_id, "quantity": 1}]
-    if req.immo_addon:
-        immo_price = settings.immo_price_id(req.interval)
-        if not immo_price:
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail=f"Stripe price ID for IMMO {req.interval} is not configured",
-            )
-        line_items.append({"price": immo_price, "quantity": 1})
 
     trial = False
     if req.start_trial:
@@ -191,7 +182,7 @@ def create_checkout_session(req: CheckoutRequest, principal: RequirePrincipal) -
                         "code": "subscription_exists",
                         "message": (
                             "This workspace already has a subscription. Change plan, "
-                            "interval or the IMMO add-on in Manage billing."
+                            "or interval in Manage billing."
                         ),
                     },
                 )

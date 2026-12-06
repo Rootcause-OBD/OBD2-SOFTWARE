@@ -11,7 +11,7 @@
 
 import { EdgeRequestError } from "@/lib/edge-client";
 import type { VehicleModule } from "@/lib/api";
-import type { ModuleResult, ScanTarget } from "@/lib/scan";
+import { emissionsAddress, type ModuleResult, type ScanTarget } from "@/lib/scan";
 import type { BusProtocol, DiagProtocol } from "@/types/edge-protocol";
 import {
   BMW_TESTER,
@@ -97,6 +97,7 @@ export interface Probe {
 }
 
 export interface DiscoveryPlan {
+  busProtocol?: BusProtocol | null;
   family: string;
   network: Network;
   probes: Probe[];
@@ -148,7 +149,7 @@ export function buildPlan(opts: {
 
   if (!CAN_NETWORKS.has(network)) {
     notes.push(`Connected on ${NETWORK_LABEL[network]}: only the engine's emissions codes can be read on this network, so no module sweep was run.`);
-    return { family: id, network, probes: [], elsewhere, notes };
+    return { family: id, busProtocol: opts.protocol, network, probes: [], elsewhere, notes };
   }
 
   for (const m of family.modules) {
@@ -181,7 +182,7 @@ export function buildPlan(opts: {
     );
   }
   if (family.networks_note) notes.push(family.networks_note);
-  return { family: id, network, probes, elsewhere, notes };
+  return { family: id, busProtocol: opts.protocol, network, probes, elsewhere, notes };
 }
 
 export type DiagFn = (req: { tx: number; rx: number; protocol: DiagProtocol; payloadHex: string }) => Promise<{ positive: boolean }>;
@@ -217,6 +218,7 @@ export async function discover(
   const notes: string[] = [];
   const blockedWidth = new Set<"11" | "29">();
   let skipped = 0;
+  const engine = emissionsAddress(plan.busProtocol);
 
   for (let i = 0; i < plan.probes.length; i += 1) {
     if (opts.signal?.aborted) {
@@ -263,7 +265,7 @@ export async function discover(
         tx: p.tx,
         rx: p.rx,
         protocol: p.protocol,
-        obd: p.tx === 0x7e0 && p.rx === 0x7e8,
+        obd: p.tx === engine.tx && p.rx === engine.rx,
         name: p.name,
         discovered: !p.named,
       });
@@ -275,7 +277,7 @@ export async function discover(
   // The engine's emissions codes are always worth asking for, even when the
   // engine ignores TesterPresent or sits at a non-standard enhanced address.
   if (!found.some((t) => t.obd)) {
-    found.unshift({ module: "ENGINE", tx: 0x7e0, rx: 0x7e8, protocol: null, obd: true, name: "Emissions (OBD-II)", discovered: false });
+    found.unshift({ module: "ENGINE", ...engine, protocol: null, obd: true, name: "Emissions (OBD-II)", discovered: false });
   }
   return { found, notes, skipped };
 }

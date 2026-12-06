@@ -1203,8 +1203,8 @@ GENERIC_PROFILE = "generic_obd2_uds"
 
 GENERIC_PLATFORM: dict[str, Any] = {
     "make": "Universal OBD-II / EOBD",
-    "model": "Generic ISO 15765 / KWP2000 / J1850 Vehicle",
-    "engine": "All OBD-II Compliant Powertrains",
+    "model": "Unlisted or unconfirmed vehicle",
+    "engine": "Emissions diagnostics on compatible OBD-II powertrains",
     "family": "generic",
     "wmi_prefixes": [],
     "protocols": [
@@ -1289,13 +1289,13 @@ def decode_vin_platform(vin: str) -> dict[str, Any]:
         for profile, info in VEHICLE_PLATFORMS.items()
         if wmi in info["wmi_prefixes"]
     ]
-    if year is not None and any("years" in info for _, info in candidates):
+    if year is not None:
         dated = [
             (profile, info)
             for profile, info in candidates
             if "years" not in info or info["years"][0] <= year <= info["years"][1]
         ]
-        candidates = dated or candidates
+        candidates = dated
     if candidates:
         profile, info = candidates[0]
         return {
@@ -1303,6 +1303,7 @@ def decode_vin_platform(vin: str) -> dict[str, Any]:
             "profile": profile,
             "wmi": wmi,
             "model_year": year,
+            "match_status": "suggested",
             "ambiguous_with": [p for p, _ in candidates[1:]],
             **info,
         }
@@ -1311,6 +1312,7 @@ def decode_vin_platform(vin: str) -> dict[str, Any]:
         "profile": GENERIC_PROFILE,
         "wmi": wmi,
         "model_year": year,
+        "match_status": "generic_only",
         "ambiguous_with": [],
         **GENERIC_PLATFORM,
     }

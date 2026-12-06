@@ -4,7 +4,7 @@
 
 import { parseObdDtcs, parseUdsDtcs, bytesOf, dtcText, nrcText, parseRegistryId, type ReadDtc } from "@obd2/core/diag";
 import { EdgeRequestError } from "@/lib/edge-client";
-import type { DiagCommandResponse, DiagProtocol } from "@/types/edge-protocol";
+import type { BusProtocol, DiagCommandResponse, DiagProtocol } from "@/types/edge-protocol";
 import type { VehicleModule } from "@/lib/api";
 
 export type ScanProtocol = "UDS" | "KWP2000";
@@ -36,6 +36,8 @@ export interface ModuleResult {
   outcome: ModuleOutcome;
   dtcs: ScanDtc[];
   message: string;
+  /** Some requested code reads failed, or could not be verified. */
+  partial?: boolean;
 }
 
 export type DiagFn = (req: {
@@ -44,6 +46,13 @@ export type DiagFn = (req: {
   protocol: DiagProtocol;
   payloadHex: string;
 }) => Promise<DiagCommandResponse>;
+
+/** Standard emissions endpoint for the connection, independent of VIN or make. */
+export function emissionsAddress(protocol: BusProtocol | null | undefined): { tx: number; rx: number } {
+  return protocol === "ISO15765_29_500" || protocol === "ISO15765_29_250"
+    ? { tx: 0x18da10f1, rx: 0x18daf110 }
+    : { tx: 0x7e0, rx: 0x7e8 };
+}
 
 const ENGINE: ScanTarget = { module: "ENGINE", tx: 0x7e0, rx: 0x7e8, protocol: "UDS", obd: true };
 
@@ -120,6 +129,8 @@ export async function scanModule(diag: DiagFn, t: ScanTarget): Promise<ModuleRes
   const notes: string[] = [];
   let answered = false;
   let refused = false;
+  let validReplies = 0;
+  let incomplete = false;
   let failure: string | null = null;
 
   const record = (list: ReadDtc[], source: string) => {
@@ -136,13 +147,9 @@ export async function scanModule(diag: DiagFn, t: ScanTarget): Promise<ModuleRes
   for (const [protocol, payload, source] of steps) {
     const { res, err } = await ask(diag, t, protocol, payload);
     if (err) {
+      incomplete = true;
       if (err instanceof EdgeRequestError && (err.code === "TIMEOUT" || err.code === "CLIENT_TIMEOUT")) {
         notes.push(`${source}: no response`);
-        // A module that ignores one service may still answer another; but if
-        // the first request times out the module is almost certainly absent.
-        if (!answered && steps[0][2] === source) {
-          return { target: t, outcome: "no_response", dtcs: [], message: "The module didn't respond." };
-        }
         continue;
       }
       failure = err instanceof EdgeRequestError ? `${err.message} ${err.hint}` : err.message;
@@ -158,10 +165,26 @@ export async function scanModule(diag: DiagFn, t: ScanTarget): Promise<ModuleRes
         continue;
       }
       refused = true;
+      incomplete = true;
       notes.push(`${source}: ${nrcText(res!.nrc?.code ?? 0x10, res!.nrc?.name)}`);
       continue;
     }
     const hex = res!.response_hex;
+    const body = bytesOf(hex);
+    const wellFormed = /^(?:[0-9a-f]{2})+$/i.test(hex) && (
+      protocol === "OBD" ? body[0] === Number.parseInt(payload, 16) + 0x40 &&
+        ((body.length - 1) % 2 === 0 || body[1] === (body.length - 2) / 2) :
+      protocol === "UDS" ? body[0] === 0x59 && body[1] === 0x02 &&
+        body.length >= 3 && (body.length - 3) % 4 === 0 :
+      body[0] === 0x58 && body.length >= 2 && (body.length - 2) % 3 === 0 &&
+        body[1] === (body.length - 2) / 3
+    );
+    if (!wellFormed) {
+      incomplete = true;
+      notes.push(`${source}: unreadable reply`);
+      continue;
+    }
+    validReplies += 1;
     if (payload === "03") record(parseObdDtcs(0x03, hex), source);
     else if (payload === "07") record(parseObdDtcs(0x07, hex), source);
     else if (payload === "0A") record(parseObdDtcs(0x0a, hex), source);
@@ -170,14 +193,23 @@ export async function scanModule(diag: DiagFn, t: ScanTarget): Promise<ModuleRes
   }
 
   if (failure && !answered) return { target: t, outcome: "error", dtcs, message: failure };
+  if (!answered && notes.length) {
+    return { target: t, outcome: "no_response", dtcs: [], message: "The module didn't respond." };
+  }
   const merged = mergeDtcs(dtcs);
   if (merged.length > 0) {
-    return { target: t, outcome: "codes", dtcs: merged, message: `${merged.length} code${merged.length === 1 ? "" : "s"}` };
+    return {
+      target: t, outcome: "codes", dtcs: merged, partial: incomplete,
+      message: incomplete ? "Some code reads did not complete. Previous codes were kept." : `${merged.length} code${merged.length === 1 ? "" : "s"}`,
+    };
   }
-  if (refused && !dtcs.length && notes.length === steps.length) {
+  if (refused && validReplies === 0) {
     return { target: t, outcome: "refused", dtcs: [], message: notes.join(" ") };
   }
-  return { target: t, outcome: "clear", dtcs: [], message: failure ?? "No codes stored." };
+  if (incomplete || !validReplies) {
+    return { target: t, outcome: "error", dtcs: [], message: failure ?? (notes.join(" ") || "No valid code reads completed.") };
+  }
+  return { target: t, outcome: "clear", dtcs: [], message: "No codes reported by the completed checks." };
 }
 
 const STATUS_RANK: Record<string, number> = { confirmed: 0, stored: 1, permanent: 2, pending: 3, history: 4 };
@@ -226,7 +258,7 @@ export interface RecordedDtc {
  */
 export function mergeJobDtcs(previous: RecordedDtc[], results: ModuleResult[], fresh: RecordedDtc[]): RecordedDtc[] {
   const answered = new Set(
-    results.filter((r) => r.outcome === "codes" || r.outcome === "clear").map((r) => r.target.module),
+    results.filter((r) => !r.partial && (r.outcome === "codes" || r.outcome === "clear")).map((r) => r.target.module),
   );
   const key = (d: { code: string; module: string }) => `${d.module}|${d.code}`;
   const now = new Set(fresh.map(key));

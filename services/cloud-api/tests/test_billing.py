@@ -13,6 +13,7 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import OperationalError
@@ -187,6 +188,7 @@ def test_catalog_lists_new_prices_and_fleet_and_adelaide_tz(client: TestClient):
     assert by_tier["FLEET"]["sites"] == 3
     assert by_tier["FLEET"]["ai_diagnoses"] == 1000
     assert body["immo_addon"]["monthly_price_aud"] == 49
+    assert body["immo_addon"]["available_for_purchase"] is False
     assert today_adelaide().isoformat()  # timezone helper is callable
 
 
@@ -259,7 +261,7 @@ def test_checkout_creates_session_for_owner(client: TestClient, monkeypatch: pyt
     monkeypatch.setattr("stripe.checkout.Session.create", _create)
     res = client.post(
         "/api/v1/billing/checkout-session",
-        json={"tier": "WORKSHOP", "interval": "month", "immo_addon": True, "start_trial": True},
+        json={"tier": "WORKSHOP", "interval": "month", "start_trial": True},
         headers=_auth(owner["access_token"]),
     )
     assert res.status_code == 200, res.text
@@ -270,7 +272,23 @@ def test_checkout_creates_session_for_owner(client: TestClient, monkeypatch: pyt
     assert captured["subscription_data"]["trial_period_days"] == 14
     prices = [item["price"] for item in captured["line_items"]]
     assert WORKSHOP_PRICE in prices
-    assert IMMO_PRICE in prices
+    assert IMMO_PRICE not in prices
+
+
+def test_checkout_refuses_unavailable_key_programming_before_stripe(monkeypatch):
+    from app.api.v1 import billing as routes
+    from app.db.models import SubscriptionTier
+
+    monkeypatch.setattr(routes, "require_owner", lambda _: None)
+    with pytest.raises(HTTPException) as exc:
+        routes.create_checkout_session(
+            routes.CheckoutRequest(
+                tier=SubscriptionTier.WORKSHOP, interval="month", immo_addon=True
+            ),
+            SimpleNamespace(),
+        )
+    assert exc.value.status_code == 409
+    assert "not available for purchase" in exc.value.detail
 
 
 @pytest.mark.skipif(not _postgres_up(), reason="needs Postgres")

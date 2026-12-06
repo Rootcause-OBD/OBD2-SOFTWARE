@@ -181,7 +181,7 @@ export function DtcCard() {
           ? `Scanned ${formatTime(scan.at)} · ${answeredCount} module${answeredCount === 1 ? "" : "s"} answered`
           : storedDtcs.length
             ? "Saved on this job"
-            : "Scan every module for stored, pending and permanent codes."
+            : "Scan reachable modules for the fault-code types they report."
       }
       actions={
         open ? (
@@ -279,7 +279,7 @@ export function DtcCard() {
                       {r.target.discovered ? <span className="ml-1 font-sans">· found by address search</span> : null}
                     </p>
                   )}
-                  {r.outcome !== "codes" && r.outcome !== "clear" ? <p className="mt-1 text-xs text-muted">{r.message}</p> : null}
+                  {r.partial || (r.outcome !== "codes" && r.outcome !== "clear") ? <p className="mt-1 text-xs text-muted">{r.message}</p> : null}
                 </li>
               );
             })}
@@ -324,11 +324,11 @@ export function DtcCard() {
             </table>
           </div>
         ) : !scanning ? (
-          <EmptyState title={scan ? "No codes stored" : "No codes recorded yet"}>
+          <EmptyState title={scan ? "No codes shown" : "No codes recorded yet"}>
             {scan
-              ? "Every module that answered reported no stored, pending or permanent codes."
+              ? "No codes returned from completed reads. Check the module results above for any incomplete or unsupported reads."
               : connected
-                ? "Run a scan to read every module."
+                ? "Run a scan to check the modules this adapter can reach."
                 : open
                   ? "Connect the vehicle, then scan."
                   : "This job was closed without any codes recorded."}

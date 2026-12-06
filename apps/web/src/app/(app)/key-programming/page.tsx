@@ -27,7 +27,7 @@ const STEPS: [Step, string][] = [
 const CHECK_TEXT: Record<keyof ImmoEligibility["checks"], { label: string; fix: React.ReactNode }> = {
   feature_enabled: { label: "Key programming is switched on for this service", fix: "It's off on this server. Ask your administrator." },
   plan: { label: "Workshop or Fleet plan", fix: <Link className="underline" href="/workshop/billing">See plans</Link> },
-  addon: { label: "IMMO add-on", fix: <Link className="underline" href="/workshop/billing">Add it to your plan</Link> },
+  addon: { label: "IMMO add-on", fix: "Not available for purchase." },
   aasra: { label: "Workshop verified with AASRA", fix: <Link className="underline" href="/workshop#accreditation">The owner submits it on the Workshop page</Link> },
   technician: { label: "You're an accredited technician", fix: "Send your AASRA details and evidence below for review." },
 };
@@ -226,7 +226,7 @@ export default function KeyProgrammingPage() {
     }
   };
 
-  const header = <PageHeader title="Key programming" subtitle="Guided, AASRA-gated immobilizer key learning with owner authorisation. Every step is audited." />;
+  const header = <PageHeader title="Key programming" subtitle="Simulator workflow only. Real-vehicle key programming is not available." />;
 
   if (eligError) {
     return (

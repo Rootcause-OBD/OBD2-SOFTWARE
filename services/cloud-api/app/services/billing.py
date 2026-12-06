@@ -67,10 +67,8 @@ IMMO_ADDON = {
     "annual_price_aud": 490,
     "eligible_tiers": tuple(t.tier for t in _PLANS.tiers if t.immo_eligible),
     "feature": "IMMO_PROGRAM",
-    "description": (
-        "Immobilizer / key-learn add-on. Still gated by AASRA, "
-        "technician accreditation, and OEM policy."
-    ),
+    "available_for_purchase": False,
+    "description": "Real-vehicle key programming is not available for purchase.",
 }
 
 

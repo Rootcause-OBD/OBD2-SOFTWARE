@@ -223,3 +223,17 @@ describe("scanModule KWP fallback", () => {
     expect(r.outcome).toBe("refused");
   });
 });
+
+describe("manufacturer-independent emissions scan", () => {
+  it.each(["ISO15765_29_500", "ISO15765_29_250"] as const)(
+    "keeps the standard 29-bit engine read available with no profile on %s",
+    async (protocol) => {
+      const plan = buildPlan({ family: null, registryModules: null, protocol });
+      // No enhanced probe answered: a compatible generic engine can still support OBD.
+      const result = await discover(async () => { throw new Error("No enhanced response"); }, { ...plan, probes: [] }, { paceMs: 0 });
+      expect(result.found).toEqual([
+        expect.objectContaining({ tx: 0x18da10f1, rx: 0x18daf110, obd: true, protocol: null }),
+      ]);
+    },
+  );
+});

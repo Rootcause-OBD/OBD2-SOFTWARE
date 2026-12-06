@@ -28,7 +28,6 @@ function BillingInner() {
   const [state, setState] = useState<BillingState | null>(null);
   const [loadError, setLoadError] = useState<ApiError | null>(null);
   const [interval, setInterval_] = useState<"month" | "year">("month");
-  const [immo, setImmo] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const checkout = params.get("checkout");
@@ -74,7 +73,6 @@ function BillingInner() {
         body: {
           tier,
           interval: trial ? "month" : interval,
-          immo_addon: immo && state!.immo_addon.eligible_tiers.includes(tier),
           start_trial: trial,
           success_url: "/workshop/billing?checkout=success",
           cancel_url: "/workshop/billing?checkout=cancel",
@@ -201,16 +199,7 @@ function BillingInner() {
         }
       >
         <div className="space-y-4">
-          <label className="flex min-h-[44px] items-start gap-3 text-sm">
-            <input type="checkbox" className="mt-1 h-5 w-5" checked={immo} onChange={(e) => setImmo(e.target.checked)} />
-            <span>
-              Add key programming (IMMO add-on) · {aud(interval === "year" ? state.immo_addon.annual_price_aud : state.immo_addon.monthly_price_aud)}/
-              {interval === "year" ? "year" : "month"}
-              <span className="block text-xs text-muted">
-                {state.immo_addon.description} Available on {state.immo_addon.eligible_tiers.map((t) => TIER_LABEL[t]).join(" and ")}.
-              </span>
-            </span>
-          </label>
+          <p className="text-sm text-muted">Real-vehicle key programming is not available for purchase.</p>
           <ul className="grid gap-3 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-5">
             {tiers.map((t: TierInfo) => {
               const price = interval === "year" ? t.annual_price_aud : t.monthly_price_aud;
@@ -239,7 +228,6 @@ function BillingInner() {
                     {appExtras(t.tier).map((label) => (
                       <li key={label}>✓ {label} (Android app)</li>
                     ))}
-                    {immo && state.immo_addon.eligible_tiers.includes(t.tier) ? <li>✓ Key programming add-on</li> : null}
                   </ul>
                   <div className="mt-auto space-y-2 pt-4">
                     {t.tier === "COMMUNITY" || native ? null : current ? (

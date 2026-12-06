@@ -93,6 +93,7 @@ def _key() -> str:
         {"enter_session_hex": "1002"},  # programming session
         {"exit_session_hex": "1003"},
         {"function_id": "made_up"},
+        {"engine": "  "},
         {"year_from": 2020, "year_to": 2010},
         {"expected_seconds": 0},
         {"service": "InputOutputControlByIdentifier", "start_hex": "2F 05 01 00"},
@@ -237,7 +238,7 @@ def test_service_functions_api_uses_job_vehicle(client):
     body = client.get(f"/api/v1/service-functions?job_id={jid}", headers=h).json()
     assert body["source"] == "none"
     assert all(f["availability"] == "no_verified_procedure" for f in body["functions"])
-    assert "No verified OEM procedures" in body["note"]
+    assert "No verified OEM procedure" in body["note"]
 
     # Virtual adapter keeps the simulator procedures regardless of the job.
     client.patch(f"/api/v1/jobs/{jid}", json={"model_year": 2016}, headers=h)
@@ -359,3 +360,25 @@ def test_feed_sync_uses_bearer_key_and_replaces(client, monkeypatch):
         assert exc.value.status_code == 502
     finally:
         get_settings.cache_clear()
+
+
+def test_ambiguous_or_engine_specific_procedures_do_not_match_unverified_identity():
+    from app.db.models import ProcedureRecord, ProcedureSource
+
+    today = date(2026, 12, 6)
+    active = ProcedureSource(licensed_until=today)
+    expired = ProcedureSource(licensed_until=today - timedelta(days=1))
+    default = ProcedureRecord(function_id="oil_reset", procedure={"fixture": 1})
+    same = ProcedureRecord(function_id="oil_reset", procedure={"fixture": 1})
+    different = ProcedureRecord(function_id="oil_reset", procedure={"fixture": 2})
+    specific = ProcedureRecord(function_id="oil_reset", engine="Engine A", procedure={"fixture": 1})
+
+    choose = procedures._unambiguous_procedures
+    assert choose([(default, active), (same, active)], today) == {"oil_reset": (default, active)}
+    assert choose([(default, active), (different, active)], today) == {}
+    assert choose([(default, active), (specific, active)], today) == {}
+    assert choose([(specific, active)], today) == {}
+    assert choose([(default, active), (specific, expired)], today) == {
+        "oil_reset": (default, active)
+    }
+    assert choose([(default, expired)], today) == {}
