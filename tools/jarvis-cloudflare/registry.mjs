@@ -74,11 +74,11 @@ export const BUILTIN_TOOLS = [
 const CONNECTOR_META = {
   github: ['GitHub Repository', 'Engineering', 'Source reads, open PR inspection, and runner wakeups for Rootcause-OBD/OBD2-SOFTWARE.'],
   stripe: ['Stripe (Test Mode)', 'Finance', 'Read-only inspection of test-mode subscriptions; never charges or refunds.'],
-  cloudflare: ['Cloudflare Workers', 'Engineering', 'Read-only script inventory for the authorized Cloudflare account.'],
+  cloudflare: ['Cloudflare Workers', 'Engineering', 'Read-only recent deployments for the Workspace 001 JARVIS Worker.'],
   neon: ['Neon Postgres', 'Engineering', 'Read-only project metadata check.'],
   linear: ['Linear Issues', 'Engineering', 'Read-only team issue status snapshot.'],
   resend: ['Resend Email', 'Operations', 'Read-only domain verification status.'],
-  xero: ['Xero Accounting', 'Finance', 'Scoped read-only invoice sample (AUD); never mutates ledger.'],
+  xero: ['Xero Accounting', 'Finance', 'Scoped read-only invoice sample grouped by currency; never mutates ledger.'],
   'google-ads': ['Google Ads', 'Growth', 'Last-30-day campaign metrics sample; no ad spend changes.'],
   'meta-ads': ['Meta Ads', 'Growth', 'Last-30-day ad account insights sample.'],
   ga4: ['Google Analytics 4', 'Growth', 'Aggregate traffic & session metrics (no PII).'],

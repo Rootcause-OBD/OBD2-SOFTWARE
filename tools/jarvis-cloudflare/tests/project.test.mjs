@@ -1218,3 +1218,72 @@ test('GitHub and Stripe menu selections fetch only scoped fixture data; conflict
  assert.equal(calls.length,2);
  assert.equal(db.prepare('SELECT count(*) n FROM code_jobs').get().n,0);
 });
+
+function ownerApi(path,{method='POST',payload,authenticated=true}={}){
+ return new Request(base+'/api/'+path,{method,headers:{'content-type':'application/json',Origin:base,'X-Jarvis-Request':'1',...(authenticated?{Cookie:'__Host-jarvis=owner-session'}:{})},...(payload!==undefined?{body:JSON.stringify(payload)}:{})});
+}
+const externalFixture={
+ openai:{key:'sk-proj-fixture_client_only',model:'gpt-fixture',base:'https://api.openai.com',generation:'/v1/responses'},
+ anthropic:{key:'sk-ant-fixture_client_only',model:'claude-fixture',base:'https://api.anthropic.com',generation:'/v1/messages'},
+};
+for(const [id,c] of Object.entries(externalFixture))test(id+' verifies catalog without inference and sends only explicitly approved text',async t=>{
+ const {env,db}=await environment(t);env.ENCRYPTION_KEY='e4'.repeat(32);
+ db.prepare('INSERT INTO memories VALUES(?,?,?,?)').run('history','Private memory','PRIVATE_FIXTURE_BUSINESS_DATA',new Date().toISOString());
+ const at=globalThis.fetch;t.after(()=>{globalThis.fetch=at;});
+ const calls=[];
+ globalThis.fetch=async (url,opts={})=>{
+  calls.push([String(url),opts.method]);assert.ok(String(url).startsWith(c.base));assert.equal(opts.redirect,'manual');
+  assert.equal(opts.headers.Authorization??opts.headers['x-api-key'],id==='openai'?'Bearer '+c.key:c.key);
+  if(opts.method==='GET'){assert.equal(url,c.base+'/v1/models/'+c.model);assert.equal(opts.body,undefined);return Response.json({id:c.model});}
+  assert.equal(url,c.base+c.generation);
+  const payload=JSON.parse(opts.body);
+  assert.doesNotMatch(opts.body,/PRIVATE_FIXTURE|fixture_client_only/);
+  assert.equal(payload.tools,undefined);
+  if(id==='openai'){assert.equal(payload.store,false);assert.equal(payload.input,'One explicit message');assert.equal(payload.max_output_tokens,800);return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:'OpenAI fixture reply'}]}]});}
+  assert.deepEqual(payload.messages,[{role:'user',content:'One explicit message'}]);assert.equal(payload.max_tokens,800);
+  assert.equal(opts.headers['anthropic-version'],'2023-06-01');
+  return Response.json({stop_reason:'end_turn',content:[{type:'text',text:'Anthropic fixture reply'}]});
+ };
+ const setup={id,model:c.model,secret:c.key};
+ await assert.rejects(route(ownerApi('model-providers',{payload:setup,authenticated:false}),env),e=>e.status===401);
+ assert.equal(calls.length,0);
+ const saved=await(await route(ownerApi('model-providers',{payload:setup}),env)).json();
+ assert.equal(saved.catalogVerified,true);assert.equal(saved.inferenceTested,false);
+ assert.equal(calls.length,1);assert.equal(calls[0][1],'GET');
+ const cipher=db.prepare('SELECT secret FROM integrations WHERE id=?').get(id).secret;
+ assert.ok(cipher.length>20&&!cipher.includes(c.key));
+ await assert.rejects(route(chatRequest({message:'One explicit message',chatModel:id}),env),/Confirm the external model/);
+ await assert.rejects(route(chatRequest({message:'One explicit message',chatModel:id,confirmExternal:true,connection:'github'}),env),/plain text message/);
+ await assert.rejects(route(chatRequest({message:c.key,chatModel:id,confirmExternal:true}),env),/Do not paste credentials/);
+ assert.equal(calls.length,1);assert.equal(savedMessages(db).length,0);
+ const reply=await(await route(chatRequest({message:'One explicit message',chatModel:id,confirmExternal:true}),env)).json();
+ assert.match(reply.reply,/fixture reply/);assert.equal(reply.job,null);assert.equal(reply.source,null);
+ assert.equal(calls.length,2);assert.equal(calls[1][1],'POST');
+ assert.equal(db.prepare('SELECT count(*) n FROM code_jobs').get().n,0);
+ assert.doesNotMatch(JSON.stringify(savedMessages(db)),/fixture_client_only/);
+ await route(ownerApi('model-providers/disconnect',{payload:{id,confirm:true}}),env);
+ await assert.rejects(route(chatRequest({message:'One explicit message',chatModel:id,confirmExternal:true}),env),/Connect this provider/);
+ assert.equal(calls.length,2);
+});
+
+test('external model limit reports failure without a cross-provider retry',async t=>{
+ const {env,db}=await environment(t);env.ENCRYPTION_KEY='21'.repeat(32);
+ db.prepare('INSERT INTO integrations VALUES(?,?,?,?)').run('openai',JSON.stringify({model:'gpt-fixture'}),await seal(externalFixture.openai.key,env.ENCRYPTION_KEY),new Date().toISOString());
+ const old=globalThis.fetch;t.after(()=>{globalThis.fetch=old;});let calls=0;
+ globalThis.fetch=async(url)=>{calls++;assert.equal(url,'https://api.openai.com/v1/responses');return new Response('PRIVATE_PROVIDER_ERROR',{status:429});};
+ await assert.rejects(route(chatRequest({message:'One explicit message',chatModel:'openai',confirmExternal:true}),env),e=>e.status===429&&/No other provider/.test(e.message)&&!/PRIVATE/.test(e.message));
+ assert.equal(calls,1);assert.doesNotMatch(JSON.stringify(savedMessages(db)),/PRIVATE_PROVIDER_ERROR/);
+});
+
+test('disabled connectors cannot use direct check or legacy routes and approvals do not perform writes',async t=>{
+ const {env,db}=await environment(t);
+ const {setPluginEnabled}=await import('../registry.mjs');
+ for(const id of ['github','stripe','cloudflare'])await setPluginEnabled(env,'connector:'+id,false);
+ const old=globalThis.fetch;t.after(()=>{globalThis.fetch=old;});let calls=0;
+ globalThis.fetch=async()=>{calls++;throw Error('No external calls expected');};
+ await assert.rejects(route(ownerApi('connections/check',{payload:{id:'cloudflare'}}),env),/currently disabled/);
+ for(const id of ['github','stripe'])await assert.rejects(route(ownerApi('integrations/'+id,{method:'GET'}),env),/currently disabled/);
+ const id=crypto.randomUUID();db.prepare('INSERT INTO approvals VALUES(?,?,?,?)').run(id,'Draft billing review','pending',new Date().toISOString());
+ const approval=await(await route(ownerApi('approvals/'+id,{method:'PATCH',payload:{status:'approved'}}),env)).json();
+ assert.equal(approval.executed,false);assert.equal(calls,0);
+});
