@@ -83,13 +83,22 @@ function request(message, {authenticated = true, origin = base} = {}) {
 function github(t,modelReply) {
   const previous = globalThis.fetch;
   t.after(() => { globalThis.fetch = previous; });
-  globalThis.fetch = async (url,options) => {
-    if(url===OLLAMA_ENDPOINT&&modelReply)return Response.json({type:'message',...await modelReply(JSON.parse(options.body),options)});
-    assert.ok(String(url).startsWith('https://api.github.com/repos/Rootcause-OBD/OBD2-SOFTWARE/'));
-    if (String(url).includes('/commits/')) return Response.json({sha: SHA});
-    if (String(url).includes('/git/trees/')) return Response.json({tree: [{type: 'blob', path: 'docs/example.md', sha: 'b'.repeat(40), size: 14}]});
-    if (String(url).includes('/git/blobs/')) return Response.json({encoding: 'base64', content: btoa('Original text\n')});
-    throw Error('Unexpected GitHub request: ' + url);
+  globalThis.fetch = async (url,options={}) => {
+    const u = String(url), method = (options.method || 'GET').toUpperCase();
+    if(u===OLLAMA_ENDPOINT&&modelReply)return Response.json({type:'message',...await modelReply(JSON.parse(options.body),options)});
+    assert.ok(u.startsWith('https://api.github.com/repos/Rootcause-OBD/OBD2-SOFTWARE/'));
+    // Direct pull-request write path (blobs/trees/commits/refs/pulls).
+    if (u.endsWith('/git/blobs') && method === 'POST') return Response.json({sha: 'd'.repeat(40)});
+    if (u.endsWith('/git/trees') && method === 'POST') return Response.json({sha: 'e'.repeat(40)});
+    if (u.endsWith('/git/commits') && method === 'POST') return Response.json({sha: 'f'.repeat(40)});
+    if (u.endsWith('/git/refs') && method === 'POST') return Response.json({ref: 'refs/heads/jarvis'}, {status: 201});
+    if (u.endsWith('/pulls') && method === 'POST') return Response.json({html_url: 'https://github.com/Rootcause-OBD/OBD2-SOFTWARE/pull/777', number: 777}, {status: 201});
+    // Reads.
+    if (u.includes('/git/commits/')) return Response.json({sha: SHA, tree: {sha: 'c'.repeat(40)}});
+    if (u.includes('/commits/')) return Response.json({sha: SHA});
+    if (u.includes('/git/trees/')) return Response.json({tree: [{type: 'blob', path: 'docs/example.md', sha: 'b'.repeat(40), mode: '100644', size: 14}]});
+    if (u.includes('/git/blobs/')) return Response.json({encoding: 'base64', content: btoa('Original text\n')});
+    throw Error('Unexpected GitHub request: ' + method + ' ' + u);
   };
 }
 
@@ -215,18 +224,25 @@ test('merge requests translate only explicit owner PR numbers into commands', as
   assert.equal(JSON.parse(db.prepare('SELECT edits FROM code_jobs').get().edits)[0].command, 'gh pr merge 123 --squash');
 });
 
-test('implementation chat reads current source and queues concrete edits in full mode', async t => {
-  const {env, db} = await environment(t); github(t,args=>{
+test('implementation chat reads current source and opens a pull request directly in full mode', async t => {
+  const {env, db} = await environment(t);
+  env.ENCRYPTION_KEY='12'.repeat(32);
+  db.prepare('INSERT INTO integrations VALUES(?,?,?,?)').run('github','{}',await seal('test-repository-token',env.ENCRYPTION_KEY),new Date().toISOString());
+  github(t,args=>{
     assert.equal(args.model,MODEL);
-    assert.match(args.system, /CAN queue your concrete edits/);
+    assert.match(args.system, /CAN apply your concrete edits/);
     assert.match(args.system, /Original text/);
     return {content:[{type:'text',text:JSON.stringify({reply: 'Prepared the requested change.', title: 'Correct example', profile: 'docs', edits: [{path: 'docs/example.md', find: 'Original text', replace: 'Corrected text'}]})}]};
   });
   const data = await (await route(request('Fix docs/example.md'), env)).json();
-  assert.equal(data.job.status, 'queued');
-  assert.equal(db.prepare('SELECT status FROM upgrade_proposals').get().status, 'queued');
+  assert.equal(data.job.status, 'published');
+  assert.match(data.job.pr_url, /\/pull\/\d+$/);
+  const jobRow = db.prepare('SELECT status, pr_url, branch, commit_sha FROM code_jobs').get();
+  assert.equal(jobRow.status, 'published');
+  assert.match(jobRow.pr_url, /\/pull\/\d+$/);
+  assert.equal(db.prepare('SELECT status FROM upgrade_proposals').get().status, 'applied');
   assert.equal(data.source.capabilities.applyChanges, true);
-  assert.match(data.reply, /Project change queued/);
+  assert.match(data.reply, /Opened pull request/);
 });
 
 test('manual implementation still saves a reviewable proposal', async t => {
@@ -415,12 +431,13 @@ test('gstack cannot resume someone else\'s conversation or bypass model-call bud
   await assert.rejects(queueJob(env,{title:'gstack blocked',kind:'gstack',profile:'gstack',base_sha:SHA,edits:[{skill:'review',message:'Inspect',thread:'legacy'}]}),/Full project access/);
 });
 
-test('a slash skill in chat queues actual gstack execution before normal chat inference',async t=>{
-  const {env,db}=await environment(t);github(t);
-  const data=await(await route(request('/review tools/jarvis-cloudflare/project-path.mjs'),env)).json();
-  assert.equal(data.gstack.skill,'review');
-  assert.equal(db.prepare('SELECT kind FROM code_jobs').get().kind,'gstack');
-  assert.equal(db.prepare('SELECT skill FROM gstack_runs').get().skill,'review');
+test('a slash review skill is handled directly in chat with no runner job',async t=>{
+  const {env,db}=await environment(t);
+  github(t,()=>({content:[{type:'text',text:'Reviewed docs/example.md: the text reads correctly; no issues found.'}]}));
+  const data=await(await route(request('/review docs/example.md'),env)).json();
+  assert.match(data.reply,/review|Reviewed/i);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM code_jobs').get().n,0,'no runner job queued for a review');
+  assert.equal(db.prepare('SELECT count(*) AS n FROM gstack_runs').get().n,0);
 });
 
 test('the gstack agent reads real source, pauses a question, and leaves valid resumable tool context',async t=>{
@@ -573,10 +590,12 @@ test('bad Ollama credentials do not replace an existing encrypted connection',as
   assert.equal(db.prepare('SELECT secret FROM integrations').get().secret,old);
 });
 
-test('agent slash command queues the real tool loop and appears in the tool menu',async t=>{
-  const {env,db}=await environment(t);github(t);
+test('agent slash command is handled directly without a runner job, and stays in the tool menu',async t=>{
+  const {env,db}=await environment(t);
+  github(t,()=>({content:[{type:'text',text:'Looked at the project and here is what I would change.'}]}));
   const result=await(await route(request('/agent Add a project feature and test it'),env)).json();
-  assert.equal(result.gstack.skill,'gstack');assert.equal(db.prepare('SELECT kind FROM code_jobs').get().kind,'gstack');
+  assert.ok(result.reply);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM code_jobs').get().n,0,'no runner job queued for an agent request');
   assert.ok(menuEntries().some(e=>e.prefix==='/agent '));
   assert.equal(gstackRequest('/code inspect this project').skill,'gstack');
 });
