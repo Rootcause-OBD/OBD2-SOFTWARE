@@ -16,7 +16,7 @@ const all=async(e,s,...a)=>(await q(e,s,...a).all()).results;
 const run=(e,s,...a)=>q(e,s,...a).run();
 const error=(status,message)=>{throw Object.assign(new Error(message),{status});};
 const hash=async s=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s))),x=>x.toString(16).padStart(2,'0')).join('');
-export function eligible(path,size=0){return size<=45000&&!/(^|\/)\.env([.\/]|$)/i.test(path)&&/\.(md|mdx|json|toml|yaml|yml|ts|tsx|js|mjs|py|rs|sql|kt|gradle|sh)$/i.test(path)&&!/(^|\/)(node_modules|target|dist|fixtures|vendor|\.git)(\/|$)/i.test(path)&&!/(^|\/)(\.env|[^/]*(secret|credential|private[-_]?key|service[-_]?account)[^/]*)(\/|$)/i.test(path)&&!/(lock\.(json|yaml)|package-lock\.json|pnpm-lock\.yaml|Cargo\.lock)$/.test(path);}
+export function eligible(path,size=0){return size<=45000&&!/^tools\/gstack(?:\/|$)/i.test(path)&&!/(^|\/)\.env([.\/]|$)/i.test(path)&&/\.(md|mdx|json|toml|yaml|yml|ts|tsx|js|mjs|py|rs|sql|kt|gradle|sh)$/i.test(path)&&!/(^|\/)(node_modules|target|dist|fixtures|vendor|\.git)(\/|$)/i.test(path)&&!/(^|\/)(\.env|[^/]*(secret|credential|private[-_]?key|service[-_]?account)[^/]*)(\/|$)/i.test(path)&&!/(lock\.(json|yaml)|package-lock\.json|pnpm-lock\.yaml|Cargo\.lock)$/.test(path);}
 const priorities=p=>p==='README.md'?0:p==='docs/PLAN.md'?1:/^docs\/.*(architecture|pricing|billing|launch|plan)/i.test(p)?2:/^(package\.json|Cargo\.toml|apps\/mobile\/README\.md)$/.test(p)?3:/^(apps\/web\/package\.json|services\/cloud-api\/app\/services\/billing\.py)$/.test(p)?4:/\.md$/.test(p)?5:10;
 async function boundedJson(response,max=1500000){if(!response.ok){await response.body?.cancel();const limited=response.status===429||(response.status===403&&(response.headers.has('retry-after')||response.headers.get('x-ratelimit-remaining')==='0'));error(limited?429:502,'GitHub returned HTTP '+response.status+'. Check repository access or rate limits.');}const reader=response.body.getReader();let n=0;const chunks=[];for(;;){const {done,value}=await reader.read();if(done)break;n+=value.length;if(n>max){await reader.cancel();error(502,'Repository response exceeded the size limit.');}chunks.push(value);}const bytes=new Uint8Array(n);let i=0;for(const c of chunks){bytes.set(c,i);i+=c.length;}return JSON.parse(new TextDecoder().decode(bytes));}
 async function gh(path,token){const headers={'User-Agent':'RootCause-Jarvis-HQ','Accept':'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'};if(token)headers.Authorization='Bearer '+token;const r=await fetch('https://api.github.com/repos/'+REPO+path,{headers,redirect:'manual',signal:AbortSignal.timeout(15000)});return boundedJson(r);}
@@ -54,7 +54,7 @@ export async function syncRepository(env,token){
     const binary=atob(blob.content.replace(/\s/g,''));
     if(binary.length>45000)throw new Error('GitHub blob exceeds index size limit');
     const content=safeText(new TextDecoder().decode(Uint8Array.from(binary,c=>c.charCodeAt(0))),7000);
-    const url='https://github.com/'+REPO+'/blob/'+sha+'/'+file.path.split('/').map(encodeURIComponent).join('/');
+    const url=fileUrl(sha,file.path);
     writes.push(q(env,'INSERT INTO repo_documents VALUES(?,?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET sha=excluded.sha,commit_sha=excluded.commit_sha,url=excluded.url,content=excluded.content,captured_at=excluded.captured_at',file.path,file.sha,sha,url,content,when()));
    }catch(error){
     indexErrors.push(file.path);
@@ -73,7 +73,36 @@ export async function syncRepository(env,token){
  await run(env,'INSERT INTO repo_snapshot VALUES(1,?,?,?,?) ON CONFLICT(id) DO UPDATE SET repo=excluded.repo,head_sha=excluded.head_sha,snapshot=excluded.snapshot,captured_at=excluded.captured_at',REPO,sha,JSON.stringify(snapshot),snapshot.capturedAt);
  return snapshot;
 }
-export async function repositoryContext(env,message=''){const row=await one(env,'SELECT snapshot FROM repo_snapshot WHERE id=1');if(!row)return {text:'No repository snapshot yet. Do not claim to have read the repo.',references:[]};const snapshot=JSON.parse(row.snapshot);const current=new Map(snapshot.tree.map(f=>[f.path,f.sha]));const docs=(await all(env,'SELECT * FROM repo_documents')).filter(d=>current.get(d.path)===d.sha);const words=evidenceTerms(message);const ranked=docs.map(d=>({d,score:words.reduce((n,w)=>n+(d.path.toLowerCase().includes(w)?8:0)+(d.content.toLowerCase().includes(w)?2:0),0)})).filter(x=>x.score>0).sort((a,b)=>b.score-a.score||priorities(a.d.path)-priorities(b.d.path)||a.d.path.localeCompare(b.d.path)).slice(0,5).map(x=>x.d);return {text:JSON.stringify({scope:'RootCause only',repository:REPO,revision:snapshot.sha,checkedAt:snapshot.capturedAt,openIssues:snapshot.issues,openPullRequests:snapshot.pulls,checks:snapshot.checks,indexedCurrentFiles:docs.length,eligibleFiles:snapshot.eligibleFiles,indexingIsPartial:docs.length<snapshot.eligibleFiles,sources:ranked.map(d=>({path:d.path,url:d.url,revision:d.commit_sha,excerpt:d.content.slice(0,1800)}))}),references:ranked.map(d=>({path:d.path,url:d.url,revision:d.commit_sha}))};}
+const indexTree=snapshot=>new Map((snapshot?.tree||[]).filter(f=>eligible(f.path,f.size)).map(f=>[f.path,f.sha]));
+const fileUrl=(sha,path)=>'https://github.com/'+REPO+'/blob/'+sha+'/'+path.split('/').map(encodeURIComponent).join('/');
+function indexedExcerpt(content,words){
+ const lines=content.split('\n');
+ let match=-1,best=0;
+ for(const [i,line] of lines.entries()){
+  const lower=line.toLowerCase();
+  const score=words.reduce((n,w)=>n+Number(lower.includes(w)),0);
+  if(score>best){match=i;best=score;}
+ }
+ if(match<0){const text=content.slice(0,1800);return {excerpt:text,startLine:1,endLine:text.split('\n').length,excerptOnly:true};}
+ const matched=lines[match],lower=matched.toLowerCase();
+ const hit=Math.min(...words.map(w=>lower.indexOf(w)).filter(i=>i>=0));
+ const prefix=lines.slice(Math.max(0,match-3),match).join('\n');
+ const before=(prefix?prefix+'\n':'').slice(-250);
+ const text=((hit>150?'':before)+matched.slice(Math.max(0,hit-150))+'\n'+lines.slice(match+1,match+21).join('\n')).slice(0,1800);
+ const startLine=hit>150?match+1:match+1-(before.split('\n').length-1);
+ return {excerpt:text,startLine,endLine:startLine+text.split('\n').length-1,excerptOnly:true};
+}
+export async function repositoryContext(env,message=''){
+ const row=await one(env,'SELECT snapshot FROM repo_snapshot WHERE id=1');
+ if(!row)return {text:'No repository snapshot yet. Do not claim to have read the repo.',references:[]};
+ const snapshot=JSON.parse(row.snapshot),current=indexTree(snapshot),words=evidenceTerms(message);
+ const docs=(await all(env,"SELECT * FROM repo_documents WHERE path NOT LIKE 'tools/gstack/%'")).filter(d=>current.get(d.path)===d.sha);
+ const ranked=docs.map(d=>({d,score:words.reduce((n,w)=>n+(d.path.toLowerCase().includes(w)?8:0)+(d.content.toLowerCase().includes(w)?2:0),0)})).filter(x=>x.score>0).sort((a,b)=>b.score-a.score||priorities(a.d.path)-priorities(b.d.path)||a.d.path.localeCompare(b.d.path)).slice(0,5);
+ // Use the selected revision for blobs whose content SHA matches it, not a stale URL from the original capture.
+ const references=ranked.map(({d})=>({path:d.path,url:fileUrl(snapshot.sha,d.path),revision:snapshot.sha}));
+ const sources=ranked.map(({d},i)=>({...references[i],...indexedExcerpt(d.content,words)}));
+ return {text:JSON.stringify({scope:'RootCause only',repository:REPO,revision:snapshot.sha,checkedAt:snapshot.capturedAt,openIssues:snapshot.issues,openPullRequests:snapshot.pulls,checks:snapshot.checks,indexedCurrentFiles:docs.length,eligibleFiles:current.size,indexingIsPartial:docs.length<current.size,sources}),references};
+}
 export function parsePlan(output){let raw=typeof output==='string'?output:'';raw=raw.replace(/^\s*```(?:json)?\s*/,'').replace(/\s*```\s*$/,'').trim();let p;try{p=JSON.parse(raw);}catch{error(502,'AI planning output was not valid JSON; no tasks were created.');}if(!p||typeof p.summary!=='string'||!Array.isArray(p.tasks)||!Array.isArray(p.proposals))error(502,'AI planning output did not match the required structure; no tasks were created.');return {summary:safeText(p.summary,3500),tasks:p.tasks.slice(0,3).filter(t=>t&&typeof t.title==='string'&&t.title.trim()).map(t=>({title:safeText(t.title,200),priority:t.priority==='high'?'high':'normal',reason:safeText(t.reason,1200)})),proposals:p.proposals.slice(0,2).filter(p=>p&&typeof p.title==='string'&&p.title.trim()&&typeof p.content==='string'&&p.content.trim()).map(p=>({title:safeText(p.title,180),content:safeText(p.content,5000)}))};}
 async function reserveBudget(env){const day=when().slice(0,10);const row=await one(env,'INSERT INTO brain_budget VALUES(?,1) ON CONFLICT(day) DO UPDATE SET used=used+1 RETURNING used',day);}
 export function indexCheckDelay(snapshot,checkMinutes){
@@ -82,14 +111,22 @@ export function indexCheckDelay(snapshot,checkMinutes){
  // No-progress runs fall back to the normal cadence rather than repeatedly hammering GitHub.
  return snapshot.pendingFiles>0&&snapshot.indexedNow>0?Math.min(normal,CATCHUP_MS):normal;
 }
+// Align useful catch-up batches to the actual five-minute cron boundaries. Starting
+// five minutes after the last response misses the next tick by those response seconds.
+export function nextIndexCheck(snapshot,checkMinutes,startedAt,finishedAt){
+ const delay=indexCheckDelay(snapshot,checkMinutes);
+ if(snapshot.rateLimited||!(snapshot.pendingFiles>0&&snapshot.indexedNow>0)||delay!==CATCHUP_MS)return finishedAt+delay;
+ const earliest=Math.max(startedAt+CATCHUP_MS-60000,finishedAt+1000);
+ return Math.ceil(earliest/CATCHUP_MS)*CATCHUP_MS;
+}
 export async function runBrain(env,{force=false,trigger='cron',getToken=async()=>''}={}){
  const config=await one(env,'SELECT * FROM brain_config WHERE id=1');if(!config?.enabled)return {status:'paused'};const control=await one(env,'SELECT * FROM brain_control WHERE id=1');if(!force&&control.next_check>Date.now())return {status:'not_due'};
  const token=crypto.randomUUID();const lease=await one(env,'UPDATE brain_control SET lease_token=?,lease_until=? WHERE id=1 AND lease_until<? RETURNING id',token,Date.now()+1200000,Date.now());if(!lease)return {status:'busy'};
  await run(env,"UPDATE brain_runs SET status='interrupted',error='Previous invocation ended before releasing its lease.',finished_at=? WHERE status='running'",when());
- const id=crypto.randomUUID();await run(env,'INSERT INTO brain_runs(id,trigger,status,started_at) VALUES(?,?,?,?)',id,trigger,'running',when());
+ const id=crypto.randomUUID(),startedAt=Date.now();await run(env,'INSERT INTO brain_runs(id,trigger,status,started_at) VALUES(?,?,?,?)',id,trigger,'running',new Date(startedAt).toISOString());
  try{
   const snapshot=await syncRepository(env,await getToken());
-  await run(env,'UPDATE brain_control SET next_check=? WHERE id=1',Date.now()+indexCheckDelay(snapshot,config.check_minutes));
+  await run(env,'UPDATE brain_control SET next_check=? WHERE id=1',nextIndexCheck(snapshot,config.check_minutes,startedAt,Date.now()));
   let result={summary:'Repository checked and '+snapshot.indexedNow+' source files indexed. Next AI plan is not due.',tasks:[],proposals:[]};let status='observed';
   if((force||Date.now()-control.last_plan>=config.plan_hours*3600000)&&(force||await backgroundAllowed(env))){
    if(!(await one(env,'SELECT enabled FROM brain_config WHERE id=1'))?.enabled)return {status:'paused'};
@@ -115,6 +152,6 @@ export async function runBrain(env,{force=false,trigger='cron',getToken=async()=
  }catch(e){const message=safeText(e.message,500);await run(env,'UPDATE brain_runs SET status=?,error=?,finished_at=? WHERE id=?',e.status===429?'budget_limit':'failed',message,when(),id);await run(env,'UPDATE brain_control SET next_check=? WHERE id=1',Date.now()+(e.status===429?60:15)*60000);console.error(JSON.stringify({event:'brain_failed',id,status:e.status||500}));return {id,status:e.status===429?'budget_limit':'failed',error:message};}
  finally{await run(env,"UPDATE brain_runs SET status='paused',summary='Paused by owner; no further drafts created.',finished_at=? WHERE id=? AND status='running'",when(),id);await run(env,"UPDATE brain_control SET lease_token='',lease_until=0 WHERE id=1 AND lease_token=?",token);}
 }
-export async function brainState(env){const [config,control,snapshot,docs,runs,budget]=await Promise.all([one(env,'SELECT * FROM brain_config WHERE id=1'),one(env,'SELECT * FROM brain_control WHERE id=1'),one(env,'SELECT snapshot FROM repo_snapshot WHERE id=1'),all(env,'SELECT path,sha FROM repo_documents'),all(env,'SELECT * FROM brain_runs ORDER BY started_at DESC LIMIT 12'),one(env,'SELECT used FROM brain_budget WHERE day=?',when().slice(0,10))]);const snap=snapshot?JSON.parse(snapshot.snapshot):null;const tree=new Map(snap?.tree.map(f=>[f.path,f.sha])||[]);return {repo:REPO,enabled:!!config?.enabled,checkMinutes:config?.check_minutes||60,planHours:config?.plan_hours||6,nextCheck:control?.next_check||null,lastPlan:control?.last_plan||null,running:(control?.lease_until||0)>Date.now(),indexedFiles:docs.filter(d=>tree.get(d.path)===d.sha).length,eligibleFiles:snap?.eligibleFiles||0,headSha:snap?.sha||null,lastChecked:snap?.capturedAt||null,branch:snap?.branch||null,issues:snap?.issues||[],pulls:snap?.pulls||[],checks:snap?.checks||[],truncated:!!snap?.truncated,plansToday:budget?.used||0,planLimit:null,runs:runs.map(r=>({...r,report:JSON.parse(r.report||'{}')}))};}
+export async function brainState(env){const [config,control,snapshot,docs,runs,budget]=await Promise.all([one(env,'SELECT * FROM brain_config WHERE id=1'),one(env,'SELECT * FROM brain_control WHERE id=1'),one(env,'SELECT snapshot FROM repo_snapshot WHERE id=1'),all(env,'SELECT path,sha FROM repo_documents'),all(env,'SELECT * FROM brain_runs ORDER BY started_at DESC LIMIT 12'),one(env,'SELECT used FROM brain_budget WHERE day=?',when().slice(0,10))]);const snap=snapshot?JSON.parse(snapshot.snapshot):null;const tree=indexTree(snap);return {repo:REPO,enabled:!!config?.enabled,checkMinutes:config?.check_minutes||60,planHours:config?.plan_hours||6,nextCheck:control?.next_check||null,lastPlan:control?.last_plan||null,running:(control?.lease_until||0)>Date.now(),indexedFiles:docs.filter(d=>tree.get(d.path)===d.sha).length,eligibleFiles:tree.size,headSha:snap?.sha||null,lastChecked:snap?.capturedAt||null,branch:snap?.branch||null,issues:snap?.issues||[],pulls:snap?.pulls||[],checks:snap?.checks||[],truncated:!!snap?.truncated,plansToday:budget?.used||0,planLimit:null,runs:runs.map(r=>({...r,report:JSON.parse(r.report||'{}')}))};}
 
 export {gh as githubRead};

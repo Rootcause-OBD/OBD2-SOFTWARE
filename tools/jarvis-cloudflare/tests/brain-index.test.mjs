@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
-import {REPO, syncRepository, runBrain, repositoryContext, indexCheckDelay} from '../brain.mjs';
+import {REPO, syncRepository, runBrain, repositoryContext, brainState, indexCheckDelay, nextIndexCheck} from '../brain.mjs';
 
 const head = 'a'.repeat(40);
 const paths = count => Array.from({length:count},(_,i)=>({
@@ -17,8 +17,9 @@ function fixture(t, files){
     CREATE TABLE repo_documents(path TEXT PRIMARY KEY, sha, commit_sha, url, content, captured_at);
     CREATE TABLE brain_config(id INTEGER PRIMARY KEY, enabled, check_minutes, plan_hours);
     CREATE TABLE brain_control(id INTEGER PRIMARY KEY, next_check, last_plan, lease_token, lease_until);
-    CREATE TABLE brain_runs(id TEXT PRIMARY KEY, trigger, status, started_at, head_sha, summary, report, finished_at, error);
+    CREATE TABLE brain_runs(id TEXT PRIMARY KEY, trigger, status, started_at, head_sha, summary, report DEFAULT '{}', finished_at, error);
     CREATE TABLE activity(id, category, description, created_at);
+    CREATE TABLE brain_budget(day TEXT,used INTEGER);
     INSERT INTO brain_config VALUES(1,1,60,6);
   `);
   db.prepare("INSERT INTO brain_control VALUES(1,0,?,'',0)").run(Date.now());
@@ -72,8 +73,12 @@ test('scheduled catch-up preserves 700 cached files and reaches all 2219 eligibl
     const next=db.prepare('SELECT next_check FROM brain_control').get().next_check;
     assert.equal(result.status,'observed');
     assert.equal(result.indexedNow,run===94?15:16);
-    assert.ok(next>=before+(run===94?60:5)*60000);
-    assert.ok(next<=Date.now()+(run===94?60:5)*60000);
+    if(run===94){
+      assert.ok(next>=before+60*60000&&next<=Date.now()+60*60000);
+    }else{
+      assert.equal(next%(5*60000),0);
+      assert.ok(next>=before+4*60000&&next<=Date.now()+9*60000);
+    }
     assert.ok(state.requestCount<=22);
   }
   assert.deepEqual(state.blobs,eligible.slice(700).map(f=>f.sha));
@@ -142,4 +147,47 @@ test('truncated tree and a pause cannot overwrite verified coverage with new doc
   assert.equal((await syncRepository(env)).indexedNow,0);
   assert.equal(db.prepare('SELECT count(*) n FROM repo_documents').get().n,16);
   assert.equal((await runBrain(env)).status,'paused');
+});
+
+test('productive cron runs accept the very next five-minute tick despite network latency', async t=>{
+ const start=Date.parse('2026-12-06T21:20:13.636Z');
+ t.mock.timers.enable({apis:['Date'],now:start});
+ const {env,state,db}=fixture(t,paths(40));
+ let delayOnce=true;
+ state.whenBlob=()=>{if(delayOnce){delayOnce=false;t.mock.timers.tick(14000);}};
+ const first=await runBrain(env);
+ assert.equal(first.indexedNow,16);
+ assert.equal(db.prepare('SELECT next_check FROM brain_control').get().next_check,Date.parse('2026-12-06T21:25:00Z'));
+ t.mock.timers.setTime(Date.parse('2026-12-06T21:24:59Z'));
+ assert.deepEqual(await runBrain(env),{status:'not_due'});
+ t.mock.timers.setTime(Date.parse('2026-12-06T21:25:13Z'));
+ assert.equal((await runBrain(env)).indexedNow,16);
+ const finished=Date.now();
+ assert.equal(nextIndexCheck({rateLimited:true,pendingFiles:8,indexedNow:2},30,start,finished),finished+60*60000);
+ assert.equal(nextIndexCheck({pendingFiles:8,indexedNow:0},60,start,finished),finished+60*60000);
+});
+
+test('coverage and retrieved evidence exclude vendored Gstack, reject stale blobs, and quote matching lines',async t=>{
+ const [app,stale,vendor,unfilled]=paths(4);
+ app.path='apps/web/billing.ts';stale.path='apps/web/stale.ts';vendor.path='tools/gstack/skills/billing.md';unfilled.path='apps/web/signup.ts';
+ const {env,state,db}=fixture(t,[app,stale,vendor,unfilled]);
+ const prior='b'.repeat(40);
+ const snapshot={sha:head,tree:state.files,eligibleFiles:4,capturedAt:'2026-12-06T21:30:00Z'};
+ db.prepare('INSERT INTO repo_snapshot VALUES(1,?,?,?,?)').run(REPO,head,JSON.stringify(snapshot),snapshot.capturedAt);
+ const insert=db.prepare('INSERT INTO repo_documents VALUES(?,?,?,?,?,?)');
+ insert.run(app.path,app.sha,prior,'oldurl',Array(145).fill('// setup declaration').join('\n')+'\nActual billing rollover is here.\n','now');
+ insert.run(vendor.path,vendor.sha,prior,'oldurl','billing billing billing','now');
+ insert.run(stale.path,'c'.repeat(40),prior,'oldurl','stale billing','now');
+ const context=JSON.parse((await repositoryContext(env,'billing rollover')).text);
+ const dashboard=await brainState(env);
+ assert.deepEqual([context.indexedCurrentFiles,context.eligibleFiles,context.indexingIsPartial],[1,3,true]);
+ assert.deepEqual([dashboard.indexedFiles,dashboard.eligibleFiles],[1,3]);
+ assert.equal(context.sources.length,1);
+ assert.match(context.sources[0].excerpt,/Actual billing rollover is here/);
+ assert.ok(context.sources[0].startLine>130);
+ assert.equal(context.sources[0].revision,head);
+ assert.ok(context.sources[0].url.endsWith('/blob/'+head+'/'+app.path));
+ assert.equal((await syncRepository(env)).eligibleFiles,3);
+ assert.deepEqual(state.blobs,[unfilled.sha,stale.sha].sort((a,b)=>a===unfilled.sha?-1:1));
+ assert.equal(db.prepare('SELECT count(*) n FROM repo_documents WHERE path=?').get(vendor.path).n,1);
 });
