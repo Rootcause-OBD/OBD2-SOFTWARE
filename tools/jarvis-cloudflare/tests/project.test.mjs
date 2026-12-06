@@ -1231,3 +1231,39 @@ test('a failed GitHub lookup does not ask for a path or improvise findings', asy
  await assert.rejects(route(request('review code'),env),/could not open the connected RootCause repository/);
  assert.equal(db.prepare('SELECT count(*) AS n FROM code_jobs').get().n,0);
 });
+
+
+test('Jack’s broad website debug request starts with website source and cannot queue', async t=>{
+ const {env,db}=await environment(t);
+ const prior=globalThis.fetch;t.after(()=>{globalThis.fetch=prior;});
+ const paths=['apps/web/src/app/page.tsx','apps/web/src/context/auth.tsx','apps/web/src/app/signup/page.tsx','apps/web/src/app/(app)/workshop/billing/page.tsx','apps/web/src/app/(app)/jobs/new/page.tsx','apps/web/src/lib/api.ts','apps/web/e2e/session-flow.spec.ts'];
+ const tree=[...paths,'apps/mobile/app/index.tsx','tools/jarvis-cloudflare/worker.mjs'].map((path,i)=>({type:'blob',path,sha:String(i+1).repeat(40),size:80}));
+ const blobs=[];
+ globalThis.fetch=async (url,options={})=>{
+  if(url===OLLAMA_ENDPOINT){
+   assert.match(JSON.parse(options.body).system,/Start the read-only RootCause website review now/);
+   return Response.json({type:'message',stop_reason:'end_turn',content:[{type:'text',text:'Which module should I review?'}]});
+  }
+  assert.equal(options.method??'GET','GET');
+  if(String(url).includes('/commits/'))return Response.json({sha:SHA});
+  if(String(url).includes('/git/trees/'))return Response.json({tree});
+  const file=tree.find(f=>String(url).endsWith('/git/blobs/'+f.sha));
+  if(file){blobs.push(file.path);return Response.json({encoding:'base64',content:btoa('TODO: verify browser state\n')});}
+  throw Error('Unexpected request');
+ };
+ const data=await(await route(chatRequest({message:'please debugg the entire website',execute:true,skill:'gstack-autoplan'}),env)).json();
+ assert.equal(data.job,null);assert.equal(data.source.revision,SHA);
+ assert.deepEqual(data.source.files.map(f=>f.path),paths);assert.deepEqual(blobs,paths);
+ assert.doesNotMatch(data.reply,/Which module/);assert.match(data.reply,/Source markers to verify/);
+ assert.match(data.reply,/Browser behavior and backend integrations were not tested/);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM code_jobs').get().n,0);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM upgrade_proposals').get().n,0);
+});
+
+test('website intent is bounded so scoped edits and ordinary questions retain their routing', async()=>{
+ const {websiteReview,reviewPlan}=await import('../evidence-routing.mjs');
+ for(const q of ['please debugg the entire website','could you troubleshoot our web app?','Review the entire RootCause site for issues','audit frontend'])assert.equal(websiteReview(q),true,q);
+ for(const q of ['How do I debug the website?','Fix the website checkout','Review apps/web/src/app/page.tsx','debug the website signup error','Do not review the website','debug the entire repo'])assert.equal(websiteReview(q),false,q);
+ const plan=reviewPlan([{path:'apps/mobile/app/index.tsx',size:30}], 'please debugg the entire website',()=>true);
+ assert.equal(plan.website,true);assert.deepEqual(plan.files,[]);
+});

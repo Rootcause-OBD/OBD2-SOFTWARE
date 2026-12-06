@@ -19,7 +19,21 @@ export function broadCodeReview(query) {
  const tail=request[1].trim();
  return /^[.!?]*$/.test(tail)||/^(?:[,.:;-]?\s*)?(?:(?:and\s+)?(?:please\s+)?(?:find|flag|identify|look for|check for|see (?:if|what)|tell me|report|list)\b|for\s+(?:bugs?|issues?|problems?|gaps?|missing|unfinished|incomplete)\b)/i.test(tail);
 }
-export const isAuditRequest = query => audit.test(String(query))||broadCodeReview(query);
+// A broad website debug request starts with diagnosis, not edits or workflow dispatch.
+export function websiteReview(query) {
+ const text=String(query??'').trim().replace(/\s+/g,' ');
+ return /^(?:(?:hey jarvis[, ]+|please[, ]+|(?:can|could|would) you +))*(?:debug+|audit|review|troubleshoot|check)\s+(?:(?:the|my|our|entire|whole|full|rootcause(?:'s)?)\s+)*(?:web\s*(?:site|app)|site|frontend)(?:\s+for\s+(?:bugs?|issues?|problems?|regressions?))?[.!?]*$/i.test(text);
+}
+const WEBSITE_ANCHORS=[
+ 'apps/web/src/app/page.tsx',
+ 'apps/web/src/context/auth.tsx',
+ 'apps/web/src/app/signup/page.tsx',
+ 'apps/web/src/app/(app)/workshop/billing/page.tsx',
+ 'apps/web/src/app/(app)/jobs/new/page.tsx',
+ 'apps/web/src/lib/api.ts',
+ 'apps/web/e2e/session-flow.spec.ts',
+];
+export const isAuditRequest = query => audit.test(String(query))||broadCodeReview(query)||websiteReview(query);
 
 export function reviewNeedsEvidence(answer, files) {
  // Avoid sending the same path question after the server already found code.
@@ -95,6 +109,16 @@ export function withoutAuditFooter(text){
  return text;
 }
 export function reviewPlan(tree,query,allowed) {
+ if(websiteReview(query)){
+  const web=tree.filter(f=>/^apps\/web\/(?:src\/(?:app|context|lib)|e2e)\//.test(f.path)&&!/(^|\/)(?:fixtures|node_modules|vendor)(\/|$)/i.test(f.path)&&allowed(f.path,f.size));
+  const byPath=new Map(web.map(f=>[f.path,f]));
+  const files=WEBSITE_ANCHORS.map(path=>byPath.get(path)).filter(Boolean);
+  if(files.length<4)for(const prefix of ['apps/web/src/app/','apps/web/src/context/','apps/web/e2e/']){
+   const file=web.filter(f=>f.path.startsWith(prefix)&&!files.includes(f)).sort((a,b)=>a.path.localeCompare(b.path))[0];
+   if(file)files.push(file);
+  }
+  return {files,website:true,auditPlan:null};
+ }
  const full=isAuditRequest(query);
  const readBilling=billing.test(query)&&/\b(audit|review|compare|explain|how|why|what|which|where|does)\b/i.test(query)&&!(/\b(implement|fix|apply|delete)\b/i.test(query)&&!explicitReadOnly(query));
  if(!full&&!readBilling)return null;
