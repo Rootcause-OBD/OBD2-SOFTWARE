@@ -1287,3 +1287,65 @@ test('disabled connectors cannot use direct check or legacy routes and approvals
  const approval=await(await route(ownerApi('approvals/'+id,{method:'PATCH',payload:{status:'approved'}}),env)).json();
  assert.equal(approval.executed,false);assert.equal(calls,0);
 });
+
+test('pin and rename save independently; Trash hides a chat without deleting its messages or work',async t=>{
+ const {env,db}=await environment(t);
+ const a='99999999-1111-2222-3333-444444444444',b='88888888-1111-2222-3333-444444444444';
+ for(const [id,title,date] of [[a,'Older','2026-12-01T00:00:00Z'],[b,'Newer','2026-12-06T00:00:00Z']])db.prepare('INSERT INTO chat_threads VALUES(?,?,?,?)').run(id,title,date,date);
+ db.prepare('INSERT INTO chat_thread_messages VALUES(?,?,?,?,?)').run('m1',a,'user','Saved original','2026-12-01T00:00:01Z');
+ db.prepare('INSERT INTO chat_work_links VALUES(?,?,?)').run('fixture-work',a,'2026-12-01T00:00:01Z');
+ const patch=(id,payload)=>route(ownerApi('threads/'+id,{method:'PATCH',payload}),env);
+ const list=async()=>await(await route(ownerApi('threads',{method:'GET'}),env)).json();
+ assert.deepEqual((await list()).threads.map(t=>t.id),[b,a]);
+ await patch(a,{action:'rename',title:'Workshop demo'});
+ await patch(a,{action:'pin',pinned:true});
+ const pinned=(await list()).threads[0];assert.deepEqual([pinned.id,pinned.title,pinned.pinned],[a,'Workshop demo',true]);
+ await assert.rejects(patch(a,{action:'trash'}),/Confirm moving/);
+ await assert.rejects(route(ownerApi('threads/'+a,{method:'PATCH',payload:{action:'trash',confirm:true},authenticated:false}),env),e=>e.status===401);
+ await patch(a,{action:'trash',confirm:true});const removed=await list();
+ assert.deepEqual(removed.threads.map(x=>x.id),[b]);assert.equal(removed.trash[0].title,'Workshop demo');
+ await assert.rejects(route(chatRequest({message:'Do not start',thread:a}),env),/in Trash/);
+ assert.equal(db.prepare('SELECT COUNT(*) n FROM chat_thread_messages WHERE thread_id=?').get(a).n,1);
+ assert.equal(db.prepare('SELECT COUNT(*) n FROM chat_work_links WHERE thread_id=?').get(a).n,1);
+ await patch(a,{action:'restore'});const restored=await list();
+ assert.equal(restored.trash.length,0);assert.equal(restored.threads[0].title,'Workshop demo');assert.equal(restored.threads[0].pinned,true);
+});
+
+test('legacy chat can be organised and branching copies only prior messages, not jobs', async t=>{
+ const {env,db}=await environment(t);
+ for(const [id,role,content,time] of [['m1','user','Question','2026-12-01T00:00:01Z'],['m2','assistant','Answer','2026-12-01T00:00:02Z'],['m3','user','Newer request','2026-12-01T00:00:03Z']]){
+  db.prepare('INSERT INTO messages VALUES(?,?,?,?)').run(id,role,content,time);
+ }
+ await route(ownerApi('threads/legacy',{method:'PATCH',payload:{action:'rename',title:'Workshop history'}}),env);
+ const fork=await(await route(ownerApi('threads/legacy/branch',{payload:{messageId:'m2'}}),env)).json();
+ assert.equal(fork.title,'Branch: Workshop history');assert.equal(fork.copied,2);
+ assert.deepEqual(db.prepare('SELECT content FROM chat_thread_messages WHERE thread_id=? ORDER BY created_at').all(fork.id).map(r=>r.content),['Question','Answer']);
+ assert.equal(db.prepare('SELECT COUNT(*) n FROM chat_work_links WHERE thread_id=?').get(fork.id).n,0);
+ await route(ownerApi('threads/legacy',{method:'PATCH',payload:{action:'trash',confirm:true}}),env);
+ await assert.rejects(route(ownerApi('threads/legacy/branch',{payload:{messageId:'m2'}}),env),/in Trash/);
+ assert.equal(db.prepare('SELECT COUNT(*) n FROM messages').get().n,3);
+});
+
+test('personal settings persist and affect presentation, never permissions or model selection', async t=>{
+ const {env,db}=await environment(t);
+ const save=payload=>route(ownerApi('settings/personal',{payload}),env);
+ await assert.rejects(save({assistantName:'<script>',yourName:'Jack',replyStyle:'brief'}),/display name/);
+ const p={assistantName:'Workshop Assistant',yourName:'Jack B.',replyStyle:'brief'};
+ assert.deepEqual(await(await save({...p,allowUnapprovedDeploy:true,model:'external'})).json(),p);
+ assert.deepEqual(await(await route(ownerApi('settings/personal',{method:'GET'}),env)).json(),p);
+ ollama(t,body=>{assert.match(body.system,/Presentation preferences only/);assert.match(body.system,/Workshop Assistant/);assert.match(body.system,/keep wording brief/);assert.doesNotMatch(body.system,/allowUnapprovedDeploy/);return Response.json({type:'message',stop_reason:'end_turn',content:[{type:'text',text:'Reply fixture'}]});});
+ const reply=await(await route(chatRequest({message:'Hello'}),env)).json();
+ assert.equal(reply.reply,'Reply fixture');assert.equal(db.prepare('SELECT COUNT(*) n FROM code_jobs').get().n,0);
+});
+
+test('conversation and personal setting mutations reject cross-origin requests and invalid chat IDs',async t=>{
+ const {env,db}=await environment(t);
+ const id='55555555-4444-3333-2222-111111111111';
+ db.prepare('INSERT INTO chat_threads VALUES(?,?,?,?)').run(id,'Keep this','2026-12-06T00:00:00Z','2026-12-06T00:00:00Z');
+ const forged=new Request(base+'/api/threads/'+id,{method:'PATCH',headers:{Cookie:'__Host-jarvis=owner-session','Content-Type':'application/json','X-Jarvis-Request':'1',Origin:'https://untrusted.example'},body:'{"action":"trash","confirm":true}'});
+ await assert.rejects(route(forged,env),e=>e.status===403);
+ await assert.rejects(route(ownerApi('threads/not-a-chat',{method:'PATCH',payload:{action:'pin',pinned:true}}),env),e=>e.status===404);
+ await assert.rejects(route(ownerApi('settings/personal',{payload:{assistantName:'Jarvis',yourName:'Jack',replyStyle:'execute everything'},authenticated:false}),env),e=>e.status===401);
+ const listed=await(await route(ownerApi('threads',{method:'GET'}),env)).json();
+ assert.deepEqual(listed.trash,[]);assert.equal(listed.threads[0].title,'Keep this');
+});
