@@ -6,7 +6,7 @@ import {RESEARCH_NOTES_SCHEMA,addKnowledge,listKnowledge} from '../knowledge.mjs
 
 const key='test-synthetic-provider-key',uuid='a2345678-1234-1234-1234-123456789abc',number='1234567890';
 const entries=[
- ['cloudflare','',[/api\.cloudflare\.com/],[{success:true,result:[{id:'jarvis-rootcause',modified_on:'2026-12-06'}]}],r=>r.workers[0].name==='jarvis-rootcause'],
+ ['cloudflare','',[/api\.cloudflare\.com.*\/scripts\/jarvis-rootcause\/deployments$/],[{success:true,result:{deployments:[{created_on:'2026-12-06'}]}}],r=>r.worker==='jarvis-rootcause'&&r.deploymentsSample.length===1],
  ['neon','project-fixture',[/console\.neon\.tech/],[{project:{id:'project-fixture',name:'Workshop',region_id:'ap-southeast-2'}}],r=>r.region==='ap-southeast-2'],
  ['resend',uuid,[/api\.resend\.com/],[{id:uuid,name:'example.invalid',status:'verified'}],r=>r.status==='verified'],
  ['linear',uuid,[/api\.linear\.app\/graphql/],[{data:{team:{id:uuid,name:'Workshop',issues:{nodes:[{identifier:'RC-1',state:{name:'Open'}}]}}}}],r=>r.issues[0].status==='Open'],
