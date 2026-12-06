@@ -7,6 +7,7 @@
 // execution is activated, and the engine's own scope check is defence in depth,
 // not the authorization boundary (the owner session is).
 import {createMission, d1Store} from './missions-v1.mjs';
+import {CUSTOMER_PILOT,pilotId,pilotSteps,pilotSummary} from './customer-pilot.mjs';
 
 // RootCause's single mission workspace. Never workspace 002.
 export const MISSION_WORKSPACE = 'rootcause';
@@ -24,6 +25,7 @@ function view(m) {
     createdAt: m.createdAt, deadline: m.deadline, revision: m.revision,
     active: m.active ? {until: m.active.until} : null,
     checkpoint: m.checkpoint, history: m.history,
+    ...(m.preset===CUSTOMER_PILOT?{preset:m.preset,pilot:pilotSummary(m)}:{}),
   };
 }
 
@@ -51,8 +53,33 @@ export async function getMission(env, scope, id) {
   return view(state);
 }
 
+export async function openCustomerPilot(env,scope,now,{create=false}={}){
+  const store=d1Store(env.DB);
+  await store.init();
+  const id=await pilotId(scope);
+  const saved=await store.get(id,scope);
+  if(saved||!create)return saved;
+  const state={...createMission({id,scope,objective:'First paying customer',steps:pilotSteps()},now),
+    preset:CUSTOMER_PILOT,status:'tracking',deadline:null,maxSlices:0,maxRepairs:0,pilotEvidence:{}};
+  try{return await store.insert(state);}
+  catch(error){
+    // Double clicks and concurrent chats should converge on the same record.
+    const concurrent=await store.get(id,scope);
+    if(concurrent)return concurrent;
+    throw error;
+  }
+}
+
+export async function customerPilotTurn(env,scope,now,intent){
+  const state=await openCustomerPilot(env,scope,now,{create:intent.action==='start'});
+  if(!state||intent.action!=='record_evidence')return state;
+  return controlMissionState(env,scope,state.id,'record_evidence',now,{...intent,expectedRevision:state.revision});
+}
+
 export async function createMissionRoute(env, scope, input, now) {
   if (!input || typeof input !== 'object') bad(400, 'Provide mission details.');
+  if(input.preset===CUSTOMER_PILOT)return view(await openCustomerPilot(env,scope,now,{create:true}));
+  if(input.preset!==undefined)bad(400,'Unknown mission preset.');
   const store = d1Store(env.DB);
   await store.init();
   const id = crypto.randomUUID();
@@ -72,15 +99,19 @@ export async function createMissionRoute(env, scope, input, now) {
   return view(state);
 }
 
-export async function controlMission(env, scope, id, action, now) {
-  if (!CONTROLS.has(action)) bad(400, 'Unknown mission action.');
+export async function controlMission(env,scope,id,action,now,input={}) {
+  return view(await controlMissionState(env,scope,id,action,now,input));
+}
+async function controlMissionState(env, scope, id, action, now, input={}) {
+  if (!CONTROLS.has(action)&&action!=='record_evidence') bad(400, 'Unknown mission action.');
   const store = d1Store(env.DB);
   await store.init();
   try {
-    return view(await store.apply(id, scope, {type: action}, now));
+    return await store.apply(id, scope, {type:action,
+      ...(action==='record_evidence'?{stage:input.stage,status:input.status,note:input.note,expectedRevision:input.expectedRevision}:{})}, now);
   } catch (e) {
     // Map engine errors to client statuses: a missing mission is 404, every other
     // refusal (terminal, not resumable, revision race) is a conflict.
-    bad(/unavailable/i.test(e.message) ? 404 : 409, e.message);
+    bad(/unavailable/i.test(e.message)?404:/^Invalid pilot|^Keep evidence|^Add a short/.test(e.message)?400:409,e.message);
   }
 }

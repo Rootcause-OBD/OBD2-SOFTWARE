@@ -849,6 +849,67 @@ test('a verify job’s approved edits are applied into the tree streamed to the 
   assert.equal((await readFile(join(out,'keep.txt'),'utf8')).trim(),'unchanged');
 });
 
+test('first-customer chat opens one scoped durable checklist without an executor, then reports its next blocker', async t => {
+  const {env,db}=await environment(t);
+  const prev=globalThis.fetch; t.after(()=>{globalThis.fetch=prev;});
+  globalThis.fetch=async()=>{assert.fail('tracker must not reach any external service');};
+  let reply=await(await route(request('first paying customer status'),env)).json();
+  assert.match(reply.reply,/There is no first-customer checklist/);
+  for(const query of ["What's next for our first customer?","How close are we to our first paying workshop?"]){
+    const status=await(await route(request(query),env)).json();
+    assert.match(status.reply,/There is no first-customer checklist/);
+  }
+  assert.equal(db.prepare('SELECT count(*) AS n FROM jarvis_missions_v1').get().n,0);
+  const starts=await Promise.all(['Get us ready for our first paying workshop','Can you help me prepare for my first paying customer?','Get RootCause ready for its first paying customer'].map(async message=>(await route(request(message),env)).json()));
+  for(const x of starts){assert.match(x.reply,/Next: Run one representative job/);assert.equal(x.job,null);}
+  const rows=db.prepare('SELECT * FROM jarvis_missions_v1').all();
+  assert.equal(rows.length,1);
+  const row=rows[0],state=JSON.parse(row.state);
+  assert.equal(state.status,'tracking');
+  assert.equal(row.workspace,'rootcause');
+  assert.equal(state.baseSha,null);
+  await route(request('Record first customer payment blocked: missing test price'),env);
+  reply=await(await route(request("What's next for our first customer?"),env)).json();
+  assert.match(reply.reply,/Next: Run one representative job/);
+  assert.match(reply.reply,/Recorded blockers \(owner-reported\)/);
+  assert.match(reply.reply,/Verify first payment and its event: missing test price/);
+  for(const [stage,note] of [['demo','Completed an isolated example job'],['signup','Fresh test account could sign in']]){
+    reply=await(await route(request('Record first customer '+stage+' observed: '+note),env)).json();
+    assert.equal(reply.job,null);
+  }
+  reply=await(await route(request('first paying workshop status'),env)).json();
+  assert.match(reply.reply,/Verify first payment and its event: blocked/);
+  assert.match(reply.reply,/Next: Run a test-mode purchase/);
+  assert.match(reply.reply,/missing test price/);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM code_jobs').get().n,0);
+  await assert.rejects(route(request('Record first customer payment blocked: sk_test_MUST_NOT_STORE'),env),e=>e.status===400);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM chat_thread_messages WHERE content LIKE '%MUST_NOT_STORE%'").get().n,0);
+});
+
+test('first-customer evidence is owner-scoped, revision checked and cannot forge a passing result',async t=>{
+ const {env,db}=await environment(t);
+ const auth=(method,path,obj)=>new Request(base+path,{method,headers:{'Content-Type':'application/json',Origin:base,'X-Jarvis-Request':'1',Cookie:'__Host-jarvis=owner-session'},...(obj?{body:JSON.stringify(obj)}:{})});
+ const start=await(await route(auth('POST','/api/missions',{preset:'first-paying-customer',workspace:'workspace-002',owner:'other@example.com',baseSha:SHA}),env)).json();
+ assert.equal(start.status,'tracking'); assert.equal(start.baseSha,null);
+ assert.equal(db.prepare('SELECT workspace FROM jarvis_missions_v1').get().workspace,'rootcause');
+ const control='/api/missions/'+start.id+'/control';
+ await assert.rejects(route(auth('POST',control,{action:'record_evidence',stage:'signup',status:'verified',note:'spoof',expectedRevision:0}),env),e=>e.status===400);
+ await assert.rejects(route(auth('POST',control,{action:'record_evidence',stage:'signup',status:'owner_observed',note:'sk_test_DO_NOT_STORE',expectedRevision:0}),env),e=>e.status===400);
+ await assert.rejects(route(auth('POST',control,{action:'record_evidence',stage:'signup',status:'owner_observed',note:'Checked test sign-up',expectedRevision:99}),env),e=>e.status===409);
+ let revision=0;
+ for(const stage of ['demo','signup','payment','access','renewal']){
+  const updated=await(await route(auth('POST',control,{action:'record_evidence',stage,status:'owner_observed',note:'Observed in test',expectedRevision:revision++}),env)).json();
+  assert.equal(updated.status,'tracking');assert.equal(updated.pilot.reviewRequired,true);
+ }
+ const stored=await(await route(auth('GET','/api/missions/'+start.id),env)).json();
+ assert.equal(stored.pilot.next,null);
+ assert.equal(stored.pilot.steps.every(s=>s.source==='owner_report'),true);
+ db.prepare('UPDATE jarvis_missions_v1 SET workspace=? WHERE id=?').run('workspace-002',start.id);
+ await assert.rejects(route(auth('GET','/api/missions/'+start.id),env),e=>e.status===404);
+ await assert.rejects(route(auth('POST',control,{action:'record_evidence',stage:'demo',status:'blocked',note:'wrong scope',expectedRevision:revision}),env),e=>e.status===404);
+ assert.doesNotMatch(JSON.stringify(stored),/sk_test/);
+});
+
 test('mission API: owner can create, list, get and control missions; scope is server-derived', async t => {
   const {env, db} = await environment(t);
   const ownerReq=(method,path,b)=>new Request(base+path,{method,headers:{'Content-Type':'application/json',Origin:base,'X-Jarvis-Request':'1',Cookie:'__Host-jarvis=owner-session'},...(b!==undefined?{body:JSON.stringify(b)}:{})});

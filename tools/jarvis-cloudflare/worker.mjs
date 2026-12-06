@@ -13,7 +13,8 @@ import {IDS,configFor,inspectConnection} from './connections.mjs';
 import {businessReportProviders} from './business-connections.mjs';
 import {runnerState,queueJob,claimJob,finishJob,verifyRunnerToken,patchPrompt,validateEdits} from './runner.mjs';
 import {commitAndOpenPR} from './github-write.mjs';
-import {listMissions,getMission,createMissionRoute,controlMission,missionScope} from './mission-api.mjs';
+import {customerPilotIntent,pilotReply,validatePilotNote} from './customer-pilot.mjs';
+import {listMissions,getMission,createMissionRoute,controlMission,missionScope,customerPilotTurn} from './mission-api.mjs';
 import {buildRegistrySnapshot,loadDisabledSet,isCapabilityEnabled,setPluginEnabled,deleteSkillOverride,ensurePluginTable} from './registry.mjs';
 import {getUnifiedSettings,updateUnifiedSettings,loadSettingsMap,ensureSettingsTable} from './settings.mjs';
 import {ASSETS} from './assets.mjs';
@@ -167,7 +168,7 @@ export async function route(req,env,ctx){const url=new URL(req.url),path=url.pat
  if(path==='/api/missions'&&method==='GET')return json(await listMissions(env,missionScope(await sessionEmail(req,env))));
  if(path==='/api/missions'&&method==='POST'){const b=await body(req);return json(await createMissionRoute(env,missionScope(await sessionEmail(req,env)),b,Date.now()),201);}
  if(path.match(/^\/api\/missions\/[a-z0-9-]{8,80}$/)&&method==='GET')return json(await getMission(env,missionScope(await sessionEmail(req,env)),path.split('/').pop()));
- if(path.match(/^\/api\/missions\/[a-z0-9-]{8,80}\/control$/)&&method==='POST'){const b=await body(req);const id=path.split('/')[3];const out=await controlMission(env,missionScope(await sessionEmail(req,env)),id,String(b.action||''),Date.now());await audit(env,'mission','Owner '+String(b.action||'')+' mission '+id+'.');return json(out);}
+ if(path.match(/^\/api\/missions\/[a-z0-9-]{8,80}\/control$/)&&method==='POST'){const b=await body(req);const id=path.split('/')[3];const out=await controlMission(env,missionScope(await sessionEmail(req,env)),id,String(b.action||''),Date.now(),b);await audit(env,'mission','Owner '+String(b.action||'')+' mission '+id+'.');return json(out);}
  if(path==='/api/brain'&&method==='GET')return json(await brainState(env));
  if(path==='/api/brain/settings'&&method==='POST'){const b=await body(req);if(typeof b.enabled!=='boolean')fail(400,'Choose whether the brain should be enabled.');await run(env,'UPDATE brain_config SET enabled=?,updated_at=? WHERE id=1',b.enabled?1:0,now());await audit(env,'brain',b.enabled?'Owner enabled RootCause autonomous research and planning.':'Owner paused autonomous research and planning.');return json({ok:true,enabled:b.enabled});}
  if(path==='/api/brain/run'&&method==='POST'){await quota(env,'brain-manual',6,3600);if(!(await first(env,'SELECT enabled FROM brain_config WHERE id=1'))?.enabled)fail(409,'Enable the brain before running a review.');const config=await first(env,'SELECT lease_until FROM brain_control WHERE id=1');if(config?.lease_until>Date.now())fail(409,'A review is already running.');return json(await runBrain(env,{force:true,trigger:'owner',getToken:()=>brainToken(env)}));}
@@ -187,11 +188,15 @@ export async function route(req,env,ctx){const url=new URL(req.url),path=url.pat
  if(path==='/api/chat'&&method==='POST'){
   const b=await body(req,150000),content=text(b.message,4000);const thread=await threadId(env,b.thread);
   const attachments=validateAttachments(b.attachments??[]);
+  const pilotIntent=!b.connection&&!attachments.length?customerPilotIntent(content,{businessName:'RootCause'}):null;
+  // Validate evidence notes before saving the chat; don't echo secrets into history.
+  if(pilotIntent?.action==='record_evidence')try{validatePilotNote(pilotIntent);}catch(e){fail(400,e.message);}
   // Persist the owner's message before retrieval or inference, so a timeout,
   // provider outage or disconnect never loses it.
   const userMessage=await saveChatMessage(env,thread,'user',attachments.length?content+'\nAttached: '+attachments.map(f=>f.name).join(', '):content);
   const replyMessage=await saveChatMessage(env,thread,'assistant',PENDING);
-  const turn=hooks=>chatTurn(env,b,thread,content,attachments,hooks,userMessage);
+  const turn=pilotIntent?async()=>({reply:pilotReply(await customerPilotTurn(env,missionScope(await sessionEmail(req,env)),Date.now(),pilotIntent)),job:null,source:null})
+    :hooks=>chatTurn(env,b,thread,content,attachments,hooks,userMessage);
   if(b.stream===true)return streamChat(env,ctx,thread,replyMessage,turn);
   return json(await finishChat(env,thread,replyMessage,turn,{}));
  }
