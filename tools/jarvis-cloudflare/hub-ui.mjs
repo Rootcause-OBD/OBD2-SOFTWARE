@@ -181,7 +181,15 @@ export function renderSettingsHubHTML(data, {
 
   let body = '';
   if (tab === 'general') {
+    const personal=data?.personalization||{assistantName:'JARVIS',yourName:'Jack',replyStyle:'balanced'};
     body = `<div class="stack">` +
+      `<article class="plugin"><h3>Personalise your assistant</h3>` +
+      `<form id="chat-personalization-form" class="stack">` +
+      `<label>Assistant display name<input name="assistantName" required maxlength="36" value="${escHtml(personal.assistantName)}"></label>` +
+      `<label>What should it call you?<input name="yourName" required maxlength="36" value="${escHtml(personal.yourName)}"></label>` +
+      `<label>Reply style<select name="replyStyle">${[['balanced','Balanced'],['brief','Brief'],['detailed','Detailed']].map(([v,l])=>`<option value="${v}" ${v===personal.replyStyle?'selected':''}>${l}</option>`).join('')}</select></label>` +
+      `<p class="small muted">Changes the display name and regular chat style, not the voice wake word, model or permissions.</p>` +
+      `<button type="submit" class="button small primary">Save personal preferences</button></form></article>` +
       `<article class="plugin"><div class="row spread"><h3>Workspace Isolation Boundary</h3><span class="tag">STRICT ISOLATION</span></div>` +
       `<p><strong>${escHtml(ws.label)}</strong> · Scope: <code>${escHtml(ws.id)}</code> · Repo: <code>${escHtml(ws.repository)}</code></p>` +
       `<p class="small muted">Isolated from: ${(ws.isolatedFrom || []).map(escHtml).join(' · ')}. JARVIS settings, D1 databases, and encrypted secrets never cross into the RootCause OBD-II customer database or Workspace 002.</p></article>` +
@@ -193,7 +201,7 @@ export function renderSettingsHubHTML(data, {
       `<button type="button" class="button small secondary" data-page="activity">Audit activity log →</button></div></article>` +
       `${voiceSettingsHTML}` +
       `<article class="plugin"><h3>Workspace Backup &amp; Session</h3>` +
-      `<p class="small muted">Export tasks, memories, threads, custom skills, plugin states, settings, and mission records as JSON (encrypted secrets are never exported).</p>` +
+      `<p class="small muted">Download chat history (including Trash), chat organisation, tasks, memories, custom skills, plugin states and workspace settings as JSON. This is not a full restore package; credentials and mission records are not included.</p>` +
       `<div class="suggestions"><a href="/api/export" class="button small secondary" download="jarvis-backup.json">↓ Download workspace backup</a>` +
       `<button type="button" class="button small secondary" data-action="logout">Sign out of JARVIS →</button></div></article>` +
       `</div>`;

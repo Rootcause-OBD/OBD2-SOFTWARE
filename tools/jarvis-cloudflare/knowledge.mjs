@@ -1,4 +1,5 @@
 import {noteEvidence} from './evidence-routing.mjs';
+export const RESEARCH_NOTES_SCHEMA=`CREATE TABLE IF NOT EXISTS research_notes (id TEXT PRIMARY KEY, folder TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, sources_json TEXT NOT NULL, reviewed_on TEXT NOT NULL);`;
 const folders=['01-standards','02-dtcs-pids','03-oem','04-architecture','05-hardware','06-advanced','07-ui-designs','08-research-links','09-testing','10-uploads'];
 export function tokens(q){return [...new Set(String(q||'').toLowerCase().match(/[a-z0-9]{2,}/g)||[])].filter(w=>!['the','and','for','with','this','that','from','what','how','please','rootcause','jarvis','you','is','of','to','in','it','on','my','me','use','about'].includes(w)).slice(0,12);}
 export function validSource(s){if(typeof s!=='string'||s.length>1500)return false;try{const u=new URL(s);return u.protocol==='https:'&&!u.username&&!u.password&&u.hostname.includes('.')&&!/^(localhost|127\.|10\.|192\.168\.|169\.254\.|0\.|172\.(1[6-9]|2\d|3[01])\.)/i.test(u.hostname)&&!u.hostname.endsWith('.local')&&!u.hostname.endsWith('.internal');}catch{return false;}}
