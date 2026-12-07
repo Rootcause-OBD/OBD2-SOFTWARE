@@ -1568,3 +1568,165 @@ test('broad review with reachable GitHub but no eligible source stops without a 
  await assert.rejects(route(chatRequest({message:'Review all our code',execute:true}),env),/No source files were available/);
  assert.equal(db.prepare('SELECT count(*) n FROM code_jobs').get().n,0);
 });
+
+test('audit status trusts the saved pass, not a mismatched offer in the chat',async t=>{
+ const {env,db}=await environment(t);
+ db.exec('CREATE TABLE chat_audit_checkpoints(thread_id TEXT PRIMARY KEY, next_pass INTEGER, revision TEXT NOT NULL)');
+ db.prepare('INSERT INTO chat_audit_checkpoints VALUES(?,?,?)').run('legacy',4,SHA);
+ db.prepare('INSERT INTO messages VALUES(?,?,?,?)').run('prior-offer','assistant','Proposed Pass 3 — Cloud API core. Shall I run it?',new Date().toISOString());
+ t.mock.method(globalThis,'fetch',()=>assert.fail('Status and mismatched assent must not call the model or GitHub.'));
+ for(const message of ['yes please','audit status','run pass three']){
+  const data=await(await route(chatRequest({message,execute:true}),env)).json();
+  assert.match(data.reply,/finished 3 of 7 planned passes/);
+  assert.match(data.reply,/Next is pass 4: Android application/);
+  assert.equal(data.source,null);
+ }
+ assert.equal(db.prepare('SELECT next_pass n FROM chat_audit_checkpoints').get().n,4);
+ assert.equal(db.prepare('SELECT count(*) n FROM code_jobs').get().n,0);
+});
+
+test('natural audit continuation uses the checkpoint and prompts for plain English before evidence',async t=>{
+ const {env,db}=await environment(t);
+ db.exec('CREATE TABLE chat_audit_checkpoints(thread_id TEXT PRIMARY KEY, next_pass INTEGER, revision TEXT NOT NULL)');
+ db.prepare('INSERT INTO chat_audit_checkpoints VALUES(?,?,?)').run('legacy',4,SHA);
+ const path='apps/mobile/app/index.tsx';
+ const tree=[{type:'blob',path,sha:'b'.repeat(40),size:50}];
+ t.mock.method(globalThis,'fetch',async (url,opts={})=>{
+  if(url===OLLAMA_ENDPOINT){
+   assert.match(JSON.parse(opts.body).system,/Explain in everyday English: lead with the outcome/);
+   assert.match(JSON.parse(opts.body).system,/Evidence heading after the explanation/);
+   return Response.json({type:'message',stop_reason:'end_turn',content:[{type:'text',text:'The Android home screen shows which car is connected.\n\nEvidence: '+path+':1.'}]});
+  }
+  assert.equal(opts.method??'GET','GET');
+  if(String(url).endsWith('/commits/'+SHA))return Response.json({sha:SHA});
+  if(String(url).includes('/git/trees/'))return Response.json({tree});
+  if(String(url).includes('/git/blobs/'))return Response.json({encoding:'base64',content:btoa('Shows the connected car.\n')});
+  throw Error('Unexpected request: '+url);
+ });
+ const data=await(await route(chatRequest({message:'can you continue the review',execute:true,skill:'gstack-autoplan'}),env)).json();
+ assert.match(data.reply,/The Android home screen/);
+ assert.match(data.reply,/Audit pass 4\/7: Android application/);
+ assert.equal(data.source.revision,SHA);
+ assert.equal(db.prepare('SELECT next_pass n FROM chat_audit_checkpoints').get().n,5);
+ assert.equal(db.prepare('SELECT count(*) n FROM code_jobs').get().n,0);
+});
+
+test('audit assent stays local and does not swallow ordinary replies',async()=>{
+ const {auditFollowup}=await import('../evidence-routing.mjs');
+ assert.equal(auditFollowup('yes please',[]),null);
+ assert.equal(auditFollowup('okay',[{role:'assistant',content:'Ready to deploy?'}]),null);
+ assert.equal(auditFollowup('yes',[{role:'assistant',content:'Proposed Pass 4, Android. Should I publish?'}]),null);
+ assert.deepEqual(auditFollowup('yes please',[{role:'assistant',content:'Proposed Pass 4 — Android. Shall I run it?'}]),{action:'context-continue',number:4});
+});
+
+test('audit opens all seven planned passes in order, records receipts, and leaves the index alone',async t=>{
+ const {env,db}=await environment(t);
+ const anchors=['docs/status.md','packages/schemas/plan_features.json','apps/web/src/context/auth.tsx','apps/mobile/app/index.tsx','services/cloud-api/app/api/v1/diagnose.py','apps/edge-daemon/Cargo.toml','tools/jarvis-cloudflare/README.md'];
+ const tree=anchors.map((path,i)=>({type:'blob',path,sha:(i+1).toString(16).repeat(40),size:50}));
+ const revs=[];
+ let pass=1,reads=0;
+ t.mock.method(globalThis,'fetch',async (url,opts={})=>{
+  if(url===OLLAMA_ENDPOINT)return Response.json({type:'message',stop_reason:'end_turn',content:[{type:'text',text:'Here’s what this part of the app does.\n\nEvidence: '+anchors[pass-1]+':1.'}]});
+  assert.equal(opts.method??'GET','GET');
+  if(String(url).includes('/commits/')){revs.push(String(url).split('/').at(-1));return Response.json({sha:SHA});}
+  if(String(url).includes('/git/trees/'))return Response.json({tree});
+  if(String(url).includes('/git/blobs/')){reads++;return Response.json({encoding:'base64',content:btoa('A readable source line.\n')});}
+  throw Error('Unexpected request: '+url);
+ });
+ const call=async message=>(await route(chatRequest({message,execute:true}),env)).json();
+ assert.match((await call('audit pass 7')).reply,/no audit to continue/);
+ assert.equal(reads,0);
+ for(;pass<=7;pass++){
+  const result=await call(pass===1?'review code':'next pass');
+  assert.match(result.reply,new RegExp('Audit pass '+pass+'/7'));
+  assert.ok(result.source.files.some(f=>f.path===anchors[pass-1]));
+  assert.equal(result.job,null);
+ }
+ assert.deepEqual(revs,['main',...Array(6).fill(SHA)]);
+ const status=await call('audit status');
+ assert.match(status.reply,/finished 7 of 7 planned passes/);
+ assert.match(status.reply,/Pass 5: Cloud API and diagnostic AI/);
+ assert.equal(status.source,null);
+ const receipts=db.prepare('SELECT pass,evidence FROM chat_audit_receipts ORDER BY pass').all();
+ assert.equal(receipts.length,7);
+ for(const {evidence} of receipts)assert.ok(JSON.parse(evidence).every(f=>Object.keys(f).join(',')==='path,startLine,endLine'));
+ for(const table of ['repo_snapshot','repo_documents','code_jobs','upgrade_proposals'])assert.equal(db.prepare('SELECT count(*) n FROM '+table).get().n,0);
+});
+
+test('first-pass interruption retries the same revision and no mixed invalid citations are accepted',async t=>{
+ const {env,db}=await environment(t);
+ let valid=false;const commits=[];
+ const good='docs/status.md', bad='services/fake.py';
+ t.mock.method(globalThis,'fetch',async (url,opts={})=>{
+  if(url===OLLAMA_ENDPOINT){
+   const body=JSON.parse(opts.body);
+   assert.match(body.system,/Explain in everyday English/);
+   return Response.json({type:'message',stop_reason:'end_turn',content:[{type:'text',text:'The docs show the supported flow. Evidence: '+good+':1.'+(valid?'':' '+bad+':105 proves the second claim.')}]});
+  }
+  if(String(url).includes('/commits/')){commits.push(String(url).split('/').at(-1));return Response.json({sha:SHA});}
+  if(String(url).includes('/git/trees/'))return Response.json({tree:[{type:'blob',path:good,size:60,sha:'1'.repeat(40)}]});
+  if(String(url).includes('/git/blobs/'))return Response.json({encoding:'base64',content:btoa('Real line.\n')});
+  throw Error('Unexpected request: '+url);
+ });
+ const call=async message=>(await route(chatRequest({message}),env)).json();
+ const first=await call('review code');
+ assert.match(first.reply,/did not advance/);
+ assert.doesNotMatch(first.reply,/services\/fake.py/);
+ assert.equal(db.prepare('SELECT next_pass n FROM chat_audit_checkpoints').get().n,1);
+ assert.equal(db.prepare('SELECT count(*) n FROM chat_audit_receipts').get().n,0);
+ valid=true;
+ const again=await call('retry the audit');
+ assert.match(again.reply,/Audit pass 1\/7/);
+ assert.deepEqual(commits,['main',SHA]);
+ assert.equal(db.prepare('SELECT next_pass n FROM chat_audit_checkpoints').get().n,2);
+});
+
+test('a requested draft stays pending even when the user mentions owner review and no publication', async t=>{
+ const {env,db}=await environment(t,{mode:'autonomous'});
+ const path='tools/jarvis-cloudflare/WORKSTATION.md';
+ const heading='# Workspace 001 laptop verification';
+ const update=heading+' check';
+ const calls=[];
+ t.mock.method(globalThis,'fetch',async (url,opts={})=>{
+  if(url===OLLAMA_ENDPOINT){
+   calls.push('model');
+   assert.match(JSON.parse(opts.body).system,/Return ONLY a JSON object/);
+   return Response.json({type:'message',stop_reason:'end_turn',content:[{type:'text',text:JSON.stringify({title:'Heading adjustment',profile:'agent',reply:'Prepared the wording change.',edits:[{path,find:heading,replace:update}]})}]});
+  }
+  assert.equal(opts.method??'GET','GET');
+  if(String(url).includes('/commits/'))return Response.json({sha:SHA});
+  if(String(url).includes('/git/trees/'))return Response.json({tree:[{path,type:'blob',sha:'5'.repeat(40),size:80}]});
+  if(String(url).includes('/git/blobs/'))return Response.json({encoding:'base64',content:btoa(heading+'\n')});
+  throw Error('Unexpected request: '+url);
+ });
+ const message='Can you please change line 1 of '+path+' and save a pending proposal for owner review? Do not publish it.';
+ const data=await(await route(chatRequest({message}),env)).json();
+ assert.match(data.reply,/Exact patch saved/);
+ assert.equal(data.job,null);
+ assert.deepEqual(calls,['model']);
+ assert.equal(db.prepare('SELECT status FROM upgrade_proposals').get().status,'pending');
+ assert.equal(db.prepare('SELECT count(*) n FROM code_jobs').get().n,0);
+});
+
+test('natural debugging intents retain read-only routes and do not promote ordinary prose into an edit',async()=>{
+ const {isAuditRequest,wantsChatPatch,auditFollowup}=await import('../evidence-routing.mjs');
+ assert.equal(isAuditRequest('Debug the entire app'),true);
+ assert.equal(isAuditRequest('Debug the whole RootCause application'),true);
+ for(const message of ['Review docs/PLAN.md and suggest a change','Do not change apps/web/src/lib/scan.ts','Explain how to fix the app']){
+  assert.equal(wantsChatPatch(message),false);
+ }
+ for(const message of ['Can you please continue the code review?','Yes, do the next pass.']){
+  assert.deepEqual(auditFollowup(message),{action:'continue'});
+ }
+ assert.deepEqual(auditFollowup('What are you up to with the review?'),{action:'status'});
+});
+
+test('linked citations must identify the exact opened revision, path and complete range',async()=>{
+ const {reviewNeedsEvidence}=await import('../evidence-routing.mjs');
+ const url='https://github.com/Rootcause-OBD/OBD2-SOFTWARE/blob/'+SHA+'/docs/status.md';
+ const files=[{path:'docs/status.md',revision:SHA,url,startLine:1,endLine:15}];
+ assert.equal(reviewNeedsEvidence('Here is [the record]('+url+'#L2-L3).',files),false);
+ assert.equal(reviewNeedsEvidence('docs/status.md:2 is real, but see [this unopened file](https://github.com/Rootcause-OBD/OBD2-SOFTWARE/blob/main/services/fake.py#L105).',files),true);
+ assert.equal(reviewNeedsEvidence('docs/status.md:2 and [out of range]('+url+'#L10-L105).',files),true);
+ assert.equal(reviewNeedsEvidence('docs/status.md:2 and [a moving branch]('+url.replace(SHA,'main')+'#L2).',files),true);
+});
