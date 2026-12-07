@@ -5,3 +5,34 @@ updates:
     directory: /
     schedule:
       interval: weekly
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      dev-dependencies:
+        dependency-type: "development"
+  - package-ecosystem: npm
+    directory: /apps/web
+    schedule:
+      interval: weekly
+  - package-ecosystem: npm
+    directory: /apps/mobile
+    schedule:
+      interval: weekly
+  - package-ecosystem: npm
+    directory: /packages/core
+    schedule:
+      interval: weekly
+  - package-ecosystem: npm
+    directory: /packages/schemas
+    schedule:
+      interval: weekly
+  - package-ecosystem: npm
+    directory: /tools/e2e-real-daemon
+    schedule:
+      interval: weekly
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
