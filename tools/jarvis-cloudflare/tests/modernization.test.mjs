@@ -329,3 +329,17 @@ test('Autonomous Missions v1 isolated runtime executes patch -> test -> review a
   assert.equal(publishedCall.draft, true);
   assert.equal(publishedCall.branch, 'jarvis/mission-' + mission.id);
 });
+
+test('chat workstation assets satisfy strict CSP and expose personalization + external model UI', () => {
+  for (const name of ['/index.html', '/preview.html', '/app.js', '/preview.js', '/hub-ui.mjs']) {
+    const body = ASSETS[name]?.body || '';
+    assert.ok(body.length > 0, `missing asset ${name}`);
+    assert.doesNotMatch(body, /<style[\s>]/i, `${name} must not inject inline style tags`);
+    assert.doesNotMatch(body, /\sstyle="/i, `${name} must not inject inline style attributes`);
+  }
+  assert.match(ASSETS['/app.js'].body, /chat-personalization-form/);
+  assert.match(ASSETS['/app.js'].body, /model-providers/);
+  assert.match(ASSETS['/app.js'].body, /data-pin-thread/);
+  assert.match(ASSETS['/app.js'].body, /data-branch-reply/);
+  assert.match(ASSETS['/app.js'].body, /data-work-verify/);
+});
