@@ -1,3 +1,30 @@
+// Ollama configures the model; it is not a chat data connector.
+const CONNECTOR_TASKS = {
+  github: ['GitHub', 'Summarise the open RootCause pull requests.'],
+  stripe: ['Stripe (test mode)', 'Summarise the test-mode subscription status sample.'],
+  cloudflare: ['Cloudflare', 'Summarise recent Workspace 001 JARVIS Worker deployments.'],
+  neon: ['Neon', 'Check the authorised project and region.'],
+  linear: ['Linear', 'Summarise issue statuses for the authorised team.'],
+  resend: ['Resend', 'Check domain verification status.'],
+  xero: ['Xero', 'Summarise the read-only invoice sample by status.'],
+  'google-ads': ['Google Ads', 'Summarise the last 30 days of ad metrics.'],
+  'meta-ads': ['Meta Ads', 'Summarise the last 30 days of ad metrics.'],
+  ga4: ['Google Analytics', 'Summarise traffic and key events.'],
+  'search-console': ['Search Console', 'Summarise search clicks and impressions.'],
+  gmail: ['Gmail', 'Summarise mailbox activity counts, not messages.'],
+  calendar: ['Calendar', 'Count authorised calendar events for the next seven days.'],
+  slack: ['Slack', 'Check the authorised channel metadata, not messages.'],
+  hubspot: ['HubSpot', 'Summarise the scoped deals sample.'],
+  sentry: ['Sentry', 'Summarise the authorised error project.'],
+  n8n: ['n8n', 'Check authorised workflow inventory metadata.'],
+  'brave-search': ['Brave Search', 'Review the configured search sample.'],
+};
+export const chatConnector = id => Object.hasOwn(CONNECTOR_TASKS, id);
+export function composerChoices(skills, integrations, disabledIds) {
+  return menuEntries(skills, integrations, disabledIds)
+    .filter(e => e.kind === 'connection' || (e.kind === 'skill' && e.group !== 'gstack'))
+    .map(e => ({value:e.kind === 'connection' ? 'connector:'+e.connection : e.skill, group:e.group, title:e.title, prompt:e.kind === 'connection' ? e.prefix : ''}));
+}
 export function menuEntries(skills = [], integrations = [], disabledIds = []) {
   const disabled = new Set(disabledIds || []);
   const gstackOn = !disabled.has('pack:gstack');
@@ -38,7 +65,7 @@ export function menuEntries(skills = [], integrations = [], disabledIds = []) {
 
   const activeConnections = integrations.filter(i =>
     i.has_secret &&
-    !['github', 'stripe', 'ollama'].includes(i.id) &&
+    chatConnector(i.id) &&
     !disabled.has('connector:' + i.id)
   );
 
@@ -58,9 +85,9 @@ export function menuEntries(skills = [], integrations = [], disabledIds = []) {
     ...activeConnections.map(i => ({
       id: 'connection-' + i.id,
       connection: i.id,
-      title: i.id.replace(/-/g, ' '),
-      description: 'Review connected provider evidence',
-      prefix: 'Review the connected ' + i.id + ' evidence.',
+      title: CONNECTOR_TASKS[i.id][0],
+      description: 'Read-only: '+CONNECTOR_TASKS[i.id][1],
+      prefix: CONNECTOR_TASKS[i.id][1],
       kind: 'connection',
       group: 'Connections',
     })),

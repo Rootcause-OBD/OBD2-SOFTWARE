@@ -1,0 +1,8 @@
+# RootCause review and evidence
+- Ordinary review prompts, including “review code”, “review the entire RootCause software” and “debugg the entire website”, begin in chat with real source from one pinned Git revision. Selecting Execute or a workflow does not queue a job for a read-only review.
+- The response must cite at least one opened file and a line within the excerpt. A scope question or a historical runner report does not count. If source access fails, say so; if the model fails to ground a result, show the actual coverage and source markers without asserting defects. An incomplete pass does not advance.
+- Whole-repository passes remain bounded and can continue on the same commit from a saved conversation checkpoint. The checkpoint is scoped to the conversation. This is not a full audit certification.
+- Snapshot counts describe that recorded revision and timestamp. The refreshed index excludes the bundled Gstack library, counts eligible current blobs, and retrieves matching lines. This does not remove files or reduce the Gstack workflow capability.
+- Ordinary source reviews do not use previous runner outcomes or conversation answers as evidence. Explicit workflow status questions can receive only conversation-scoped job metadata and should not infer a cause merely from a status.
+- Background planning receives separately labelled technical and SaaS references. Reference guidance is not actual sales, entitlements, hardware verification or an authority to act.
+- Source review does not need a laptop. Test or build execution on the owner's Ubuntu machine is an independent deployment and approval gate. This PR does not change the runner.
