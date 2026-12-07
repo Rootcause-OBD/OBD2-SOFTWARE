@@ -8,7 +8,16 @@
   "pnpm": {
     "overrides": {
       "postcss": "8.5.33",
-      "cross-spawn": "7.1.2"
+      "cross-spawn": "7.1.2",
+      "@jest/reporters@30.5.2>glob": "14.0.6",
+      "jest-config@30.5.2>glob": "14.0.6",
+      "jest-runtime@30.5.2>glob": "14.0.6",
+      "babel-plugin-istanbul@6.1.1>test-exclude": "7.0.2",
+      "test-exclude@7.0.2>glob": "14.0.6",
+      "test-exclude@7.0.2>minimatch": "11.0.10",
+      "@typescript-eslint/typescript-estree>minimatch": "11.0.10",
+      "glob@14.0.6>minimatch": "11.0.10",
+      "@expo/fingerprint@0.22.0>minimatch": "11.0.10"
     }
   }
 }
