@@ -1680,3 +1680,53 @@ test('first-pass interruption retries the same revision and no mixed invalid cit
  assert.deepEqual(commits,['main',SHA]);
  assert.equal(db.prepare('SELECT next_pass n FROM chat_audit_checkpoints').get().n,2);
 });
+
+test('a requested draft stays pending even when the user mentions owner review and no publication', async t=>{
+ const {env,db}=await environment(t,{mode:'autonomous'});
+ const path='tools/jarvis-cloudflare/WORKSTATION.md';
+ const heading='# Workspace 001 laptop verification';
+ const update=heading+' check';
+ const calls=[];
+ t.mock.method(globalThis,'fetch',async (url,opts={})=>{
+  if(url===OLLAMA_ENDPOINT){
+   calls.push('model');
+   assert.match(JSON.parse(opts.body).system,/Return ONLY a JSON object/);
+   return Response.json({type:'message',stop_reason:'end_turn',content:[{type:'text',text:JSON.stringify({title:'Heading adjustment',profile:'agent',reply:'Prepared the wording change.',edits:[{path,find:heading,replace:update}]})}]});
+  }
+  assert.equal(opts.method??'GET','GET');
+  if(String(url).includes('/commits/'))return Response.json({sha:SHA});
+  if(String(url).includes('/git/trees/'))return Response.json({tree:[{path,type:'blob',sha:'5'.repeat(40),size:80}]});
+  if(String(url).includes('/git/blobs/'))return Response.json({encoding:'base64',content:btoa(heading+'\n')});
+  throw Error('Unexpected request: '+url);
+ });
+ const message='Can you please change line 1 of '+path+' and save a pending proposal for owner review? Do not publish it.';
+ const data=await(await route(chatRequest({message}),env)).json();
+ assert.match(data.reply,/Exact patch saved/);
+ assert.equal(data.job,null);
+ assert.deepEqual(calls,['model']);
+ assert.equal(db.prepare('SELECT status FROM upgrade_proposals').get().status,'pending');
+ assert.equal(db.prepare('SELECT count(*) n FROM code_jobs').get().n,0);
+});
+
+test('natural debugging intents retain read-only routes and do not promote ordinary prose into an edit',async()=>{
+ const {isAuditRequest,wantsChatPatch,auditFollowup}=await import('../evidence-routing.mjs');
+ assert.equal(isAuditRequest('Debug the entire app'),true);
+ assert.equal(isAuditRequest('Debug the whole RootCause application'),true);
+ for(const message of ['Review docs/PLAN.md and suggest a change','Do not change apps/web/src/lib/scan.ts','Explain how to fix the app']){
+  assert.equal(wantsChatPatch(message),false);
+ }
+ for(const message of ['Can you please continue the code review?','Yes, do the next pass.']){
+  assert.deepEqual(auditFollowup(message),{action:'continue'});
+ }
+ assert.deepEqual(auditFollowup('What are you up to with the review?'),{action:'status'});
+});
+
+test('linked citations must identify the exact opened revision, path and complete range',async()=>{
+ const {reviewNeedsEvidence}=await import('../evidence-routing.mjs');
+ const url='https://github.com/Rootcause-OBD/OBD2-SOFTWARE/blob/'+SHA+'/docs/status.md';
+ const files=[{path:'docs/status.md',revision:SHA,url,startLine:1,endLine:15}];
+ assert.equal(reviewNeedsEvidence('Here is [the record]('+url+'#L2-L3).',files),false);
+ assert.equal(reviewNeedsEvidence('docs/status.md:2 is real, but see [this unopened file](https://github.com/Rootcause-OBD/OBD2-SOFTWARE/blob/main/services/fake.py#L105).',files),true);
+ assert.equal(reviewNeedsEvidence('docs/status.md:2 and [out of range]('+url+'#L10-L105).',files),true);
+ assert.equal(reviewNeedsEvidence('docs/status.md:2 and [a moving branch]('+url.replace(SHA,'main')+'#L2).',files),true);
+});

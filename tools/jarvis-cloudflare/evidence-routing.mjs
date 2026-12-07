@@ -16,6 +16,7 @@ export function broadCodeReview(query) {
  // targeted reviews, definitions, or ordinary chat into a repository audit.
  const natural=text.replace(/^(?:(?:hey jarvis[, ]+|please[, ]+|(?:can|could|would) you\s+))*/i,'');
  if(/^(?:review|audit|inspect|check|look through|go through)\s+(?:(?:the|all|our|my|entire|full|whole|rootcause(?:'s)?)\s+)*(?:code(?:base)?|source(?: code)?|repo(?:sitory)?|software|project|everything)(?:\s+(?:for (?:bugs?|issues?|gaps?|problems?|regressions?|unfinished work)|and (?:find|flag|identify|report|look for) .+))?[.!?]*$/i.test(natural))return true;
+ if(/^(?:(?:can|could|would) you )?(?:please )?(?:debug+|troubleshoot) (?:the |our |my )?(?:entire|whole|full) (?:RootCause )?(?:app|application|repo(?:sitory)?|codebase)[.!?]*$/i.test(text))return true;
  const request=text.match(/^(?:(?:hey jarvis[, ]+|please\b[, ]*|(?:can|could|would) you\b\s*)*)(?:(?:(?:do|run|start)\s+(?:a\s+)?(?:code|repo(?:sitory)?)\s+review(?:\s+(?:of|on)\s+(?:the\s+)?(?:rootcause|(?:the )?(?:code|codebase|repo(?:sitory)?)))?)|(?:(?:review|audit|inspect|look through|go through)\s+(?:the\s+|our\s+|my\s+)?(?:(?:rootcause(?:'s)?\s+)?(?:source(?: code)?|code(?:base)?|repo(?:sitory)?)|rootcause)))([\s\S]*)$/i);
  if(!request)return false;
  const tail=request[1].trim();
@@ -42,9 +43,21 @@ export function reviewNeedsEvidence(answer,files) {
  // A path mentioned as a suggestion is not evidence. Never hand the trail back.
  const asksForScope=/\b(?:which|what)\s+(?:specific\s+)?(?:file|module|component|path|area)\b|\b(?:specify|provide|select|choose|tell me|point me (?:at|to))\b[^.?!\n]{0,55}\b(?:file|module|component|path|area)\b|\bno source files were (?:actually )?opened\b/i.test(answer);
  if(asksForScope||/\b(?:your|the) (?:two |recent |previous |earlier )+(?:gstack|workflow|review|runner) runs\b|https?:\/\/github\.com\/[^\s]+\/actions\/runs\/\d+/i.test(answer))return true;
+ // Linked citations must match the exact opened Git revision and lines.
+ let linked=0;
+ for(const [,link,first,last] of answer.matchAll(/(https:\/\/github\.com\/[^\s<>]+?\/blob\/[^\s<>]+?)#L(\d+)(?:-L?(\d+))?/gi)){
+  const start=Number(first),end=last===undefined?start:Number(last);
+  let url;
+  try{url=decodeURI(link);}catch{return true;}
+  if(!files.some(f=>{
+   if(!f.url||!f.revision||!f.url.includes('/blob/'+f.revision+'/'))return false;
+   try{return decodeURI(f.url)===url&&start>=f.startLine&&end>=start&&end<=f.endLine;}catch{return false;}
+  }))return true;
+  linked++;
+ }
  // Validate every file-and-line claim, not merely one good citation next to a made-up one.
  const refs=answer.matchAll(/(^|[\s`(\[])((?:[A-Za-z0-9_@.%()\[\]-]+\/)*(?:[A-Za-z0-9_@.%()\[\]-]+)\.[A-Za-z0-9]+)[`]?\s*(?:[:#]L?\s*|[·,]?\s*lines?\s+)(\d+)(?:\s*[–-]\s*L?(\d+))?/gim);
- let valid=0;
+ let valid=linked;
  for(const [, ,path,first,last] of refs){
   const start=Number(first),end=last===undefined?start:Number(last);
   if(!files.some(f=>f.path===path&&start>=f.startLine&&end>=start&&end<=f.endLine))return true;
@@ -68,12 +81,22 @@ export const explicitReadOnly = query => /\bread[- ]only\b|\b(?:don['’]t|do no
 export const groundingQuery = query => /\b(?:how|why|which|where|does|compare|what)\b/i.test(query)&&billing.test(query);
 export const bareAck = query => /^(?:ok(?:ay)?|thanks|thank you|yep|yeah|yes)[.!\s]*$/i.test(String(query).trim());
 
-export const auditContinuation = query => /^(?:(?:please |(?:can|could|would) you )?(?:next audit pass|continue (?:the |this )?(?:repo(?:sitory)? |code )?(?:audit|review)|(?:do|run|start|continue|go to) (?:the )?next (?:audit |review )?pass|next pass))(?: please)?[.!?\s]*$/i.test(String(query).trim());
+const naturalContinuation=/^(?:next audit pass|continue (?:the |this )?(?:repo(?:sitory)? |code )?(?:audit|review)|(?:do|run|start|continue|go to) (?:the )?next (?:audit |review )?pass|next pass)(?: please)?[.!?]*$/i;
+const trimAuditLead=text=>String(text??'').trim().replace(/\s+/g,' ').replace(/^(?:(?:yes|yeah|yep)[, ]+)?(?:(?:can|could|would) you )?(?:please )?/i,'');
+export const auditContinuation = query => naturalContinuation.test(trimAuditLead(query));
+
+export function wantsChatPatch(query) {
+ const text=String(query??'').trim().replace(/\s+/g,' ').replace(/^(?:please )?(?:(?:can|could|would) you )?(?:please )?/i,'');
+ if(explicitReadOnly(text)||isAuditRequest(text)||/^(?:review|audit|explain|inspect|compare|summari[sz]e)\b/i.test(text))return false;
+ return /^(?:fix|repair|implement|apply|change|update|add|remove|delete|refactor|build|create)\b/i.test(text) ||
+        /^(?:prepare|draft|save) (?:me )?(?:(?:an?|the|this|that|exact|pending) )*(?:patch|code change|proposal)\b/i.test(text);
+}
+export const holdChatPatch = text => /\b(?:proposal|draft|for (?:your|my|owner) review|(?:don['’]t|do not|never) (?:publish|push|merge|deploy)|without (?:publishing|pushing|merging|deploying))\b/i.test(text);
 
 export function auditFollowup(query,history=[]) {
  const text=String(query??'').trim().replace(/\s+/g,' ');
  if(auditContinuation(text))return {action:'continue'};
- if(/^(?:where (?:are we|is it) up to (?:with|on) (?:the |this )?(?:audit|code review)|(?:audit|code review) (?:status|progress)|(?:what|which) (?:audit |review )?pass (?:are we on|is next|comes next)|what (?:have (?:you|we) (?:reviewed|checked)|was (?:reviewed|checked)) so far)[.!?]*$/i.test(text))return {action:'status'};
+ if(/^(?:(?:where|what) (?:are (?:we|you)|is it) up to (?:with|on) (?:the |this )?(?:audit|(?:code )?review)|(?:audit|code review) (?:status|progress)|(?:what|which) (?:audit |review )?pass (?:are we on|is next|comes next)|what (?:have (?:you|we) (?:reviewed|checked)|was (?:reviewed|checked)) so far)[.!?]*$/i.test(text))return {action:'status'};
  const numbered=text.match(/^(?:(?:yes|yeah|yep)[, ]+)?(?:please )?(?:go (?:to|ahead with)|do|run|start|continue) (?:the )?(?:audit |review )?pass (one|two|three|four|five|six|seven|[1-7])(?: please)?[.!?]*$/i);
  const passNumber=value=>/^\d$/.test(value)?Number(value):['one','two','three','four','five','six','seven'].indexOf(value.toLowerCase())+1;
  if(numbered)return {action:'continue',number:passNumber(numbered[1])};
