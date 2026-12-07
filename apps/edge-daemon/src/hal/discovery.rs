@@ -67,7 +67,12 @@ pub fn is_builtin_uart(port_name: &str, usb_or_bluetooth: bool) -> bool {
             .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
-fn serial_adapters() -> Vec<DiscoveredAdapter> {
+fn serial_adapters(tty_root: &Path) -> Vec<DiscoveredAdapter> {
+    // serialport's Linux backend panics when sysfs is absent or unreadable.
+    // Containers can still use virtual vehicles and SocketCAN without it.
+    if cfg!(target_os = "linux") && std::fs::read_dir(tty_root).is_err() {
+        return Vec::new();
+    }
     let Ok(ports) = serialport::available_ports() else {
         return Vec::new();
     };
@@ -134,7 +139,7 @@ pub fn discover() -> Vec<DiscoveredAdapter> {
                 }),
         );
     }
-    out.extend(serial_adapters());
+    out.extend(serial_adapters(Path::new("/sys/class/tty")));
     #[cfg(windows)]
     out.extend(super::j2534_win::discover());
     out
@@ -201,5 +206,14 @@ mod tests {
         assert!(virtuals
             .iter()
             .any(|a| a.adapter_id == "virtual-generic-uds"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn missing_sysfs_does_not_panic_serial_discovery() {
+        let root =
+            std::env::temp_dir().join(format!("edge-daemon-missing-tty-{}", std::process::id()));
+        assert!(!root.exists());
+        assert!(serial_adapters(&root).is_empty());
     }
 }

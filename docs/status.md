@@ -18,6 +18,22 @@ Progress through [`PLAN.md`](PLAN.md), in Rule 1 order. A task is done when its 
 | 5.1–5.2 Native installers, CI, observability & runbooks | Done | PR #11–#12: Linux/Windows installers + service runner, Prometheus metrics, alerts, runbooks, A-ENG-10 HIL checklist. |
 | 6.2 Module discovery and catalogue | Built; real-car confirmation open | Web: 20 new tests, 166 total pass; tsc, eslint, build clean; a11y on job pages passes. Cloud API: 48 new tests (157 pass, Postgres tests skipped here). Daemon: 29-bit and channel-cap unit tests, plus a real-server sweep of the virtual Falcon finding exactly IC/ABS/PCM in 18.6 s; full suite, clippy and rustfmt clean. Open: confirm catalogue entries on real cars (A-ENG-10); reach Ford HS-CAN2 (pins 3/11) and Toyota sub-addressed ECUs (see docs/dev/module-discovery.md). The session-flow "reload keeps the vehicle connected" e2e test is flaky on main too (3 of 8 runs fail). |
 
+## Phone access to the edge daemon (2026-11-29, branch feat/lan-daemon-pairing)
+
+| Item | Status |
+| --- | --- |
+| Opt-in TLS listener (default port 8766), off by default | Done: `edge-daemon lan enable/disable/status`, `EDGE_LAN*` env overrides |
+| Self-signed per-daemon certificate pinned via QR pairing | Done: single-use 5-minute codes; `lan rotate-cert` |
+| Paired-device registry with revoke | Done: hashes only; revoke closes sockets at once; CLI edits picked up in 2 s |
+| Per-technician leases kept | Done: Hello still uses the technician's cloud token; phone bound to one workshop |
+| Rate limit, origin and host checks | Done: 30/min/IP, 5 failures then a 5 min block, 16 concurrent; Origin allow-list; Host must be an IP or `.local` |
+| Pairing UI | Done: PC Devices → Phone access (QR, list, remove); app Devices → Workshop PC; clear reasons when car changes are unavailable |
+| Android app | Done: QR scan or pasted link, Keystore-backed storage, Kotlin pinned-TLS module, relay; compiled in CI only |
+| Threat model | `docs/design/lan-phone-access.md` (also explains why PR #15's on-phone licence isn't rebuilt) |
+| Tests | Rust `tests/lan_gate.rs` + unit tests; web vitest; mobile jest; API origin validation; Playwright e2e against the real daemon over TLS |
+| Phone-width layout | Fixed: a too-wide card and top bar pushed the job's Scan/Clear and the hold-to-confirm off screen (`e2e/phone-layout.spec.ts`) |
+| Not verified here | A physical Android phone on Wi-Fi with the camera |
+
 ## Task 1.1 detail
 
 Gate (`cargo test --package edge-daemon hal::`, 38 tests):
@@ -308,3 +324,12 @@ Three fixes got it there:
 - a CI log that prints the failing action instead of the log's tail.
 
 The signing jobs are skipped on pull requests, as designed: they run only for `v*` tags, once certificates exist.
+
+## Repo sync (2026-12-03)
+
+Branch `fix/repo-sync-2026-12-03` merges three green, unmerged PRs and fixes CI.
+
+- **Merged:** #28 (`fix/pending-remediation`), #26 (`fix/full-debug-2026-11-29`), #25 (`feat/lan-daemon-pairing`). #26 and #25 fixed the same audit-identity bug in the daemon two ways; the merge keeps `set_vehicle` (technician kept when a car connects) and #25's `set_client`. Every suite and linter passes on the result here (Rust 195, cloud API 222 with database tests skipped, web 194, mobile 213, core 23, ai-worker 11).
+- **CI:** since about 12:00 UTC on 2 Dec every `quickstart` run fails in Test: uploads to S3 return 503 while the infra gate passes (the same commit, 18f0a91, passed at 12:00 and failed at 19:26). **Cause: the runner's disk is full.** A run on this branch got past the tests and then failed with "No space left on device" building the daemon; SeaweedFS turns its volumes read-only near a full disk, so uploads failed while listing buckets (all the gate checked) still worked. `quickstart.yml` now frees about 30 GB of unused runner SDKs first, builds with line-table debug info only and no incremental cache, and prunes images after the database tests. `mobile.yml` frees space the same way (keeping the Android SDK); its debug APK build had failed the same way. The gate also does an S3 PUT, GET and DELETE through the API (`scripts/s3-roundtrip.sh`), CI repeats it before Test and dumps container state, s3 logs and disk on failure, and `object_store` logs the cause of a storage failure.
+- **Jarvis:** production (`jarvis-rootcause`, 3.8.2) has drifted from `tools/jarvis-cloudflare` (3.8.1). A record of the live code is in `tools/jarvis-cloudflare/deployed/` with the details. **Open:** one source of truth; the live Worker no longer limits code jobs or gstack workflows.
+- `jarvis-code-runner.yml`: actions pinned to SHAs, except `oven-sh/setup-bun` and `actions/cache` (Dependabot can pin them).

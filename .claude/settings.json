@@ -1,5 +1,16 @@
 {
   "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/gstack-bootstrap.sh\"",
+            "timeout": 180
+          }
+        ]
+      }
+    ],
     "PreToolUse": [
       {
         "matcher": "Skill|skill",

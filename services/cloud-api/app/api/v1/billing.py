@@ -28,6 +28,7 @@ from app.services.billing import (
     maybe_expire_grace,
     offered_tiers,
     resolve_event_tenant_id,
+    usage_this_period,
 )
 from app.services.permissions import Permission, require
 
@@ -91,11 +92,12 @@ def get_billing(principal: RequirePrincipal) -> dict[str, Any]:
             raise HTTPException(status_code=404, detail="Unknown tenant")
         maybe_expire_grace(session, tenant)
         ent = entitlement_for(tenant)
+        ai_used, pages_used = usage_this_period(tenant)
         return {
             **catalog_public(),
             **ent,
-            "ai_diagnoses_used": tenant.ai_diagnoses_used,
-            "schematic_pages_used": tenant.schematic_pages_used,
+            "ai_diagnoses_used": ai_used,
+            "schematic_pages_used": pages_used,
             "quota_period_start": (
                 tenant.ai_quota_period_start.isoformat() if tenant.ai_quota_period_start else None
             ),

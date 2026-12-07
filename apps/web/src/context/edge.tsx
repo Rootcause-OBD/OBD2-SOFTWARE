@@ -2,6 +2,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, api, type EdgeLeaseGrant } from "@/lib/api";
+import { LEASE_RECHECK_MS, LEASE_RETRY_MS, leaseNeedsRenewal } from "@/lib/entitlements";
 import { browserSimTransport } from "@/lib/browser-sim";
 import { APP_VERSION, EDGE_WS_URL } from "@/lib/config";
 import {
@@ -15,6 +16,8 @@ import {
   browserBlocksLocalAccess,
 } from "@/lib/edge-client";
 import { useAuth } from "@/context/auth";
+import { NATIVE_DAEMON_EVENT, nativeApp, nativeDaemonKey } from "@/lib/native";
+import { nativeDaemonTransport, unpairedPhoneTransport } from "@/lib/native-daemon";
 import type {
   AdapterInfo,
   BusProtocol,
@@ -136,6 +139,28 @@ interface EdgeValue {
 
 const EdgeContext = createContext<EdgeValue | null>(null);
 
+/**
+ * Which way this page reaches the daemon:
+ * - "browser": the PC's own browser, loopback WebSocket;
+ * - "app-legacy": an app version without phone access (loopback via adb reverse);
+ * - "app-dev": a dev build with no PC paired (loopback via adb reverse);
+ * - "phone:...": the app's pinned TLS link to the paired PC (or "phone:unpaired").
+ */
+export function transportKey(): string {
+  const app = nativeApp();
+  if (!app) return "browser";
+  if (!app.daemon) return "app-legacy";
+  if (!app.daemon.paired && app.devLoopback) return "app-dev";
+  return nativeDaemonKey(app.daemon);
+}
+
+function transportFor(mode: EdgeMode, key: string) {
+  if (mode === "browser-sim") return browserSimTransport();
+  if (key === "phone:unpaired") return unpairedPhoneTransport();
+  if (key.startsWith("phone:")) return nativeDaemonTransport();
+  return webSocketTransport(EDGE_WS_URL);
+}
+
 function readMode(): EdgeMode {
   try {
     return window.localStorage.getItem(MODE_KEY) === "browser-sim" ? "browser-sim" : "daemon";
@@ -158,7 +183,16 @@ export function EdgeProvider({ children }: { children: React.ReactNode }) {
   const [linkError, setLinkError] = useState<EdgeRequestError | null>(null);
   const [lease, setLease] = useState<LeaseStatus | null>(null);
   const [leaseSync, setLeaseSync] = useState<LeaseSyncState>({ status: "idle", message: null, at: null });
-  const autoSyncedRef = useRef<number>(-1);
+  // Last automatic lease delivery: which daemon session, and when.
+  const autoSyncedRef = useRef<{ generation: number; at: number } | null>(null);
+  // Re-checks the lease every few minutes: a paid lease lasts 12 h, and a PC
+  // left on with the app open must renew it before it lapses, not only when
+  // the daemon reconnects.
+  const [leaseCheckTick, setLeaseCheckTick] = useState(0);
+  useEffect(() => {
+    const t = setInterval(() => setLeaseCheckTick((n) => n + 1), LEASE_RECHECK_MS);
+    return () => clearInterval(t);
+  }, []);
   const [alerts, setAlerts] = useState<HeuristicAlert[]>([]);
   const [pids, setPids] = useState<Map<number, PidSample>>(new Map());
   const [pidTick, setPidTick] = useState(0);
@@ -175,9 +209,18 @@ export function EdgeProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => setModeState(readMode()), []);
 
+  // The app pairing with (or forgetting) a PC switches the connection.
+  const [linkKey, setLinkKey] = useState<string | null>(null);
+  useEffect(() => {
+    const read = () => setLinkKey(transportKey());
+    read();
+    window.addEventListener(NATIVE_DAEMON_EVENT, read);
+    return () => window.removeEventListener(NATIVE_DAEMON_EVENT, read);
+  }, []);
+
   // One client per mode; it lives as long as the app shell.
   useEffect(() => {
-    if (mode === null || status === "loading") return;
+    if (mode === null || linkKey === null || status === "loading") return;
     const credential = async (): Promise<Credential | null> => {
       if (mode === "browser-sim") return { token: "browser-demo", method: "sim" };
       const t = tokenRef.current;
@@ -194,11 +237,12 @@ export function EdgeProvider({ children }: { children: React.ReactNode }) {
     };
     const c = new EdgeClient({
       mode,
-      transport: mode === "browser-sim" ? browserSimTransport() : webSocketTransport(EDGE_WS_URL),
+      transport: transportFor(mode, linkKey),
       clientVersion: APP_VERSION,
       credential,
       onSnapshot: setSnapshot,
       localAccessBlocked: browserBlocksLocalAccess,
+      phone: mode === "daemon" && linkKey.startsWith("phone:"),
     });
     setClient(c);
     c.start();
@@ -207,7 +251,7 @@ export function EdgeProvider({ children }: { children: React.ReactNode }) {
       setClient(null);
     };
     // Re-pair when the user signs in or out (status), not on every token refresh.
-  }, [mode, status]);
+  }, [mode, status, linkKey]);
 
   const ready = snapshot.phase === "ready";
 
@@ -403,22 +447,19 @@ export function EdgeProvider({ children }: { children: React.ReactNode }) {
     }
   }, [client]);
 
-  // Deliver the workshop's lease automatically: once per daemon session, when
-  // the daemon can verify cloud leases and its lease doesn't match the plan or
-  // ends within six hours.
+  // Deliver the workshop's lease automatically when the daemon can verify cloud
+  // leases and its lease doesn't match the plan or ends within six hours: on
+  // connect, and again on the periodic re-check (at most every
+  // LEASE_RETRY_MS per daemon session, so a failure is retried, not hammered).
   useEffect(() => {
     if (!ready || !lease || !me || mode !== "daemon") return;
-    if (autoSyncedRef.current === snapshot.generation) return;
     if (!lease.cloud_keys_pinned) return;
-    const planTier = me.entitlements.tier;
-    const ends = lease.expires_at ? new Date(lease.expires_at).getTime() : null;
-    const stale = lease.lease_tier !== planTier || (ends !== null && ends - Date.now() < 6 * 3600_000);
-    const wantsImmo = me.entitlements.immo_entitled && !lease.features.includes("IMMO_PROGRAM");
-    if (!stale && !wantsImmo) return;
-    if (planTier === "COMMUNITY" && lease.lease_tier === "COMMUNITY") return;
-    autoSyncedRef.current = snapshot.generation;
+    if (!leaseNeedsRenewal(lease, me.entitlements, Date.now())) return;
+    const last = autoSyncedRef.current;
+    if (last && last.generation === snapshot.generation && Date.now() - last.at < LEASE_RETRY_MS) return;
+    autoSyncedRef.current = { generation: snapshot.generation, at: Date.now() };
     void syncLease();
-  }, [ready, lease, me, mode, snapshot.generation, syncLease]);
+  }, [ready, lease, me, mode, snapshot.generation, syncLease, leaseCheckTick]);
 
   const diag = useCallback(
     async (req: DiagRequest) => {

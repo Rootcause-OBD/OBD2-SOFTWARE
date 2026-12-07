@@ -7,6 +7,9 @@ import { api, type Job, type VehicleModule } from "@/lib/api";
 import { BROWSER_SIM_ADAPTER_ID } from "@/lib/browser-sim";
 import { UNSCANNABLE_VIRTUAL, scanTargets, type ScanTarget } from "@/lib/scan";
 
+/** The API's default profile when the vehicle isn't identified. */
+export const GENERIC_PROFILE = "generic_obd2_uds";
+
 export interface ScanSetup {
   /** Simulated vehicles: their fixed module list. Real vehicles use discovery instead. */
   targets: ScanTarget[];
@@ -32,7 +35,8 @@ export function useScanTargets(job: Job | null): ScanSetup {
   const virtual = adapterId?.startsWith("virtual-") ?? false;
 
   useEffect(() => {
-    if (!profile || virtual) {
+    // The generic profile has no module map on the server (it 404s): use the OBD defaults.
+    if (!profile || virtual || profile === GENERIC_PROFILE) {
       setModules(null);
       setFamily(null);
       return;

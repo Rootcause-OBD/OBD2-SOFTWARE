@@ -417,7 +417,9 @@ def fetch_token(principal: Principal, session_id: UUID, adapter: OemAdapter | No
     }
 
 
-def complete_or_abort(principal: Principal, session_id: UUID, *, abort: bool) -> dict:
+def complete_or_abort(
+    principal: Principal, session_id: UUID, *, abort: bool, reason: str = ""
+) -> dict:
     row, cred = _load_active(principal, session_id)
     if row.status in {"completed", "aborted"}:
         raise ImmoDenied(409, f"Session is already {row.status}")
@@ -444,9 +446,14 @@ def complete_or_abort(principal: Principal, session_id: UUID, *, abort: bool) ->
         device_tier=row.device_tier,
         oem=row.oem,
         operation=row.operation,
-        detail=status,
+        detail=f"{status}: {_audit_text(reason)}" if reason.strip() else status,
     )
     return {"session_id": str(session_id), "status": status}
+
+
+def _audit_text(text: str) -> str:
+    """One line of plain text for the audit (no control characters), max 200."""
+    return " ".join("".join(c if c.isprintable() else " " for c in text).split())[:200]
 
 
 def get_session(principal: Principal, session_id: UUID) -> dict:

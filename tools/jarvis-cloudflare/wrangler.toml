@@ -1,0 +1,34 @@
+# Production configuration for the live jarvis-rootcause Worker.
+#
+# Values here mirror the deployed Worker's settings exactly (bindings, cron and
+# compatibility date confirmed against the Cloudflare dashboard on 2026-12-04),
+# so `wrangler deploy` updates the code in place without changing bindings,
+# routing or the schedule.
+#
+# Secrets (ENCRYPTION_KEY, OLLAMA_API_KEY, SETUP_CODE_HASH) are NOT declared here
+# on purpose: they are encrypted Worker secrets managed in the dashboard /
+# `wrangler secret put`, and a deploy preserves them. Do not add them as [vars].
+#
+# The pilot/staging template lives in wrangler.pilot.example.toml and is separate.
+
+name = "jarvis-rootcause"
+main = "worker.mjs"
+compatibility_date = "2026-11-29"
+workers_dev = true
+preview_urls = false
+
+[ai]
+binding = "AI"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "rootcause-jarvis-v2"
+database_id = "ef084e28-328f-41a9-98a7-2c9a3a65e0b4"
+
+[[d1_databases]]
+binding = "KNOWLEDGE_DB"
+database_name = "rootcause-jarvis-knowledge"
+database_id = "814cf6ef-c391-4aea-8878-dd4da0a82544"
+
+[triggers]
+crons = ["*/5 * * * *"]

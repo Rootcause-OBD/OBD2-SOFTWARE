@@ -27,8 +27,25 @@ if(id==='search-console'){const d=await call('https://www.googleapis.com/webmast
 if(id==='gmail'){const d=await call('https://gmail.googleapis.com/gmail/v1/users/me/profile');if(String(d.emailAddress).toLowerCase()!==v.toLowerCase())err(502,'Business mailbox identity mismatch.');result={messagesTotal:finite(d.messagesTotal),threadsTotal:finite(d.threadsTotal),note:'No messages or personal contact data retrieved.'};}
 if(id==='calendar'){const u='https://www.googleapis.com/calendar/v3/calendars/'+encodeURIComponent(v)+'/events?'+new URLSearchParams({timeMin:new Date().toISOString(),timeMax:new Date(Date.now()+7*86400000).toISOString(),singleEvents:'true',maxResults:'100',fields:'items(status),nextPageToken'});const d=await call(u);if(!Array.isArray(d.items))err(502,'Invalid calendar response.');result={nextSevenDays:true,eventCount:d.items.filter(x=>x.status!=='cancelled').length,more:!!d.nextPageToken,note:'No titles, descriptions or attendees retrieved.'};}
 if(id==='slack'){const d=await call('https://slack.com/api/conversations.info?channel='+encodeURIComponent(v));if(!d.ok||d.channel?.id!==v)err(502,'Channel identity or access mismatch.');result={channel:clean(d.channel.name),archived:!!d.channel.is_archived,member:!!d.channel.is_member};}
-if(id==='hubspot'){const a=await call('https://api.hubapi.com/account-info/v3/details');if(String(a.portalId)!==v)err(502,'CRM portal identity mismatch.');const d=await call('https://api.hubapi.com/crm/v3/objects/deals?limit=20&properties=dealstage,amount');if(!Array.isArray(d.results))err(502,'Invalid deal response.');const g={};for(const x of d.results.slice(0,20)){const stage=clean(x.properties?.dealstage)||'unknown';g[stage]=(g[stage]||0)+1;}result={sampleSize:Math.min(d.results.length,20),stages:g,more:!!d.paging?.next,note:'Counts only; sample is not the full sales pipeline.'};}
+if(id==='hubspot'){const a=await call('https://api.hubapi.com/account-info/v3/details');if(String(a.portalId)!==v)err(502,'CRM portal identity mismatch.');const d=await call('https://api.hubapi.com/crm/v3/objects/deals?limit=20&properties=dealstage');if(!Array.isArray(d.results))err(502,'Invalid deal response.');const g={};for(const x of d.results.slice(0,20)){const stage=clean(x.properties?.dealstage)||'unknown';g[stage]=(g[stage]||0)+1;}result={sampleSize:Math.min(d.results.length,20),stages:g,more:!!d.paging?.next,note:'Counts only; sample is not the full sales pipeline.'};}
 if(id==='sentry'){const [org,project]=v.split('/');const d=await call('https://sentry.io/api/0/projects/'+encodeURIComponent(org)+'/'+encodeURIComponent(project)+'/');if(d.slug!==project||d.organization?.slug!==org)err(502,'Sentry project identity mismatch.');result={project:clean(d.slug),platform:clean(d.platform),status:clean(d.status),firstEvent:clean(d.firstEvent)};}
 if(id==='n8n'){const d=await call('https://'+v+'.app.n8n.cloud/api/v1/workflows?limit=10',{headers:{Authorization:'','X-N8N-API-KEY':key}});if(!Array.isArray(d.data))err(502,'Invalid workflow response.');result={sampleSize:Math.min(d.data.length,10),active:d.data.slice(0,10).filter(x=>x.active===true).length,more:!!d.nextCursor,note:'Workflow status only; no workflow definitions or execution.'};}
 if(id==='brave-search'){const d=await call('https://api.search.brave.com/res/v1/web/search?'+new URLSearchParams({q:v,count:'5',country:'AU',search_lang:'en'}),{headers:{Authorization:'','X-Subscription-Token':key}});if(!Array.isArray(d.web?.results))err(502,'No verified web result list.');result={query:v,untrusted:true,results:d.web.results.slice(0,5).map(x=>({title:clean(x.title),url:safeURL(x.url),description:clean(x.description)})).filter(x=>x.url)};}
 return {provider:id,scope:cfg,fetchedAt:new Date().toISOString(),result};}
+
+// Select existing read-only integrations for actual business reporting, not hypothetical plans or actions.
+export function businessReportProviders(query){
+ const q=String(query||'').trim().toLowerCase();
+ if(!q||/\b(?:send|publish|delete|refund|transfer|pay|launch|change|create|update|implement|fix|write|deploy|purchase|increase|cancel|book|schedule|draft|could|should|hypothetical|forecast|projected|estimate|plan|strategy|how to)\b/.test(q))return [];
+ if(!/\b(?:check|show|report|review|analyse|analyze|summari[sz]e|how much|how many|what|current|actual|status|performance|how (?:is|are)|where)\b/.test(q))return [];
+ const ids=[];const add=(rx,providers)=>{if(rx.test(q))for(const id of providers)if(!ids.includes(id))ids.push(id);};
+ add(/\b(?:revenue|profit|cash ?flow|expenses?|accounts?|accounting|invoices?|bookkeeping|money|financial|finances?|spending)\b/,['xero']);
+ add(/\b(?:sales|crm|leads?|deals?|pipeline|customers?)\b/,['hubspot']);
+ add(/\b(?:ads?|advertising|marketing|campaigns?|ad spend)\b/,['google-ads','meta-ads']);
+ add(/\b(?:seo|search performance|search console|organic traffic)\b/,['search-console']);
+ add(/\b(?:analytics|website traffic|visitors?|page views?|sessions?|marketing)\b/,['ga4']);
+ add(/\b(?:mailbox|emails?|inbox)\b/,['gmail']);
+ add(/\b(?:calendar|appointments?|meetings?)\b/,['calendar']);
+ add(/\b(?:support tickets?|incidents?|error monitoring)\b/,['sentry','linear']);
+ return ids.slice(0,3);
+}

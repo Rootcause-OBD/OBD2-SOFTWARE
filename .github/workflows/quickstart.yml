@@ -11,7 +11,22 @@ jobs:
   quickstart:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    env:
+      # Debug info is most of target/ and nothing here reads it; the runner's
+      # disk filled up from 2 Dec ("No space left on device" in the daemon
+      # build; SeaweedFS turns read-only near a full disk, so S3 uploads 503).
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
+      CARGO_INCREMENTAL: "0"
     steps:
+      # The runner image ships about 30 GB of SDKs this job never uses.
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/powershell /usr/share/swift
+          sudo docker image prune -af >/dev/null
+          df -h /
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Install pinned Rust toolchain (from rust-toolchain.toml)
         run: rustup toolchain install
@@ -34,11 +49,24 @@ jobs:
       # to NNN") and their gates never run in CI.
       - name: Migrate database
         run: cd services/cloud-api && uv run alembic upgrade head
+      # The gate's S3 check, again, right before the suites: CI once passed the
+      # gate and then answered every upload with 503 during the tests.
+      - name: S3 still accepts uploads
+        run: scripts/s3-roundtrip.sh 30
       - name: Test
         run: just test
+      - name: Infrastructure logs (on failure)
+        if: failure()
+        run: |
+          docker compose -f infra/docker-compose.yml --env-file .env ps -a
+          docker compose -f infra/docker-compose.yml --env-file .env logs --tail=150 s3
+          df -h / && free -m
       - name: Stop infrastructure
         if: always()
-        run: just infra-down -v
+        run: |
+          just infra-down -v
+          docker image prune -af >/dev/null
+          df -h /
       - name: Build web
         run: cd apps/web && pnpm build
         env:

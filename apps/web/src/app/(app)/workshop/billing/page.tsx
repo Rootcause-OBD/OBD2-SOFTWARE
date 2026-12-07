@@ -5,7 +5,7 @@ import { Suspense, useCallback, useEffect, useState } from "react";
 import { Badge, Banner, Button, Card, Meter, PageHeader, Skeleton } from "@/components/ui";
 import { useAuth } from "@/context/auth";
 import { api, ApiError, type BillingState, type PlanTier, type TierInfo } from "@/lib/api";
-import { FEATURE_INFO, PLAN_ORDER as ORDER, TIER_LABEL, appExtras } from "@/lib/entitlements";
+import { FEATURE_INFO, PLAN_ORDER as ORDER, TIER_LABEL, appExtras, canStartTrial, hasLiveSubscription } from "@/lib/entitlements";
 import { formatDate, formatDateTime, formatNumber } from "@/lib/format";
 import { useNativeApp } from "@/lib/native";
 
@@ -115,13 +115,16 @@ function BillingInner() {
   const status = state.billing_status ? STATUS_TEXT[state.billing_status] : null;
   const tiers = [...state.tiers].sort((a, b) => ORDER.indexOf(a.tier) - ORDER.indexOf(b.tier));
   const currentIdx = ORDER.indexOf(state.tier);
-  const canTrial = !state.trial_used && state.tier === "COMMUNITY";
+  const canTrial = canStartTrial(state);
+  // A live subscription changes plan in the Stripe portal; a cancelled or unpaid
+  // one starts a fresh Checkout (the API refuses a second live subscription).
+  const liveSub = hasLiveSubscription(state);
 
   return (
     <div className="space-y-4">
       {checkout === "success" ? (
-        <Banner tone="ok" title="Thanks, payment received">
-          Your plan updates as soon as Stripe confirms it (usually a few seconds). Then refresh the lease on Devices to unlock features on the daemon.
+        <Banner tone="ok" title="Checkout complete">
+          Your plan changes once Stripe confirms the subscription (usually a few seconds; this page checks for it). Then refresh the lease on Devices to unlock features on the daemon.
         </Banner>
       ) : checkout === "cancel" ? (
         <Banner tone="neutral">Checkout cancelled. Nothing was charged.</Banner>
@@ -228,8 +231,8 @@ function BillingInner() {
                     <li>
                       {t.seats} seat{t.seats === 1 ? "" : "s"} · {t.sites} site{t.sites === 1 ? "" : "s"}
                     </li>
-                    <li>{t.ai_diagnoses} AI diagnoses / month</li>
-                    <li>{t.schematic_pages ? `${t.schematic_pages} schematic pages / month` : "No schematic uploads"}</li>
+                    <li>{formatNumber(t.ai_diagnoses)} AI diagnoses / month</li>
+                    <li>{t.schematic_pages ? `${formatNumber(t.schematic_pages)} schematic pages / month` : "No schematic uploads"}</li>
                     {t.features.map((f) => (
                       <li key={f}>✓ {FEATURE_INFO[f]?.label ?? f}</li>
                     ))}
@@ -253,7 +256,7 @@ function BillingInner() {
                           className="w-full"
                           disabled={!owner || !!busy}
                           busy={busy === t.tier}
-                          onClick={() => void (state.has_stripe_customer && state.billing_status ? portal() : go(t.tier, false))}
+                          onClick={() => void (liveSub ? portal() : go(t.tier, false))}
                         >
                           {idx > currentIdx ? `Upgrade to ${t.display_name}` : `Switch to ${t.display_name}`}
                         </Button>

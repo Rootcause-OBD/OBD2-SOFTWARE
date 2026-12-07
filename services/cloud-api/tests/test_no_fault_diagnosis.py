@@ -1,0 +1,60 @@
+"""Regression gate for RC-003a: no fabricated no-code diagnosis or AI charge."""
+
+from types import SimpleNamespace
+
+import pytest
+
+from app.api.v1 import diagnose as api
+from app.services import ai_diagnostic_agent as agent
+
+
+def forbidden(*args, **kwargs):
+    pytest.fail("A no-fault-code request attempted external work or modified a job")
+
+
+@pytest.mark.parametrize("codes", [[], [""], ["  "], ["p0000"], [" P0000 ", ""]])
+def test_rules_do_not_invent_faults(codes, monkeypatch):
+    monkeypatch.setattr(agent, "embed_canonical_text", forbidden)
+    result = agent.diagnose_session(
+        "scan",
+        codes,
+        matched_cases=[{"case_id": "irrelevant"}],
+        vehicle_profile="generic_obd2_uds",
+    )
+    assert result["ranked_causes"] == []
+    assert result["matched_cases"] == []
+    assert result["quota_charged"] is False
+    assert "does not establish" in result["summary"]
+
+
+@pytest.mark.parametrize("codes", [[], ["p0000"], ["  ", "P0000"]])
+def test_no_code_route_skips_model_quota_case_search_and_job_write(codes, monkeypatch):
+    for name in (
+        "configured_llm",
+        "charge_ai_quota",
+        "refund_ai_quota",
+        "find_similar_cases",
+        "_attach_diagnosis",
+    ):
+        monkeypatch.setattr(api, name, forbidden)
+    monkeypatch.setattr(agent, "embed_canonical_text", forbidden)
+    result = api.run_diagnosis(
+        "scan", api.DiagnoseRequest(dtcs=codes), SimpleNamespace(tenant_id="test")
+    )
+    assert result["ranked_causes"] == []
+    assert result["quota_charged"] is False
+    assert result["fallback_reason"] == "insufficient_evidence"
+    assert result["fallback_text"] == result["summary"]
+
+
+def test_normalization_preserves_real_and_legacy_codes():
+    assert agent.normalize_diagnostic_codes([" p0171 ", "P0171", "42", "P0000", ""]) == [
+        "P0171",
+        "42",
+    ]
+
+
+def test_real_codes_still_reach_rules(monkeypatch):
+    monkeypatch.setattr(agent, "embed_canonical_text", lambda _: [])
+    result = agent.diagnose_session("scan", ["p0171", "P0000", "P0171"])
+    assert [cause["dtc"] for cause in result["ranked_causes"]] == ["P0171"]

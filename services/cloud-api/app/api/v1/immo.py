@@ -195,10 +195,17 @@ def complete(session_id: UUID, principal: RequirePrincipal) -> dict:
     return result
 
 
+class AbortRequest(BaseModel):
+    # Why it stopped (shown to the technician; kept on the immobilizer audit).
+    reason: str = Field(default="", max_length=200)
+
+
 @router.post("/sessions/{session_id}/abort")
-def abort(session_id: UUID, principal: RequirePrincipal) -> dict:
+def abort(session_id: UUID, principal: RequirePrincipal, body: AbortRequest | None = None) -> dict:
     try:
-        result = complete_or_abort(principal, session_id, abort=True)
+        result = complete_or_abort(
+            principal, session_id, abort=True, reason=body.reason if body else ""
+        )
     except ImmoDenied as exc:
         _raise(exc)
         raise

@@ -883,7 +883,8 @@ VEHICLE_PLATFORMS: dict[str, dict[str, Any]] = {
     },
     "honda_civic_crv_jdm": {
         "make": "Honda",
-        "model": "Civic / CR-V / Accord / Fit JDM (2008-2024)",
+        # Covers Japanese (JHM), Thai/AU-market (MRH) and US-built (1HG) cars, not only JDM.
+        "model": "Civic / CR-V / Accord / Fit (2008-2024)",
         "engine": "K20 / K24 / L15B7 EarthDreams Turbo",
         "family": "honda",
         "wmi_prefixes": ["JHM", "MRH", "1HG"],

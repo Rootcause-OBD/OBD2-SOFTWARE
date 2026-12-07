@@ -50,7 +50,7 @@ export interface AuditRow {
   ecu: string;
   service: string;
   tier: "A" | "B";
-  outcome: "allowed" | "refused" | "response" | "token_refused";
+  outcome: "allowed" | "refused" | "response" | "token_refused" | "logged";
   nrc?: number;
   code?: string;
   detail?: string;

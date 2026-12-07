@@ -7,7 +7,7 @@ import { Badge, Banner, Button, Card, EmptyState, Meter, Mono, TextArea } from "
 import { useAuth } from "@/context/auth";
 import { useJob } from "@/context/job";
 import { api, ApiError, type AnalysisInfo, type CopilotAnswer, type DiagnosisResult } from "@/lib/api";
-import { engineView, nextRunNote } from "@/lib/analysis";
+import { diagnosticCodes, diagnosisCauses, diagnosisIsStale, engineView, nextRunNote, PREVIOUS_DIAGNOSIS_NOTE } from "@/lib/analysis";
 import { can } from "@/lib/permissions";
 import { describeDtc } from "@obd2/core/dtc-library";
 import { formatDateTime, safetyTierLabel } from "@/lib/format";
@@ -69,7 +69,7 @@ export default function CopilotPage() {
   }, [job?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!job) return null;
-  const codes = [...new Set(job.dtcs.map((d) => d.code))];
+  const codes = diagnosticCodes(job.dtcs.map((d) => d.code));
   const profile = job.vehicle_profile ?? "generic_obd2_uds";
   const used = me?.usage.ai_diagnoses_used ?? 0;
   const limit = me?.entitlements.ai_diagnoses ?? 0;
@@ -78,7 +78,8 @@ export default function CopilotPage() {
   const runNote = nextRunNote({ modelConfigured, used, limit });
   const open = job.status === "OPEN";
   const d = job.diagnosis;
-  const stale = d && codes.length && codes.slice().sort().join(",") !== [...d.dtcs].sort().join(",");
+  const causes = diagnosisCauses(d);
+  const stale = diagnosisIsStale(d, codes, job.vehicle_profile);
 
   const diagnose = async () => {
     setBusy(true);
@@ -120,7 +121,7 @@ export default function CopilotPage() {
   };
 
   return (
-    <div className="grid gap-4 xl:grid-cols-[1.6fr_1fr]">
+    <div className="grid grid-cols-1 gap-4 xl:grid-cols-[1.6fr_1fr]">
       <div className="space-y-4">
         <Card
           title="Root cause analysis"
@@ -144,7 +145,7 @@ export default function CopilotPage() {
                 ))}
               </p>
             ) : null}
-            {stale ? <Banner tone="info">The codes changed since this diagnosis. Run it again to include them.</Banner> : null}
+            {stale ? <Banner tone="info">{PREVIOUS_DIAGNOSIS_NOTE}</Banner> : null}
             {error ? <Banner tone="danger" title="Diagnosis failed">{error.offline ? "You're offline. Nothing was charged." : error.message}</Banner> : null}
             {outOfQuota && !error ? <QuotaUsedUp canUpgrade={can(me, "MANAGE_BILLING")} /> : null}
             {d ? <EngineBadge result={d.result} /> : null}
@@ -155,17 +156,17 @@ export default function CopilotPage() {
                 title="No codes to diagnose"
                 action={<Link href={`/jobs/${job.id}`} className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center text-sm font-semibold text-accent-ink underline">Scan on Overview</Link>}
               >
-                Scan the vehicle first. With no stored codes, ask the Copilot about the symptoms instead.
+                No fault codes were supplied. This does not establish that the vehicle is fault-free. Review scan completeness and symptoms, or ask the Copilot about the symptoms instead.
               </EmptyState>
             ) : !d ? (
               <EmptyState title="Not diagnosed yet">{runNote}</EmptyState>
-            ) : !d.result.ranked_causes.length ? (
+            ) : !causes.length ? (
               <p className="text-sm text-muted">No ranked causes for these codes. Matching cases and shared circuits are listed alongside.</p>
             ) : (
               <>
               {d.result.summary ? <p className="text-sm">{d.result.summary}</p> : null}
               <ol className="space-y-3">
-                {d.result.ranked_causes.map((c, i) => (
+                {causes.map((c, i) => (
                   <li key={`${c.dtc}-${i}`} className="rounded-lg border border-line bg-raised p-3">
                     <p className="flex flex-wrap items-center gap-2">
                       <span className="text-xs font-semibold text-faint">#{i + 1}</span>
