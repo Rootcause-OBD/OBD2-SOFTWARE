@@ -20,6 +20,6 @@
   },
   "devDependencies": {
     "json-schema-to-zod": "2.8.1",
-    "prettier": "^3.10.1"
+    "prettier": "^3.10.2"
   }
 }
