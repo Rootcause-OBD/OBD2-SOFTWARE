@@ -69,7 +69,26 @@ export const explicitReadOnly = query => /\bread[- ]only\b|\b(?:don['’]t|do no
 export const groundingQuery = query => /\b(?:how|why|which|where|does|compare|what)\b/i.test(query)&&billing.test(query);
 export const bareAck = query => /^(?:ok(?:ay)?|thanks|thank you|yep|yeah|yes)[.!\s]*$/i.test(String(query).trim());
 
-export const auditContinuation = query => /^(?:next audit pass|continue the audit)[.!\s]*$/i.test(String(query).trim());
+export const auditContinuation = query => /^(?:(?:please |(?:can|could|would) you )?(?:next audit pass|continue (?:the |this )?(?:repo(?:sitory)? |code )?(?:audit|review)|(?:do|run|start|continue|go to) (?:the )?next (?:audit |review )?pass|next pass))(?: please)?[.!?\s]*$/i.test(String(query).trim());
+
+export function auditFollowup(query,history=[]) {
+ const text=String(query??'').trim().replace(/\s+/g,' ');
+ if(auditContinuation(text))return {action:'continue'};
+ if(/^(?:where (?:are we|is it) up to (?:with|on) (?:the |this )?(?:audit|code review)|(?:audit|code review) (?:status|progress)|(?:what|which) (?:audit |review )?pass (?:are we on|is next|comes next)|what (?:have (?:you|we) (?:reviewed|checked)|was (?:reviewed|checked)) so far)[.!?]*$/i.test(text))return {action:'status'};
+ const numbered=text.match(/^(?:(?:yes|yeah|yep)[, ]+)?(?:please )?(?:go (?:to|ahead with)|do|run|start|continue) (?:the )?(?:audit |review )?pass (one|two|three|four|five|six|seven|[1-7])(?: please)?[.!?]*$/i);
+ const passNumber=value=>/^\d$/.test(value)?Number(value):['one','two','three','four','five','six','seven'].indexOf(value.toLowerCase())+1;
+ if(numbered)return {action:'continue',number:passNumber(numbered[1])};
+ if(!/^(?:yes(?: please)?|yep|yeah|sure|okay|ok|go ahead|keep going|carry on|please continue|continue|run it|do it|yes[, ]+(?:run|do) it)[.!?]*$/i.test(text))return null;
+ const prior=history.at(-1);
+ // Previous text can disambiguate read-only assent, never authorise writes.
+ if(prior?.role!=='assistant')return null;
+ const reply=String(prior.content??'').slice(-2400);
+ const offer=reply.match(/(?:proposed\s+(?:(?:next|second)\s+)?(?:audit\s+)?pass|next audit pass: audit pass)\s*([1-7]|one|two|three|four|five|six|seven)?\b/i);
+ if(!offer&&!/\b(?:audit|review) pass\b[\s\S]*(?:shall I (?:run|continue)|want me to (?:run|continue)|reply[\s\S]{0,50}continue)/i.test(reply))return null;
+ if(/\b(?:merge|deploy|publish|apply)\b[^.\n?]{0,80}\?/i.test(reply))return null;
+ return {action:'context-continue',number:offer?.[1]?passNumber(offer[1]):null};
+}
+export function auditPassName(pass){return PASSES[pass-1]?.[0]??null;}
 
 export function lastAuditPass(history) {
  for(const m of [...history].reverse()){
