@@ -13,3 +13,26 @@ This module is an orchestration foundation, not an activated agent. It does not 
 - Run the tests with node --test tools/jarvis-cloudflare/tests/missions-v1.test.mjs.
 
 Done: owner-authenticated routes over this engine (`mission-api.mjs`; create/list/get and pause/resume/cancel, scope derived server-side, lazy idempotent table init) and the owner dashboard over them (the **Missions** workspace at `/dashboard/missions` in `assets.mjs`; list, guided create, and state-gated pause/resume/cancel). Remaining: isolated executor, trusted result adapter, scheduler, checkpoint storage and model budget enforcement, reviewed rollout. The routed API exposes only owner-safe controls and never the executor-facing coordinator; the dashboard renders only that projection and performs no privileged action; the engine's scope check stays defence in depth, not the authorization boundary (the owner session is).
+
+## First paying customer (tracking-only pilot)
+
+In Workspace 001, say **Get us ready for our first paying customer** (or
+**Get us ready for our first paying workshop**) in chat. **First paying customer
+status** opens the existing checklist and names the earliest unverified/blocked
+stage. Each workspace owner has one durable, idempotent checklist in the existing
+owner-scoped mission store, visible in Missions. It is not dispatched to the
+mission executor and has no capability to charge, publish, deploy, or contact
+anyone. The profile is a generic SaaS checklist; the existing deployed Worker
+scope, not a chat message or API body, decides which workspace it can access.
+
+Stages: demonstrate a real user job, sign up a fresh user, verify the test-mode
+purchase and payment event, verify purchased entitlement, and verify renewals
+and cancellation. Log a non-sensitive observation with **Record first customer
+payment blocked: missing test price** or **Record first customer signup observed:
+fresh test account signed in**. The preset and evidence action are also available
+through the existing owner-only Missions API. Evidence records carry the owner's
+reported status, time and note. Do not put any customer details or credentials
+in these notes. An owner observation never certifies a stage or completes the
+pilot, even if every stage has an observation. Authenticated provider/CI
+reconciliation, sourcing actual independent verification, and scheduling are
+separate work; test-mode observations do not establish live readiness.
