@@ -27,7 +27,7 @@ const STEPS: [Step, string][] = [
 const CHECK_TEXT: Record<keyof ImmoEligibility["checks"], { label: string; fix: React.ReactNode }> = {
   feature_enabled: { label: "Key programming is switched on for this service", fix: "It's off on this server. Ask your administrator." },
   plan: { label: "Workshop or Fleet plan", fix: <Link className="underline" href="/workshop/billing">See plans</Link> },
-  addon: { label: "IMMO add-on", fix: <Link className="underline" href="/workshop/billing">Add it to your plan</Link> },
+  addon: { label: "IMMO add-on record", fix: "This add-on is not available to buy for real vehicles." },
   aasra: { label: "Workshop verified with AASRA", fix: <Link className="underline" href="/workshop#accreditation">The owner submits it on the Workshop page</Link> },
   technician: { label: "You're an accredited technician", fix: "Send your AASRA details and evidence below for review." },
 };
@@ -226,7 +226,14 @@ export default function KeyProgrammingPage() {
     }
   };
 
-  const header = <PageHeader title="Key programming" subtitle="Guided, AASRA-gated immobilizer key learning with owner authorisation. Every step is audited." />;
+  const header = (
+    <>
+      <PageHeader title="Key programming" subtitle="Desktop development preview. Not available for real vehicles." />
+      <Banner tone="warn" title="Simulator only">
+        This release does not support programming keys on a customer vehicle. Key programming is not available to buy.
+      </Banner>
+    </>
+  );
 
   if (eligError) {
     return (
@@ -252,7 +259,7 @@ export default function KeyProgrammingPage() {
       <>
         {header}
         <div className="grid gap-4 xl:grid-cols-[1fr_1fr]">
-          <Card title="Before you can program keys" subtitle="Every check must pass. They're enforced by the service and the daemon, not just this page.">
+          <Card title="Simulator eligibility" subtitle="These checks apply to the controlled development preview. Passing them does not enable real-vehicle key programming.">
             <ul className="space-y-2">
               {(Object.keys(CHECK_TEXT) as (keyof ImmoEligibility["checks"])[]).map((k) => (
                 <li key={k} className="flex items-start gap-3 rounded-lg border border-line bg-raised p-3 text-sm">

@@ -17,7 +17,6 @@ from app.db.session import tenant_session
 from app.observability.metrics import count
 from app.services.billing import (
     ACTIONABLE_EVENTS,
-    IMMO_ELIGIBLE,
     TRIAL_DAYS,
     BillingApplyError,
     apply_stripe_event,
@@ -30,6 +29,7 @@ from app.services.billing import (
     resolve_event_tenant_id,
     usage_this_period,
 )
+from app.services.immo_availability import IMMO_UNAVAILABLE_MESSAGE
 from app.services.permissions import Permission, require
 
 router = APIRouter(prefix="/api/v1/billing", tags=["billing"])
@@ -120,10 +120,11 @@ def create_checkout_session(req: CheckoutRequest, principal: RequirePrincipal) -
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"The {req.tier.value.title()} plan isn't offered",
         )
-    if req.immo_addon and req.tier not in IMMO_ELIGIBLE:
+    if req.immo_addon:
+        # Simulator and configured Stripe price IDs are not production support.
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="The IMMO add-on is only available on Workshop and Fleet",
+            status_code=status.HTTP_409_CONFLICT,
+            detail=IMMO_UNAVAILABLE_MESSAGE,
         )
 
     settings = get_settings()
@@ -139,14 +140,6 @@ def create_checkout_session(req: CheckoutRequest, principal: RequirePrincipal) -
             detail=f"Stripe price ID for {req.tier.value} {req.interval} is not configured",
         )
     line_items = [{"price": price_id, "quantity": 1}]
-    if req.immo_addon:
-        immo_price = settings.immo_price_id(req.interval)
-        if not immo_price:
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail=f"Stripe price ID for IMMO {req.interval} is not configured",
-            )
-        line_items.append({"price": immo_price, "quantity": 1})
 
     trial = False
     if req.start_trial:
@@ -211,10 +204,10 @@ def create_checkout_session(req: CheckoutRequest, principal: RequirePrincipal) -
     }
     if trial:
         params["subscription_data"]["trial_period_days"] = TRIAL_DAYS
+    # Subscription Checkout creates a Customer automatically when none is
+    # supplied. Stripe rejects customer_creation in subscription mode.
     if customer_id:
         params["customer"] = customer_id
-    else:
-        params["customer_creation"] = "always"
 
     try:
         stripe.api_key = settings.stripe_secret_key
