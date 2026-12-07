@@ -35,6 +35,7 @@ os.environ["STRIPE_PRICE_IMMO_YEAR"] = "price_test_immo_year"
 os.environ.setdefault("VIN_HMAC_KEY_REF", "env://VIN_HMAC_KEY")
 os.environ.setdefault("VIN_HMAC_KEY", "test-only-vin-hmac-key-0123456789")
 
+from app.api.v1 import billing as billing_routes  # noqa: E402
 from app.config import get_settings  # noqa: E402
 from app.main import app  # noqa: E402
 from app.services.billing import charge_ai_quota, today_adelaide  # noqa: E402
@@ -187,6 +188,9 @@ def test_catalog_lists_new_prices_and_fleet_and_adelaide_tz(client: TestClient):
     assert by_tier["FLEET"]["sites"] == 3
     assert by_tier["FLEET"]["ai_diagnoses"] == 1000
     assert body["immo_addon"]["monthly_price_aud"] == 49
+    assert body["immo_addon"]["availability"] == "simulator_only"
+    assert body["immo_addon"]["purchase_available"] is False
+    assert all(not tier["immo_addon_available"] for tier in body["tiers"])
     assert today_adelaide().isoformat()  # timezone helper is callable
 
 
@@ -247,6 +251,35 @@ def test_checkout_fails_closed_without_price_ids(
         get_settings.cache_clear()
 
 
+@pytest.mark.parametrize("tier,interval", [("WORKSHOP", "month"), ("FLEET", "year")])
+def test_simulator_addon_cannot_enter_app_checkout(
+    monkeypatch: pytest.MonkeyPatch, tier: str, interval: str
+):
+    from fastapi import HTTPException
+
+    monkeypatch.setenv("IMMO_FEATURE_ENABLED", "true")
+    get_settings.cache_clear()
+    owner = object()
+    owner_checks = []
+    monkeypatch.setattr(billing_routes, "require_owner", owner_checks.append)
+
+    def forbidden_checkout(**kwargs):
+        pytest.fail("Simulator-only add-on went to Stripe")
+
+    monkeypatch.setattr("stripe.checkout.Session.create", forbidden_checkout)
+    try:
+        assert get_settings().immo_feature_enabled
+        assert get_settings().immo_price_id(interval)
+        req = billing_routes.CheckoutRequest(tier=tier, interval=interval, immo_addon=True)
+        with pytest.raises(HTTPException) as denied:
+            billing_routes.create_checkout_session(req, owner)
+        assert owner_checks == [owner]
+        assert denied.value.status_code == 409
+        assert "simulator-only" in denied.value.detail
+    finally:
+        get_settings.cache_clear()
+
+
 @pytest.mark.skipif(not _postgres_up(), reason="needs Postgres")
 def test_checkout_creates_session_for_owner(client: TestClient, monkeypatch: pytest.MonkeyPatch):
     owner = _dev_session(client)
@@ -259,7 +292,7 @@ def test_checkout_creates_session_for_owner(client: TestClient, monkeypatch: pyt
     monkeypatch.setattr("stripe.checkout.Session.create", _create)
     res = client.post(
         "/api/v1/billing/checkout-session",
-        json={"tier": "WORKSHOP", "interval": "month", "immo_addon": True, "start_trial": True},
+        json={"tier": "WORKSHOP", "interval": "month", "start_trial": True},
         headers=_auth(owner["access_token"]),
     )
     assert res.status_code == 200, res.text
@@ -270,7 +303,7 @@ def test_checkout_creates_session_for_owner(client: TestClient, monkeypatch: pyt
     assert captured["subscription_data"]["trial_period_days"] == 14
     prices = [item["price"] for item in captured["line_items"]]
     assert WORKSHOP_PRICE in prices
-    assert IMMO_PRICE in prices
+    assert IMMO_PRICE not in prices
 
 
 @pytest.mark.skipif(not _postgres_up(), reason="needs Postgres")

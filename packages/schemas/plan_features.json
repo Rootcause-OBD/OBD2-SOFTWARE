@@ -93,6 +93,6 @@
     { "key": "UDS_ACTIVE", "label": "Clear codes and service functions", "what": "Needs the desktop app's safety checks in this release.", "tiers": ["PRO", "WORKSHOP", "FLEET"], "desktop_only": true },
     { "key": "CAN_RE_PRO", "label": "CAN Studio", "what": "Raw CAN frames and DBC files, on the desktop app.", "tiers": ["WORKSHOP", "FLEET"], "desktop_only": true },
     { "key": "J2534", "label": "J2534 pass-thru", "what": "J2534 interfaces through the desktop app.", "tiers": ["WORKSHOP", "FLEET"], "desktop_only": true },
-    { "key": "IMMO_PROGRAM", "label": "Key programming", "what": "Workshop or Fleet with the IMMO add-on, on the desktop app.", "tiers": ["WORKSHOP", "FLEET"], "desktop_only": true }
+    { "key": "IMMO_PROGRAM", "label": "Key programming", "what": "Desktop development simulator only. Not available for real vehicles or purchase.", "tiers": ["WORKSHOP", "FLEET"], "desktop_only": true }
   ]
 }
