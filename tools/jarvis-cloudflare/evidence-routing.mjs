@@ -9,7 +9,7 @@ const PASSES = [
   ['Shared contracts, CI and JARVIS', ['packages/schemas/plan_features.json','packages/core/src/diag.ts','tools/jarvis-cloudflare/README.md','tools/jarvis-cloudflare/worker.mjs','.github/workflows/jarvis-code-runner.yml','infra/docker-compose.yml'], ['packages/schemas/','.github/workflows/','infra/']],
 ];
 const billing = /\b(?:subscription[s]?|billing|pricing|tier[s]?|entitlement[s]?|checkout|stripe)\b/i;
-const audit = /\b(?:whole|entire|full|all)\s+(?:(?:the|rootcause|software|source)\s+){0,3}(?:repo(?:sitory)?|codebase)\b|\b(?:whole[- ]repo(?:sitory)?|repository-wide)\b|\baudit\s+(?:the\s+)?entire\s+rootcause\b|\baudit\s+pass\b/i;
+const audit = /\b(?:whole|entire|full|all)\s+(?:(?:the|rootcause|software|source)\s+){0,3}(?:repo(?:sitory)?|codebase)\b|\b(?:whole[- ]repo(?:sitory)?|repository-wide)\b|\baudit\s+(?:the\s+)?entire\s+rootcause\b/i;
 export function broadCodeReview(query) {
  const text=String(query??'').trim().replace(/\s+/g,' ');
  // Generic owner requests have no filename or module to score. Do not turn
@@ -42,16 +42,15 @@ export function reviewNeedsEvidence(answer,files) {
  // A path mentioned as a suggestion is not evidence. Never hand the trail back.
  const asksForScope=/\b(?:which|what)\s+(?:specific\s+)?(?:file|module|component|path|area)\b|\b(?:specify|provide|select|choose|tell me|point me (?:at|to))\b[^.?!\n]{0,55}\b(?:file|module|component|path|area)\b|\bno source files were (?:actually )?opened\b/i.test(answer);
  if(asksForScope||/\b(?:your|the) (?:two |recent |previous |earlier )+(?:gstack|workflow|review|runner) runs\b|https?:\/\/github\.com\/[^\s]+\/actions\/runs\/\d+/i.test(answer))return true;
- return !files.some(file=>{
-  let pos=-1;
-  while((pos=answer.indexOf(file.path,pos+1))>=0){
-   const after=answer.slice(pos+file.path.length,pos+file.path.length+30);
-   const cited=after.match(/^[`]?\s*(?:[:#]L?\s*|[·,]?\s*lines?\s+)(\d+)/i);
-   const line=cited?Number(cited[1]):0;
-   if(line>=file.startLine&&line<=file.endLine)return true;
-  }
-  return false;
- });
+ // Validate every file-and-line claim, not merely one good citation next to a made-up one.
+ const refs=answer.matchAll(/(^|[\s`(\[])((?:[A-Za-z0-9_@.%()\[\]-]+\/)*(?:[A-Za-z0-9_@.%()\[\]-]+)\.[A-Za-z0-9]+)[`]?\s*(?:[:#]L?\s*|[·,]?\s*lines?\s+)(\d+)(?:\s*[–-]\s*L?(\d+))?/gim);
+ let valid=0;
+ for(const [, ,path,first,last] of refs){
+  const start=Number(first),end=last===undefined?start:Number(last);
+  if(!files.some(f=>f.path===path&&start>=f.startLine&&end>=start&&end<=f.endLine))return true;
+  valid++;
+ }
+ return valid===0;
 }
 export const workflowStatusQuestion=q=>/\b(?:status|why|where|still|which|what happened|show|check|using)\b/i.test(q)&&/\b(?:runner|queue(?:d)?|workflow|autoplan|ubuntu|job)\b/i.test(q);
 export const asksForCachedProjectEvidence=q=>/\b(?:rootcause|repo(?:sitory)?|release|checkout|diagnostic|workshop|coverage|roadmap|entitlement|launch|stripe|vehicle|billing|android|subscriptions?)\b/i.test(q);
@@ -63,7 +62,7 @@ export function reviewEvidenceFallback(files) {
   const matched=line?.match(/^(\d+):\s*(.+)$/);
   if(matched)flags.push('- '+file.path+':'+matched[1]+' — '+matched[2].slice(0,200));
  }
- return 'I opened the source for this pass, but the model did not finish a usable findings review.'+(flags.length?'\n\nSource markers to verify (not confirmed defects):\n'+flags.slice(0,4).join('\n'):'\n\nNo explicit unfinished-work marker was found in the opened excerpts. This is not a clean bill of health.')+'\n\nNo job was queued. This pass did not advance; ask me to retry the audit to take another pass at these sources.';
+ return 'I opened the files, but I can’t confirm any findings from this pass yet.'+(flags.length?'\n\nSource markers to verify (not confirmed defects):\n'+flags.slice(0,4).join('\n'):'\n\nNo explicit unfinished-work marker was found in the opened excerpts. This is not a clean bill of health.')+'\n\nNo job was queued. This pass did not advance; say “retry the audit” to check the same files again.';
 }
 export const explicitReadOnly = query => /\bread[- ]only\b|\b(?:don['’]t|do not|no)\s+(?:edit|modify|change)(?:\s+(?:any|the|my|repo|source|code|files|production|workspace)|\b)/i.test(String(query));
 export const groundingQuery = query => /\b(?:how|why|which|where|does|compare|what)\b/i.test(query)&&billing.test(query);
@@ -78,6 +77,9 @@ export function auditFollowup(query,history=[]) {
  const numbered=text.match(/^(?:(?:yes|yeah|yep)[, ]+)?(?:please )?(?:go (?:to|ahead with)|do|run|start|continue) (?:the )?(?:audit |review )?pass (one|two|three|four|five|six|seven|[1-7])(?: please)?[.!?]*$/i);
  const passNumber=value=>/^\d$/.test(value)?Number(value):['one','two','three','four','five','six','seven'].indexOf(value.toLowerCase())+1;
  if(numbered)return {action:'continue',number:passNumber(numbered[1])};
+ const passOnly=text.match(/^(?:audit |review )?pass (one|two|three|four|five|six|seven|[1-7])(?: please)?[.!?]*$/i);
+ if(passOnly)return {action:'continue',number:passNumber(passOnly[1])};
+ if(/^(?:please )?(?:retry|redo|repeat) (?:this pass|the (?:current )?(?:audit|review|pass))(?: please)?[.!?]*$/i.test(text))return {action:'continue'};
  if(!/^(?:yes(?: please)?|yep|yeah|sure|okay|ok|go ahead|keep going|carry on|please continue|continue|run it|do it|yes[, ]+(?:run|do) it)[.!?]*$/i.test(text))return null;
  const prior=history.at(-1);
  // Previous text can disambiguate read-only assent, never authorise writes.
@@ -140,7 +142,7 @@ export function withoutAuditFooter(text){
  if(i>=0)return text.slice(0,i).trimEnd();
  return text;
 }
-export function reviewPlan(tree,query,allowed) {
+export function reviewPlan(tree,query,allowed,{auditPass=null}={}) {
  if(websiteReview(query)){
   const web=tree.filter(f=>/^apps\/web\/(?:src\/(?:app|context|lib)|e2e)\//.test(f.path)&&!/(^|\/)(?:fixtures|node_modules|vendor)(\/|$)/i.test(f.path)&&allowed(f.path,f.size));
   const byPath=new Map(web.map(f=>[f.path,f]));
@@ -151,12 +153,11 @@ export function reviewPlan(tree,query,allowed) {
   }
   return {files,website:true,auditPlan:null};
  }
- const full=isAuditRequest(query);
+ const full=Number.isInteger(auditPass)||isAuditRequest(query);
  const readBilling=billing.test(query)&&/\b(audit|review|compare|explain|how|why|what|which|where|does)\b/i.test(query)&&!(/\b(implement|fix|apply|delete)\b/i.test(query)&&!explicitReadOnly(query));
  if(!full&&!readBilling)return null;
- const picked=String(query).match(/\baudit\s+pass\s+([0-9]{1,2})\b/i);
- if(picked&&(+picked[1]<1||+picked[1]>PASSES.length))return null;
- const index=picked?Number(picked[1])-1:readBilling?1:0;
+ const index=Number.isInteger(auditPass)?auditPass-1:full?0:1;
+ if(index<0||index>=PASSES.length)return null;
  const [label,anchors,prefixes]=PASSES[index];
  const available=tree.filter(f=>allowed(f.path,f.size)&&!/(^|\/)(node_modules|vendor|fixtures|\.git)(\/|$)|^tools\/gstack\//i.test(f.path));
  const byPath=new Map(available.map(f=>[f.path,f]));

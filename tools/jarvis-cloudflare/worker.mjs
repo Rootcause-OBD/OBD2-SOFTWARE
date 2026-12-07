@@ -28,7 +28,7 @@ export {seal,unseal} from './credentials.mjs';
 import {REPO,runBrain,brainState,repositoryContext,githubRead} from './brain.mjs';
 import {codingRequest,fetchCodeContext,REVIEW_TOOLS,repositoryReviewTools} from './coding.mjs';
 import {WEB_TOOLS,webBrowseTools,wantsWeb} from './web.mjs';
-import {auditFollowup,auditPassName,bareAck,asksForCachedProjectEvidence,evidenceTerms,explicitReadOnly,isAuditRequest,lastAuditPass,relevantLocalContext,reviewEvidenceFallback,reviewNeedsEvidence,websiteReview,workflowStatusQuestion,withoutAuditFooter} from './evidence-routing.mjs';
+import {auditFollowup,auditPassName,bareAck,asksForCachedProjectEvidence,evidenceTerms,explicitReadOnly,isAuditRequest,relevantLocalContext,reviewEvidenceFallback,reviewNeedsEvidence,websiteReview,workflowStatusQuestion,withoutAuditFooter} from './evidence-routing.mjs';
 const enc=new TextEncoder();
 const now=()=>new Date().toISOString();
 const fail=(status,message)=>{throw Object.assign(new Error(message),{status});};
@@ -273,7 +273,7 @@ export async function route(req,env,ctx){const url=new URL(req.url),path=url.pat
   if(b.stream===true)return streamChat(env,ctx,thread,replyMessage,turn);
   return json(await finishChat(env,thread,replyMessage,turn,{}));
  }
- if(path==='/api/export'&&method==='GET'){await ensurePluginTable(env);await ensureSettingsTable(env);await ensureThreadPreferences(env);const tables=['tasks','memories','messages','chat_threads','chat_thread_messages','chat_thread_preferences','skills','jarvis_plugin_state','jarvis_settings','approvals','activity','brain_config','repo_snapshot','repo_documents','brain_runs','brain_artifacts','code_jobs','runner_config','upgrade_control','upgrade_proposals','gstack_runs','chat_audit_checkpoints'];const data={version:2.2,exportedAt:now()};for(const table of tables){try{data[table]=await rows(env,`SELECT * FROM ${table}`);}catch{data[table]=[];}}return json(data,200,{'content-disposition':'attachment; filename="jarvis-backup.json"'});}
+ if(path==='/api/export'&&method==='GET'){await ensurePluginTable(env);await ensureSettingsTable(env);await ensureThreadPreferences(env);await auditCheckpointTable(env);await auditReceiptTable(env);const tables=['tasks','memories','messages','chat_threads','chat_thread_messages','chat_thread_preferences','skills','jarvis_plugin_state','jarvis_settings','approvals','activity','brain_config','repo_snapshot','repo_documents','brain_runs','brain_artifacts','code_jobs','runner_config','upgrade_control','upgrade_proposals','gstack_runs','chat_audit_checkpoints','chat_audit_receipts'];const data={version:2.2,exportedAt:now()};for(const table of tables){try{data[table]=await rows(env,`SELECT * FROM ${table}`);}catch{data[table]=[];}}return json(data,200,{'content-disposition':'attachment; filename="jarvis-backup.json"'});}
  fail(404,'Not found.');
 }
 // One chat turn. Every outcome, including a failure, leaves an assistant entry in
@@ -284,12 +284,37 @@ async function auditCheckpointTable(env){
 async function readAuditCheckpoint(env,thread){
  await auditCheckpointTable(env);
  const row=await first(env,'SELECT next_pass,revision FROM chat_audit_checkpoints WHERE thread_id=?',thread);
- return row&&/^[a-f0-9]{40}$/.test(row.revision)?{next:[2,3,4,5,6,7].includes(row.next_pass)?row.next_pass:null,revision:row.revision}:null;
+ return row&&/^[a-f0-9]{40}$/.test(row.revision)?{next:[1,2,3,4,5,6,7].includes(row.next_pass)?row.next_pass:null,revision:row.revision}:null;
 }
-async function saveAuditCheckpoint(env,thread,next,revision){
- if(!/^[a-f0-9]{40}$/.test(revision))return;
+async function auditReceiptTable(env){
+ await run(env,'CREATE TABLE IF NOT EXISTS chat_audit_receipts(thread_id TEXT NOT NULL, pass INTEGER NOT NULL, revision TEXT NOT NULL, evidence TEXT NOT NULL, PRIMARY KEY(thread_id,pass))');
+}
+async function startAuditCheckpoint(env,thread,revision){
  await auditCheckpointTable(env);
- await run(env,'INSERT INTO chat_audit_checkpoints VALUES (?,?,?) ON CONFLICT(thread_id) DO UPDATE SET next_pass=excluded.next_pass,revision=excluded.revision',thread,next,revision);
+ await auditReceiptTable(env);
+ await env.DB.batch([query(env,'DELETE FROM chat_audit_receipts WHERE thread_id=?',thread),query(env,'INSERT INTO chat_audit_checkpoints VALUES(?,?,?) ON CONFLICT(thread_id) DO UPDATE SET next_pass=1,revision=excluded.revision',thread,1,revision)]);
+}
+async function completeAuditPass(env,thread,plan,revision,files){
+ await auditReceiptTable(env);
+ const evidence=JSON.stringify(files.slice(0,18).map(({path,startLine,endLine})=>({path,startLine,endLine})));
+ // An in-flight reply cannot move a different saved revision or pass.
+ const match='EXISTS(SELECT 1 FROM chat_audit_checkpoints WHERE thread_id=? AND next_pass=? AND revision=?)';
+ const commits=await env.DB.batch([
+  query(env,'INSERT INTO chat_audit_receipts SELECT ?,?,?,? WHERE '+match+' ON CONFLICT(thread_id,pass) DO UPDATE SET revision=excluded.revision,evidence=excluded.evidence',thread,plan.pass,revision,evidence,thread,plan.pass,revision),
+  query(env,'UPDATE chat_audit_checkpoints SET next_pass=? WHERE thread_id=? AND next_pass=? AND revision=?',plan.next,thread,plan.pass,revision)
+ ]);
+ return !!commits[1].meta.changes;
+}
+async function auditStatus(env,thread,checkpoint,{mismatch=false}={}){
+ if(!checkpoint)return 'There is no audit to continue in this chat. Say “review code” to start.';
+ const {next,revision}=checkpoint,count=next===null?7:next-1;
+ await auditReceiptTable(env);
+ const saved=await rows(env,'SELECT pass,evidence FROM chat_audit_receipts WHERE thread_id=? AND revision=? AND pass<=? ORDER BY pass',thread,revision,count);
+ const labels=saved.map(({pass,evidence})=>{let files=[];try{files=JSON.parse(evidence);}catch{}return 'Pass '+pass+': '+auditPassName(pass)+' ('+new Set(files.map(f=>f.path)).size+' files opened)';});
+ return (mismatch?'That’s not the next saved pass. ':'')+'The review has finished '+count+' of 7 planned passes at revision '+revision.slice(0,12)+'. '+
+  (next?'Next is pass '+next+': '+auditPassName(next)+'. Say “next pass” to carry on.':'That’s the end of the planned review, not proof every file was read or tested.')+
+  (labels.length?'\n\nSaved evidence:\n'+labels.join('\n'):'')+
+  (count>labels.length?'\n\nOlder passes have a saved position but no file-by-file receipt.':'')+' No new files were opened in this reply.';
 }
 async function finishChat(env,thread,replyMessage,turn,hooks){
  let result;
@@ -361,15 +386,10 @@ async function chatTurn(env,b,thread,content,attachments,hooks={},userMessage=nu
   }
   const chatAuditHistory=b.connection?[]:await priorMessages(10);
   const followup=!b.connection?auditFollowup(content,chatAuditHistory):null;
-  const checkpoint=followup?await readAuditCheckpoint(env,thread)||lastAuditPass(chatAuditHistory):null;
+  const checkpoint=followup?await readAuditCheckpoint(env,thread):null;
   const continuing=!!(followup?.action==='continue'||(followup?.action==='context-continue'&&checkpoint));
   if(followup?.action==='status'||(continuing&&(!checkpoint?.next||(followup.number&&followup.number!==checkpoint.next)))){
-   const revision=checkpoint?.revision?' at revision '+checkpoint.revision.slice(0,12):'';
-   const next=checkpoint?.next;
-   const reply=next
-    ?(continuing?'That’s not the next saved pass. ':'')+'The review has finished '+(next-1)+' of 7 planned passes'+revision+'. Next is pass '+next+': '+auditPassName(next)+'. No new files were opened in this reply. Say “next pass” to carry on.'
-    :checkpoint?'The review reached the end of its 7 planned passes'+revision+'. That doesn’t mean every file was read or any tests ran.':'There is no audit to continue in this chat. Say “review code” to start.';
-   return {reply,job:null,source:null};
+   return {reply:await auditStatus(env,thread,checkpoint,{mismatch:!!(continuing&&checkpoint?.next)}),job:null,source:null};
   }
   const websiteAudit=!b.connection&&websiteReview(content);
   const automaticReview=!b.connection&&(continuing||isAuditRequest(content));
@@ -425,8 +445,9 @@ async function chatTurn(env,b,thread,content,attachments,hooks={},userMessage=nu
   const tasks=/\b(backlog|open tasks|to.do list|priorities|what should we do next)\b/i.test(content)?openTasks.slice(0,8):relevantLocalContext(openTasks,topic,8);
   let code=null,sourceUnavailable=null;
   if(request&&!disabled.has('tool:repo-read')){hooks.onStatus?.('Reading RootCause source…');
-   try{code=await fetchCodeContext(env,request,await brainToken(env),{revision:savedPass?.revision??null});}
+   try{code=await fetchCodeContext(env,request,await brainToken(env),{revision:savedPass?.revision??null,auditPass:savedPass?.next??null});}
    catch(e){if(continuing||automaticReview||b.execute===true)fail(e.status||502,'I could not open the connected RootCause repository: '+e.message+' Try again or check GitHub in Model API. You do not need to upload repository files.');sourceUnavailable=e.message;code=null;}
+   if(code?.auditPlan&&!continuing)await startAuditCheckpoint(env,thread,code.revision);
    if(code&&(automaticReview||code.auditPlan)&&!code.files.length&&!code.errors.length)fail(502,'No source files were available for this audit pass. The audit did not advance.');
    if(code&&!code.files.length&&code.errors.length){const detail=code.errors.map(x=>x.path+': '+x.error).join('; ');if(continuing||automaticReview||b.execute===true)fail(502,'RootCause source lookup failed: '+detail+'. Try again or check GitHub access.');sourceUnavailable=detail;code=null;}
   }
@@ -486,11 +507,11 @@ Saved memory: ${JSON.stringify(memories.map(m=>({title:m.title,content:m.content
    }
    if(!result)result=await runModel(env,input);
 }catch(error){if(automaticReview&&code?.files.length){result={response:reviewEvidenceFallback(code.files),interrupted:true};}else if(error?.code==='OUTPUT_LENGTH'||error?.code==='NO_VISIBLE_OUTPUT'){const reply=execute?'The model did not finish a valid code edit. Your message is saved and no code was queued or changed. Ask for one file or one small change and I can retry.':'The model could not finish a reply. Your message is saved. Try asking for one short answer or splitting the request.';return {reply,job:null,modelUnavailable:true};}else fail(error.status||503,error.message);}
-  let answer=typeof result.response==='string'?withoutAuditFooter(result.response.trim()):'';if(automaticReview&&code?.files.length&&reviewNeedsEvidence(answer,code.files)){answer=reviewEvidenceFallback(code.files);result.interrupted=true;}if(!answer)fail(502,'AI returned no text. Please try again.');let job=null;if(execute){let draft;try{draft=JSON.parse(answer.replace(/^```(?:json)?\s*/,'').replace(/\s*```$/,''));}catch{fail(502,'The coding model returned an invalid patch. Nothing was queued or changed. Ask for a smaller change.');}
+  let answer=typeof result.response==='string'?withoutAuditFooter(result.response.trim()):'';if(automaticReview&&code?.files.length&&(reviewNeedsEvidence(answer,code.files)||code.auditPlan&&code.errors.length)){answer=reviewEvidenceFallback(code.files);result.interrupted=true;}if(!answer)fail(502,'AI returned no text. Please try again.');let job=null;if(execute){let draft;try{draft=JSON.parse(answer.replace(/^```(?:json)?\s*/,'').replace(/\s*```$/,''));}catch{fail(502,'The coding model returned an invalid patch. Nothing was queued or changed. Ask for a smaller change.');}
    if(!Array.isArray(draft.edits))fail(502,'The coding model returned no valid edits. Nothing was queued.');
    answer=typeof draft.reply==='string'?draft.reply:'Prepared a code change.';
    if(draft.edits.length){const edits=validateEdits(draft.edits);if(edits.some(e=>!code.files.some(f=>f.path===e.path)&&!(e.create&&content.includes(e.path))))fail(400,'The draft edits a file that was not opened. Specify the path and try again.');const proposal=await proposeChange(env,{title:String(draft.title||content.slice(0,160)).trim().slice(0,200),profile:draft.profile,base_sha:code.revision,edits},thread);job=proposal.job;answer+=job?.pr_url?'\n\nOpened pull request: '+job.pr_url+'\nReview the diff and merge it when you\'re happy — no runner involved.':'\n\nExact patch saved for your review: '+proposal.id+'. Review the actions on the proposal card. No code has changed yet.';}
-  }if(code?.files.length)answer+='\n\nSource opened at '+code.revision.slice(0,12)+':\n'+code.files.map(f=>f.path+' · lines '+f.startLine+'–'+f.endLine+' of '+f.totalLines+(f.partial?' (excerpt)':'')).join('\n')+(job?.pr_url?'\nPull request opened · Review and merge it on GitHub.':job?'\nChange prepared · See this chat for details.':'\nSource review or proposal · See Settings for pending changes.');if(websiteAudit&&code?.files.length)answer+='\n\nFirst website source pass only. Browser behavior and backend integrations were not tested; nothing was queued or changed.';if(code?.auditPlan&&result.interrupted){const a=code.auditPlan;answer+='\n\nAudit pass '+a.pass+'/'+a.total+' was interrupted, so it is not recorded as done.'+(a.pass>1?' Reply "next audit pass" to run it again.':' Ask for the audit again to restart it.');}else if(code?.auditPlan){const a=code.auditPlan;await saveAuditCheckpoint(env,thread,a.next,code.revision);answer+='\n\nAudit pass '+a.pass+'/'+a.total+': '+a.label+'. '+code.files.length+' file(s) opened this turn; other files remain unverified.\nAudit revision: '+code.revision+'.'+(a.next?'\nNext audit pass: audit pass '+a.next+'. Reply "next audit pass" to continue.':'\nThis was the last planned area, not proof every file was reviewed.');}await audit(env,'chat','AI reply generated'+(skill?' using '+skill.title:'.')).catch(()=>{});return {reply:answer,job,source:code?{repository:code.repository,revision:code.revision,files:code.files.map(({content,...f})=>f),errors:code.errors,capabilities:code.capabilities}:null};
+  }if(code?.files.length)answer+='\n\nSource opened at '+code.revision.slice(0,12)+':\n'+code.files.map(f=>f.path+' · lines '+f.startLine+'–'+f.endLine+' of '+f.totalLines+(f.partial?' (excerpt)':'')).join('\n')+(job?.pr_url?'\nPull request opened · Review and merge it on GitHub.':job?'\nChange prepared · See this chat for details.':'\nSource review or proposal · See Settings for pending changes.');if(websiteAudit&&code?.files.length)answer+='\n\nFirst website source pass only. Browser behavior and backend integrations were not tested; nothing was queued or changed.';if(code?.auditPlan&&result.interrupted){const a=code.auditPlan;answer+='\n\nAudit pass '+a.pass+'/'+a.total+' was interrupted, so it is not recorded as done.'+' Say “retry the audit” to try the same pass again.';}else if(code?.auditPlan){const a=code.auditPlan;if(!await completeAuditPass(env,thread,a,code.revision,code.files)){answer+='\n\nA newer audit has changed the saved position. This reply did not move it.';}else answer+='\n\nAudit pass '+a.pass+'/'+a.total+': '+a.label+'. '+code.files.length+' file(s) opened this turn; other files remain unverified.\nAudit revision: '+code.revision+'.'+(a.next?'\nNext audit pass: audit pass '+a.next+'. Reply "next audit pass" to continue.':'\nThis was the last planned area, not proof every file was reviewed.');}await audit(env,'chat','AI reply generated'+(skill?' using '+skill.title:'.')).catch(()=>{});return {reply:answer,job,source:code?{repository:code.repository,revision:code.revision,files:code.files.map(({content,...f})=>f),errors:code.errors,capabilities:code.capabilities}:null};
 }
 async function checkConnectorRead(env,id){
  if((await loadDisabledSet(env)).has('connector:'+id))fail(409,'Connector '+id+' is currently disabled in Skills & Plugins.');
