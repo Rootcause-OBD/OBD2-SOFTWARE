@@ -86,13 +86,13 @@
     { "key": "VIN", "label": "VIN read and decode", "what": "Reads the VIN from the engine computer.", "tiers": ["COMMUNITY", "MOBILE", "PRO", "WORKSHOP", "FLEET"], "desktop_only": false },
     { "key": "FREEZE_FRAME", "label": "Freeze frame", "what": "Sensor values saved when a code was set.", "tiers": ["COMMUNITY", "MOBILE", "PRO", "WORKSHOP", "FLEET"], "desktop_only": false },
     { "key": "LIVE_DATA", "label": "Live data", "what": "Live sensor values and graphs.", "tiers": ["COMMUNITY", "MOBILE", "PRO", "WORKSHOP", "FLEET"], "desktop_only": false },
-    { "key": "MOBILE_RECORDING", "label": "Live data recording and CSV export", "what": "Record live data on a road test, even with the screen off, and export it.", "tiers": ["MOBILE", "PRO", "WORKSHOP", "FLEET"], "desktop_only": false },
+    { "key": "MOBILE_RECORDING", "label": "Live data recording and CSV export", "what": "Record live data while the app stays open and the screen stays on, then export it as CSV.", "tiers": ["MOBILE", "PRO", "WORKSHOP", "FLEET"], "desktop_only": false },
     { "key": "JOBS_SYNC", "label": "Vehicles and jobs", "what": "Jobs sync with the web app.", "tiers": ["COMMUNITY", "MOBILE", "PRO", "WORKSHOP", "FLEET"], "desktop_only": false },
     { "key": "AI_DIAGNOSIS", "label": "AI diagnosis", "what": "Likely causes and next checks from the codes and live data.", "tiers": ["COMMUNITY", "MOBILE", "PRO", "WORKSHOP", "FLEET"], "quota": "ai_diagnoses", "desktop_only": false },
     { "key": "CUSTOMER_REPORT", "label": "Customer report", "what": "Share a PDF report from the phone.", "tiers": ["COMMUNITY", "MOBILE", "PRO", "WORKSHOP", "FLEET"], "desktop_only": false },
     { "key": "UDS_ACTIVE", "label": "Clear codes and service functions", "what": "Needs the desktop app's safety checks in this release.", "tiers": ["PRO", "WORKSHOP", "FLEET"], "desktop_only": true },
     { "key": "CAN_RE_PRO", "label": "CAN Studio", "what": "Raw CAN frames and DBC files, on the desktop app.", "tiers": ["WORKSHOP", "FLEET"], "desktop_only": true },
     { "key": "J2534", "label": "J2534 pass-thru", "what": "J2534 interfaces through the desktop app.", "tiers": ["WORKSHOP", "FLEET"], "desktop_only": true },
-    { "key": "IMMO_PROGRAM", "label": "Key programming", "what": "Workshop or Fleet with the IMMO add-on, on the desktop app.", "tiers": ["WORKSHOP", "FLEET"], "desktop_only": true }
+    { "key": "IMMO_PROGRAM", "label": "Key programming", "what": "Desktop development simulator only. Not available for real vehicles or purchase.", "tiers": ["WORKSHOP", "FLEET"], "desktop_only": true }
   ]
 }
