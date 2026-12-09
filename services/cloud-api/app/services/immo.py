@@ -301,6 +301,9 @@ def start_session(
                 device_tier=profile.device_tier,
                 oem=profile.oem,
                 operation=profile.operation,
+                owner_authorisation_id=str(auth.id),
+                ecu_tx=profile.ecu_tx,
+                ecu_rx=profile.ecu_rx,
                 ttl_s=ttl_s,
             )
         except SigningKeyError as exc:

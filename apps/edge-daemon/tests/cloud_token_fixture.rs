@@ -104,6 +104,20 @@ fn cloud_immo_lease_verifies_and_is_never_a_diagnostic_lease() {
     assert_eq!(immo.session_id, s(want, &["session_id"]));
     assert_eq!(immo.jti, s(want, &["jti"]));
     assert_eq!(immo.oem, s(want, &["oem"]));
+    // What the daemon enforces for immobilizer requests travels in the lease.
+    assert_eq!(
+        immo.owner_authorisation_id,
+        s(want, &["owner_authorisation_id"])
+    );
+    assert_eq!(
+        (u64::from(immo.ecu_tx), u64::from(immo.ecu_rx)),
+        (
+            want["ecu_tx"].as_u64().unwrap(),
+            want["ecu_rx"].as_u64().unwrap()
+        )
+    );
+    assert!(immo.aasra_verified);
+    assert!(immo.has(edge_daemon::protocol::messages::Feature::ImmoProgram));
     let as_diag = s(&f, &["rejected", "immo_as_diagnostic_lease"]);
     assert_eq!(
         effective_lease(Some(as_diag), &keys, now(&f)),

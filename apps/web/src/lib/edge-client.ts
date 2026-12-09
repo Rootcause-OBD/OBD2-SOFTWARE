@@ -10,6 +10,7 @@ import {
   PROTOCOL_VERSION,
   POLICY_VERSION,
   errorHint,
+  responseHint,
   parseMessage,
   toWire,
   versionsCompatible,
@@ -624,7 +625,7 @@ export class EdgeClient {
       clearTimeout(p.timer);
       if (m.type === "ErrorResponse") {
         p.reject(
-          new EdgeRequestError(m.code, m.message, m.hint || errorHint(m.code), m.detail_json ?? null),
+          new EdgeRequestError(m.code, m.message, responseHint(m.code, m.hint, m.detail_json), m.detail_json ?? null),
         );
       } else if (m.type === p.expect) {
         p.resolve(m);

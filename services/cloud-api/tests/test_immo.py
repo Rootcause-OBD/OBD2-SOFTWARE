@@ -156,6 +156,9 @@ def test_immo_lease_ttl_is_capped():
         device_tier=SANDBOX_DEVICE_TIER,
         oem=SANDBOX_OEM,
         operation=SANDBOX_OPERATION,
+        owner_authorisation_id=str(uuid.uuid4()),
+        ecu_tx=0x7E2,
+        ecu_rx=0x7EA,
         ttl_s=24 * 3600,
     )
     import time
@@ -165,6 +168,67 @@ def test_immo_lease_ttl_is_capped():
     assert issued["features"] == ["IMMO_PROGRAM"]
     # Raw VIN is bound inside the JWT, not echoed in the JSON envelope.
     assert "vin" not in issued
+
+
+def _jwt_claims(token: str) -> dict:
+    import base64
+    import json
+
+    body = token.split(".")[1]
+    return json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
+
+
+def test_immo_lease_carries_what_the_daemon_enforces():
+    """The edge daemon refuses immobilizer requests without these claims."""
+    auth_id = str(uuid.uuid4())
+    issued = issue_immo_lease(
+        str(uuid.uuid4()),
+        str(uuid.uuid4()),
+        session_id=str(uuid.uuid4()),
+        jti=str(uuid.uuid4()),
+        vin=SANDBOX_VIN,
+        device_id=SANDBOX_DEVICE_ID,
+        device_tier=SANDBOX_DEVICE_TIER,
+        oem=SANDBOX_OEM,
+        operation=SANDBOX_OPERATION,
+        owner_authorisation_id=auth_id,
+        ecu_tx=0x7E2,
+        ecu_rx=0x7EA,
+    )
+    claims = _jwt_claims(issued["token"])
+    assert claims["features"] == ["IMMO_PROGRAM"]
+    assert claims["aasra_verified"] is True
+    assert claims["owner_authorisation_id"] == auth_id
+    assert (claims["ecu_tx"], claims["ecu_rx"]) == (0x7E2, 0x7EA)
+    assert claims["vin"] == SANDBOX_VIN and claims["lease_kind"] == "immo_lease"
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"owner_authorisation_id": ""},
+        {"owner_authorisation_id": "   "},
+        {"ecu_tx": -1},
+        {"ecu_rx": 0x20000000},
+        {"ecu_tx": True},
+    ],
+)
+def test_immo_lease_refuses_missing_binding(bad):
+    args = dict(
+        session_id=str(uuid.uuid4()),
+        jti=str(uuid.uuid4()),
+        vin=SANDBOX_VIN,
+        device_id=SANDBOX_DEVICE_ID,
+        device_tier=SANDBOX_DEVICE_TIER,
+        oem=SANDBOX_OEM,
+        operation=SANDBOX_OPERATION,
+        owner_authorisation_id=str(uuid.uuid4()),
+        ecu_tx=0x7E2,
+        ecu_rx=0x7EA,
+    )
+    args.update(bad)
+    with pytest.raises(ValueError):
+        issue_immo_lease(str(uuid.uuid4()), str(uuid.uuid4()), **args)
 
 
 def test_start_denied_without_aasra_workshop(client: TestClient):

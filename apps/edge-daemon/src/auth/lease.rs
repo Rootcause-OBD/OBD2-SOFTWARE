@@ -285,6 +285,21 @@ pub struct ImmoLease {
     pub oem: String,
     pub operation: String,
     pub expires_at: u64,
+    /// Entitlements the cloud granted with this lease; must include `IMMO_PROGRAM`.
+    pub features: Vec<Feature>,
+    /// The cloud checked the technician's AASRA accreditation (always true once verified).
+    pub aasra_verified: bool,
+    /// The owner authorisation the cloud checked for this VIN.
+    pub owner_authorisation_id: String,
+    /// The one module this lease may unlock (request and response ids).
+    pub ecu_tx: u32,
+    pub ecu_rx: u32,
+}
+
+impl ImmoLease {
+    pub fn has(&self, feature: Feature) -> bool {
+        self.features.contains(&feature)
+    }
 }
 
 /// Verifies an immobilizer lease. Diagnostic leases and over-long tokens fail.
@@ -298,7 +313,32 @@ pub fn verify_immo_lease(token: &str, keys: &KeyRing, now: u64) -> Result<ImmoLe
     if claims.get("aasra_verified").and_then(Value::as_bool) != Some(true) {
         return Err(TokenError::Claim("aasra_verified"));
     }
+    let features: Vec<Feature> = claims
+        .get("features")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(|f| serde_json::from_value(f.clone()).ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    if !features.contains(&Feature::ImmoProgram) {
+        return Err(TokenError::Claim("features"));
+    }
+    let id = |name: &'static str| -> Result<u32, TokenError> {
+        claims
+            .get(name)
+            .and_then(Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok())
+            .filter(|v| *v <= 0x1FFF_FFFF)
+            .ok_or(TokenError::Claim(name))
+    };
     Ok(ImmoLease {
+        features,
+        aasra_verified: true,
+        owner_authorisation_id: string(&claims, "owner_authorisation_id")?,
+        ecu_tx: id("ecu_tx")?,
+        ecu_rx: id("ecu_rx")?,
         tenant_id: string(&claims, "tenant_id")?,
         user_id: string(&claims, "user_id")?,
         session_id: string(&claims, "session_id")?,
@@ -482,6 +522,9 @@ mod tests {
             "operation": "add_key_onboard",
             "aasra_verified": true,
             "features": ["IMMO_PROGRAM"],
+            "owner_authorisation_id": "auth-1",
+            "ecu_tx": 0x7E2,
+            "ecu_rx": 0x7EA,
             "nbf": NOW - 10,
             "exp": NOW + 15 * 60
         })
@@ -516,6 +559,32 @@ mod tests {
             verify_immo_lease(&sign(no_vin), &keys, NOW),
             Err(TokenError::Claim("vin"))
         );
+
+        // The cloud's entitlement, AASRA and owner-authorisation checks travel in
+        // the lease, and the daemon refuses one without them.
+        for (claim, value, why) in [
+            ("features", json!(["UDS_ACTIVE"]), "features"),
+            ("aasra_verified", json!(false), "aasra_verified"),
+            (
+                "owner_authorisation_id",
+                json!(""),
+                "owner_authorisation_id",
+            ),
+            ("ecu_tx", json!("0x7E2"), "ecu_tx"),
+            ("ecu_rx", json!(null), "ecu_rx"),
+        ] {
+            let mut c = immo_claims();
+            c[claim] = value;
+            assert_eq!(
+                verify_immo_lease(&sign(c), &keys, NOW),
+                Err(TokenError::Claim(why)),
+                "{claim}"
+            );
+        }
+        let bound = verify_immo_lease(&sign(immo_claims()), &keys, NOW).unwrap();
+        assert_eq!((bound.ecu_tx, bound.ecu_rx), (0x7E2, 0x7EA));
+        assert_eq!(bound.owner_authorisation_id, "auth-1");
+        assert!(bound.has(Feature::ImmoProgram) && bound.aasra_verified);
 
         // An immo lease must not unlock diagnostic features.
         assert_eq!(

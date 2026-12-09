@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { checkCommand } from "../src/obd/sendGuard";
+import security from "@obd2/schemas/security_policy.json";
 
 const gatedFixture = readFileSync(
   join(__dirname, "../../../packages/schemas/fixtures/gated_set.txt"),
@@ -44,5 +45,29 @@ describe("send guard (allow-list, D2)", () => {
   it.each(["", "zz", "0", "01", "0101020304050607", "0203", "0300", "0901", "1902FF", "2201F190", "3E00"])(
     "refuses unknown or malformed request %p",
     (cmd) => expect(checkCommand(cmd).ok).toBe(false),
+  );
+});
+
+describe("send guard and the security policy (H3)", () => {
+  const ids = (xs: { service_id: string }[]) => xs.map((x) => x.service_id.slice(2));
+  const sensitive = [
+    ...ids(security.security_access_services),
+    ...ids(security.flash_services),
+    ...ids(security.memory_read_services),
+    ...ids(security.denied_services),
+  ];
+
+  it("never sends SecurityAccess, flashing, memory or denied services over Bluetooth", () => {
+    expect(sensitive).toEqual(expect.arrayContaining(["27", "29", "34", "36", "37", "23", "35", "84"]));
+    for (const svc of sensitive) {
+      for (const cmd of [svc, `${svc}01`, `${svc}0100440000`]) {
+        expect(checkCommand(cmd)).toMatchObject({ ok: false });
+      }
+    }
+  });
+
+  it.each(["2EF190", "3B90", "1002", "1085", "3101FF00", "3101E200", "2C0201", "2701", "2702AABBCCDD"])(
+    "refuses the key, VIN, programming or routine request %s",
+    (cmd) => expect(checkCommand(cmd)).toMatchObject({ ok: false }),
   );
 });

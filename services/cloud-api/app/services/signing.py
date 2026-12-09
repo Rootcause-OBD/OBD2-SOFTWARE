@@ -205,9 +205,25 @@ def issue_immo_lease(
     device_tier: str,
     oem: str,
     operation: str,
+    owner_authorisation_id: str,
+    ecu_tx: int,
+    ecu_rx: int,
     ttl_s: int = DEFAULT_IMMO_LEASE_TTL_S,
 ) -> dict[str, Any]:
-    """Issue a short-lived immobilizer lease. Never granted by issue_edge_lease."""
+    """Issue a short-lived immobilizer lease. Never granted by issue_edge_lease.
+
+    The edge daemon refuses SecurityAccess, key routines and immobilizer writes
+    unless this lease is bound to the session, and it checks every claim here:
+    ``features`` must carry IMMO_PROGRAM, ``aasra_verified`` must be true,
+    ``owner_authorisation_id`` names the owner authorisation checked for this
+    VIN, and ``ecu_tx``/``ecu_rx`` are the one module the lease may unlock
+    (packages/schemas/security_policy.json).
+    """
+    if not str(owner_authorisation_id or "").strip():
+        raise ValueError("owner_authorisation_id is required")
+    for name, value in (("ecu_tx", ecu_tx), ("ecu_rx", ecu_rx)):
+        if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= 0x1FFFFFFF:
+            raise ValueError(f"{name} must be a CAN id")
     now = int(time.time())
     effective_ttl = min(max(int(ttl_s), 1), MAX_IMMO_LEASE_TTL_S)
     payload: dict[str, Any] = {
@@ -226,6 +242,9 @@ def issue_immo_lease(
         "operation": operation,
         "aasra_verified": True,
         "features": [IMMO_FEATURE],
+        "owner_authorisation_id": str(owner_authorisation_id),
+        "ecu_tx": int(ecu_tx),
+        "ecu_rx": int(ecu_rx),
         "nbf": now,
         "iat": now,
         "exp": now + effective_ttl,
