@@ -1,23 +1,86 @@
 {
-  "@obd2/core": "link:../../packages/core",
-  "@obd2/schemas": "link:../../packages/schemas",
-  "next": "15.5.29",
-  "react": "19.1.0",
-  "react-dom": "19.1.0",
-  "zod": "4.6.7",
-  "@eslint/eslintrc": "3.3.7",
-  "@playwright/test": "1.63.0",
-  "@tailwindcss/postcss": "4.3.5",
-  "@testing-library/react": "16.3.0",
-  "@types/node": "22.20.5",
-  "@types/react": "19.3.0",
-  "@types/react-dom": "19.3.0",
-  "ajv": "8.20.0",
-  "axe-core": "4.10.2",
-  "eslint": "9.39.5",
-  "eslint-config-next": "15.5.29",
-  "jsdom": "26.1.0",
-  "tailwindcss": "4.3.5",
-  "typescript": "5.9.3",
-  "vitest": "5.1.1"
+  "@obd2/core": {
+    "specifier": "workspace:*",
+    "version": "link:../../packages/core"
+  },
+  "@obd2/schemas": {
+    "specifier": "workspace:*",
+    "version": "link:../../packages/schemas"
+  },
+  "next": {
+    "specifier": "15.5.29",
+    "version": "15.5.29"
+  },
+  "react": {
+    "specifier": "19.1.0",
+    "version": "19.1.0"
+  },
+  "react-dom": {
+    "specifier": "19.1.0",
+    "version": "19.1.0"
+  },
+  "zod": {
+    "specifier": "^4.6.7",
+    "version": "4.6.7"
+  },
+  "@eslint/eslintrc": {
+    "specifier": "^3",
+    "version": "3.3.7"
+  },
+  "@playwright/test": {
+    "specifier": "1.63.0",
+    "version": "1.63.0"
+  },
+  "@tailwindcss/postcss": {
+    "specifier": "^4",
+    "version": "4.3.5"
+  },
+  "@testing-library/react": {
+    "specifier": "16.3.0",
+    "version": "16.3.0"
+  },
+  "@types/node": {
+    "specifier": "^22",
+    "version": "22.20.5"
+  },
+  "@types/react": {
+    "specifier": "^19",
+    "version": "19.3.0"
+  },
+  "@types/react-dom": {
+    "specifier": "^19",
+    "version": "19.3.0"
+  },
+  "ajv": {
+    "specifier": "^8.20.0",
+    "version": "8.20.0"
+  },
+  "axe-core": {
+    "specifier": "4.10.2",
+    "version": "4.10.2"
+  },
+  "eslint": {
+    "specifier": "^9",
+    "version": "9.39.5"
+  },
+  "eslint-config-next": {
+    "specifier": "15.5.29",
+    "version": "15.5.29"
+  },
+  "jsdom": {
+    "specifier": "26.1.0",
+    "version": "26.1.0"
+  },
+  "tailwindcss": {
+    "specifier": "^4",
+    "version": "4.3.5"
+  },
+  "typescript": {
+    "specifier": "^5",
+    "version": "5.9.3"
+  },
+  "vitest": {
+    "specifier": "^5.1.1",
+    "version": "5.1.1"
+  }
 }
