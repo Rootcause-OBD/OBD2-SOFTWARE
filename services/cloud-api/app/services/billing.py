@@ -324,7 +324,14 @@ def extract_customer_and_subscription(obj: dict[str, Any]) -> tuple[str | None, 
 
     customer = _id(obj.get("customer"))
     subscription = _id(obj.get("subscription"))
-    # Invoice objects expose subscription directly; subscription objects are their own id.
+    # Newer Stripe invoice versions moved subscription under parent.
+    if subscription is None and obj.get("object") == "invoice":
+        parent = obj.get("parent")
+        if isinstance(parent, dict) and parent.get("type") == "subscription_details":
+            details = parent.get("subscription_details")
+            if isinstance(details, dict):
+                subscription = _id(details.get("subscription"))
+    # A subscription object is its own id.
     if subscription is None and obj.get("object") == "subscription":
         subscription = _id(obj.get("id"))
     if customer is None and obj.get("object") == "customer":
@@ -531,6 +538,17 @@ def apply_stripe_event(session: Session, event: dict[str, Any]) -> dict[str, Any
         if subscription_id:
             tenant.stripe_subscription_id = subscription_id
 
+    if (
+        event_type in {"invoice.paid", "invoice.payment_succeeded"}
+        and obj.get("object") == "invoice"
+    ):
+        # An invoice is not a subscription snapshot. Do not let a one-off
+        # payment or a delayed invoice for a replaced or cancelled subscription
+        # change the current subscription state.
+        if subscription_id is None or subscription_id != tenant.stripe_subscription_id:
+            record_event(session, event_id, event_type, tenant.id, event)
+            return {"status": "ignored", "event_id": event_id, "tenant_id": str(tenant.id)}
+
     price_ids = extract_price_ids(obj)
     # Invoice objects often only have subscription/customer ids; paid invoices
     # restore an active status without needing to remake the price map if empty.
@@ -558,8 +576,11 @@ def apply_stripe_event(session: Session, event: dict[str, Any]) -> dict[str, Any
         "customer.subscription.trial_will_end",
     }:
         status = _subscription_status(obj, default="active")
-        if event_type in {"invoice.paid", "invoice.payment_succeeded"} and status == "active":
-            # A successful invoice clears past_due / unpaid.
+        if (
+            event_type in {"invoice.paid", "invoice.payment_succeeded"}
+            and obj.get("object") == "invoice"
+        ):
+            # "paid" describes the invoice, not the subscription.
             status = "active"
         trial_end = _ts(
             obj.get("trial_end") or (obj.get("subscription") or {}).get("trial_end")

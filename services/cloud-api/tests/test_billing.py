@@ -778,3 +778,79 @@ def test_mobile_checkout_refused_while_the_plan_is_off(client: TestClient):
     )
     assert res.status_code == 400, res.text
     assert "isn't offered" in res.json()["detail"]
+
+
+@pytest.mark.skipif(not _postgres_up(), reason="needs Postgres")
+def test_modern_signed_stripe_events_activate_and_cancel_workshop(client: TestClient):
+    session = _dev_session(client)
+    customer = f"cus_{uuid.uuid4().hex[:10]}"
+    sub = f"sub_{uuid.uuid4().hex[:10]}"
+    created_at = int(time.time())
+    event = _subscription_event(
+        "customer.subscription.created",
+        tenant_id=session["tenant_id"],
+        price_ids=[WORKSHOP_PRICE],
+        customer=customer,
+        subscription=sub,
+        created=created_at,
+    )
+    event["object"] = "event"
+    event["api_version"] = "2026-11-18.endive"
+    event["data"]["object"]["items"]["data"][0].update(
+        {
+            "quantity_decimal": "1.000000000000",
+            "price": {"object": "price", "id": WORKSHOP_PRICE, "unit_amount_decimal": "9900"},
+        }
+    )
+    activation = _post_event(client, event)
+    assert activation.status_code == 200, activation.text
+    assert activation.json()["active_tier"] == "WORKSHOP"
+    assert _post_event(client, event).json()["status"] == "duplicate_ignored"
+
+    invoice = {
+        "id": f"evt_{uuid.uuid4().hex}",
+        "object": "event",
+        "type": "invoice.paid",
+        "created": created_at + 1,
+        "data": {
+            "object": {
+                "object": "invoice",
+                "id": "in_paid",
+                "status": "paid",
+                "customer": customer,
+                "parent": {
+                    "type": "subscription_details",
+                    "subscription_details": {"subscription": sub},
+                },
+                "lines": {"data": [{"quantity_decimal": "1.000000000000"}]},
+            }
+        },
+    }
+    paid = _post_event(client, invoice)
+    assert paid.status_code == 200, paid.text
+    assert paid.json()["active_tier"] == "WORKSHOP"
+    assert paid.json()["billing_status"] == "active"
+    deletion = _subscription_event(
+        "customer.subscription.deleted",
+        tenant_id=session["tenant_id"],
+        price_ids=[WORKSHOP_PRICE],
+        customer=customer,
+        subscription=sub,
+        status="canceled",
+        created=created_at + 1,
+    )
+    deletion["data"]["object"]["items"]["data"][0]["quantity_decimal"] = "1.000000000000"
+    ended = _post_event(client, deletion)
+    assert ended.status_code == 200, ended.text
+    assert ended.json()["active_tier"] == "COMMUNITY"
+    assert ended.json()["lease_version"] == activation.json()["lease_version"] + 1
+
+    # A second invoice notification in the cancellation second cannot undo it.
+    late = {**invoice, "id": f"evt_{uuid.uuid4().hex}", "type": "invoice.payment_succeeded"}
+    ignored = _post_event(client, late)
+    assert ignored.status_code == 200, ignored.text
+    assert ignored.json()["status"] == "ignored"
+    ent = client.get("/api/v1/auth/me", headers=_auth(session["access_token"])).json()[
+        "entitlements"
+    ]
+    assert (ent["tier"], ent["billing_status"]) == ("COMMUNITY", "canceled")
