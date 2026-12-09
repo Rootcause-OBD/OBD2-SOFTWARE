@@ -34,7 +34,7 @@ export function menuEntries(skills = [], integrations = [], disabledIds = []) {
   const rawTools = [
     ['agent', 'Coding agent', 'Find files, plan, edit and test a multi-step project task', '/agent ', gstackOn],
     ['fix', 'Fix or implement code', 'Prepare and execute a repository change', 'Fix ', patchOn],
-    ['command', 'Run project command', 'Execute an explicit command in RootCause', 'run command: ', shellOn],
+    ['command', 'Run project task', 'Run an allow-listed task (tests, lint, build, git status)', 'run task: ', shellOn],
     ['web-tests', 'Run web checks', 'Types, tests, lint and build', 'Run web tests', shellOn],
     ['api-tests', 'Run backend checks', 'Database and Python tests', 'Run backend tests', shellOn],
     ['mobile-tests', 'Run Android checks', 'Types, tests and JavaScript bundle', 'Run Android tests', shellOn],
