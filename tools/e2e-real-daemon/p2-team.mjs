@@ -20,7 +20,8 @@ try {
   await page.locator('section[aria-labelledby="team-invite"]').getByLabel('Email').fill(email);
   await page.locator('section[aria-labelledby="team-invite"]').getByLabel('Role').selectOption('LEAD_TECH');
   await page.locator('section[aria-labelledby="team-invite"]').getByLabel('Site').selectOption({ label: 'North yard' });
-  await page.getByRole('button', { name: 'Create invite' }).click();
+  // "Send invite" when invite email is configured (SES or the file outbox), "Create invite" otherwise.
+  await page.getByRole('button', { name: /^(Send|Create) invite$/ }).click();
   const linkBox = page.getByLabel('Invite link');
   await linkBox.waitFor({ timeout: 10000 });
   const link = await linkBox.inputValue();
