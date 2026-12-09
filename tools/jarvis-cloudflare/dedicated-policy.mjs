@@ -1,4 +1,5 @@
 // The dedicated runner starts as a staging-only, read-only smoke lane.
+export const WORKSTATION_ORIGIN = 'https://jarvis-rootcause.rootcause669.workers.dev';
 const ORIGIN = 'https://jarvis-dev-runner-pilot.rootcause669.workers.dev';
 const KEY = /^[a-f0-9]{64}$/;
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
@@ -49,22 +50,29 @@ export function dedicatedSmokeEnabled(env, origin) {
     KEY.test(env.JARVIS_DEDICATED_SMOKE_TOKEN ?? '');
 }
 
+export function workstationEnabled(env, origin) {
+  return origin === WORKSTATION_ORIGIN && env.JARVIS_WORKSTATION === '1' &&
+    KEY.test(env.JARVIS_WORKSTATION_TOKEN ?? '');
+}
+
 export async function dedicatedSmokeClaims(env, origin, headers) {
   const authorization = headers.get('authorization') ?? '';
   if (!authorization.startsWith('JarvisDedicated ')) return null;
   const fail = (status, message) => { throw Object.assign(new Error(message), {status}); };
-  if (!dedicatedSmokeEnabled(env, origin)) fail(403, 'Dedicated staging runner unavailable.');
+  const workstation = workstationEnabled(env, origin);
+  if (!workstation && !dedicatedSmokeEnabled(env, origin)) fail(403, 'Isolated runner unavailable.');
+  const secret = workstation ? env.JARVIS_WORKSTATION_TOKEN : env.JARVIS_DEDICATED_SMOKE_TOKEN;
   const key = authorization.slice('JarvisDedicated '.length);
   const run = headers.get('x-jarvis-run-id') ?? '';
   if (!KEY.test(key) || !UUID.test(run)) fail(401, 'Invalid dedicated runner identity.');
-  const [expected, actual] = await Promise.all([env.JARVIS_DEDICATED_SMOKE_TOKEN, key]
+  const [expected, actual] = await Promise.all([secret, key]
     .map(value => crypto.subtle.digest('SHA-256', encoder.encode(value))));
   // Compare every byte of the fixed-size digests.
   const a = new Uint8Array(expected), b = new Uint8Array(actual);
   let different = 0;
   for (let i = 0; i < 32; i++) different |= a[i] ^ b[i];
   if (different !== 0) fail(401, 'Invalid dedicated runner identity.');
-  return {run_id: 'dedicated:' + run, run_attempt: '1', workflow_sha: null, dedicated: true};
+  return {run_id: (workstation ? 'workstation:' : 'dedicated:') + run, run_attempt: '1', workflow_sha: null, dedicated: true, workstation};
 }
 
 export {ORIGIN as DEDICATED_STAGING_ORIGIN};

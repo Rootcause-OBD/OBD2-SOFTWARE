@@ -1,4 +1,5 @@
 // Persistent mission state machine. The host must authenticate owner and scope, verify runner evidence, and isolate executors. No live provider calls or privileged publishing are performed here.
+import {CUSTOMER_PILOT,recordPilotEvidence} from './customer-pilot.mjs';
 const KINDS=["inspect","plan","patch","test","review"];
 export function createMission({id,scope,objective,steps,baseSha=null,hours=12,maxSlices=24,maxRepairs=2},now){
  if(!/^[a-z0-9-]{8,80}$/.test(id)||!scope||typeof scope.owner!=="string"||!scope.owner||typeof scope.workspace!=="string"||!scope.workspace||typeof objective!=="string"||!objective.trim()||objective.length>2000)throw Error("Invalid mission identity or objective");
@@ -14,6 +15,11 @@ export function transition(state,event,scope,now){
  const s=JSON.parse(JSON.stringify(state)),step=s.steps[s.cursor];
  const save=(status,reason)=>{s.status=status;s.revision++;s.history.push({at:now,event:event.type,status,reason});return s;};
  if(["completed","cancelled","expired"].includes(s.status))throw Error("Mission is terminal");
+ if(s.preset===CUSTOMER_PILOT){
+  if(event.type==="record_evidence")return recordPilotEvidence(s,event,now);
+  if(event.type==="tick")return s;
+  if(event.type!=="cancel")throw Error("Pilot is tracking-only");
+ }
  if(event.type==="cancel"){
   if(s.active){s.stopIntent="cancel";return s.status==="blocked"?save("blocked","Cancellation requires verified reconciliation"):save("cancel_requested","Stop further work; active executor must acknowledge");}
   return save("cancelled","Owner cancelled");
