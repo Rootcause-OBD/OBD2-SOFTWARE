@@ -44,7 +44,7 @@ serde_json = "1"
 regress = "0.12"
 # Validates every incoming message against edge_ws.schema.json before serde,
 # so Rust enforces the same bounds as the Zod validators.
-jsonschema = { version = "0.61", default-features = false }
+jsonschema = { version = "0.64", default-features = false }
 # Phone access over the workshop network (off by default; server/lan.rs): TLS with
 # a per-daemon self-signed certificate the phone pins, the pairing QR code,
 # local addresses and optional mDNS. ring builds on Windows and Linux alike.

@@ -15,6 +15,17 @@ class TestAiWorker(unittest.TestCase):
         res = repo.query_shared_dependencies("tenant-au-1", ["PCM", "BCM"])
         self.assertIn("tenant_id: $tenant_id", res["cypher"])
 
+    def test_no_seed_for_an_unknown_or_omitted_profile(self):
+        repo = TenantScopedGraphRepository()
+        for profile in (None, "toyota_hilux_gun126"):
+            result = repo.execute_shared_dependency_query("tenant-au-1", ["PCM"], profile)
+            self.assertEqual(result["source"], "no_topology")
+            self.assertEqual(result["rows"], [])
+
+        result = repo.execute_shared_dependency_query("tenant-au-1", ["PCM"], "ford_ranger_px3")
+        self.assertEqual(result["source"], "seed_topology_sim")
+        self.assertTrue(result["rows"])
+
     def test_pdf_limits_and_hybrid_extract(self):
         with self.assertRaises(ValueError):
             run_schematic_pipeline(MAX_PDF_BYTES + 1, ["F104 G101"])
