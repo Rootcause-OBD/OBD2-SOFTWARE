@@ -1,8 +1,8 @@
-// Modular Codex / Claude / Antigravity-style UI views for JARVIS:
-//  - Unified Skills & Plugins Hub (`renderSkillsHub`)
-//  - Unified 5-Tab Settings Hub (`renderSettingsHub`)
-// Works identically in the browser (served as `/hub-ui.mjs` under strict CSP `script-src 'self'`)
-// and in Node.js unit tests.
+// Modular Chat Workstation Hubs for JARVIS:
+//  - Unified Skills & Plugins Hub (`renderSkillsHubHTML`)
+//  - Unified 5-Tab Settings Hub (`renderSettingsHubHTML`)
+// Zero inline styles (strict CSP `style-src 'self'` compliant).
+// Works identically in the browser (served as `/hub-ui.mjs`) and Node.js tests.
 
 const escHtml = s => String(s ?? '').replace(/[&<>"']/g, c => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
@@ -18,20 +18,21 @@ export const SETTINGS_TABS = [
 
 export const PLUGIN_FILTERS = [
   ['all', 'All'],
-  ['packs', 'Skill Packs'],
+  ['packs', 'Packs'],
   ['tools', 'Core Tools'],
   ['gstack', 'gstack (63)'],
   ['playbooks', 'Playbooks'],
-  ['custom', 'Custom Skills'],
+  ['custom', 'Custom'],
   ['connectors', 'Connectors'],
 ];
 
 function toggleButton(id, enabled, label = '') {
-  return `<button type="button" class="button small ${enabled ? 'primary' : 'secondary'}" ` +
+  return `<button type="button" class="toggle-pill ${enabled ? 'is-on' : 'is-off'}" ` +
     `data-plugin-toggle="${escHtml(id)}" data-plugin-next="${enabled ? '0' : '1'}" ` +
     `aria-pressed="${enabled ? 'true' : 'false'}" ` +
     `aria-label="${escHtml((enabled ? 'Disable ' : 'Enable ') + (label || id))}">` +
-    `${enabled ? 'Enabled ✓' : 'Disabled'}</button>`;
+    `<span class="toggle-dot" aria-hidden="true"></span>` +
+    `<span>${enabled ? 'On' : 'Off'}</span></button>`;
 }
 
 export function renderSkillsHubHTML(data, uiState = {}) {
@@ -62,79 +63,84 @@ export function renderSkillsHubHTML(data, uiState = {}) {
   const summaryLine = `${c.packsEnabled ?? 2}/${c.packsTotal ?? 2} packs · ` +
     `${c.toolsEnabled ?? 5}/${c.toolsTotal ?? 5} core tools · ` +
     `${c.skillsEnabled ?? skills.length}/${c.skillsTotal ?? skills.length} skills active · ` +
-    `${c.connectorsConnected ?? 0} connectors configured`;
+    `${c.connectorsConnected ?? 0} connectors linked`;
 
-  const filterBar = `<div class="tabs" role="tablist" aria-label="Skills and plugins categories">` +
-    PLUGIN_FILTERS.map(([id, label]) =>
-      `<button type="button" role="tab" aria-selected="${tab === id}" ` +
-      `class="tab ${tab === id ? 'active' : ''}" data-plugin-tab="${escHtml(id)}">${escHtml(label)}</button>`
-    ).join('') + `</div>`;
-
-  const searchBar = `<div class="form-inline" style="margin-bottom:14px">` +
-    `<input id="plugin-search-input" type="search" value="${escHtml(uiState.pluginQuery || '')}" ` +
+  const searchBar = `<div class="hub-toolbar">` +
+    `<input id="plugin-search-input" class="search-field" type="search" value="${escHtml(uiState.pluginQuery || '')}" ` +
     `aria-label="Search skills, slash commands, tools and connectors" ` +
     `placeholder="Search /review, gstack, playbooks, tools, or connectors…">` +
-    `<button type="button" class="button secondary" data-action="new-skill">＋ New custom skill</button>` +
+    `<button type="button" class="btn primary" data-action="new-skill">＋ New skill</button>` +
     `</div>`;
 
+  const filterBar = `<div class="pill-tabs" role="tablist" aria-label="Skills and plugins categories">` +
+    PLUGIN_FILTERS.map(([id, label]) =>
+      `<button type="button" role="tab" aria-selected="${tab === id}" ` +
+      `class="pill-tab ${tab === id ? 'is-active' : ''}" data-plugin-tab="${escHtml(id)}">${escHtml(label)}</button>`
+    ).join('') + `</div>`;
+
   const packCards = packs.length
-    ? `<h3>Capability Packs</h3><div class="skills-grid">` + packs.map(p =>
-      `<article class="plugin"><div class="row spread"><span class="tag">${escHtml(p.category)} · v${escHtml(p.version)}</span>` +
-      `${toggleButton(p.id, p.enabled, p.title)}</div>` +
-      `<h3>${escHtml(p.title)}</h3><p>${escHtml(p.description)}</p></article>`
-    ).join('') + `</div>`
+    ? `<section class="ws-section"><div class="ws-section-head"><h3>Capability Packs</h3></div><div class="card-grid">` +
+      packs.map(p =>
+        `<article class="card ${p.enabled ? '' : 'is-disabled'}"><div class="card-top"><span class="badge">${escHtml(p.category)} · v${escHtml(p.version)}</span>` +
+        `${toggleButton(p.id, p.enabled, p.title)}</div>` +
+        `<h4 class="card-title">${escHtml(p.title)}</h4><p class="card-desc">${escHtml(p.description)}</p></article>`
+      ).join('') + `</div></section>`
     : '';
 
   const toolCards = tools.length
-    ? `<h3>Core Agent Tools</h3><div class="skills-grid">` + tools.map(t =>
-      `<article class="plugin"><div class="row spread"><span class="tag">${escHtml(t.category)}</span>` +
-      `${toggleButton(t.id, t.enabled, t.title)}</div>` +
-      `<h3>${escHtml(t.title)}</h3><p>${escHtml(t.description)}</p>` +
-      `<p class="small muted">Permissions: ${escHtml(t.permissions)}</p></article>`
-    ).join('') + `</div>`
+    ? `<section class="ws-section"><div class="ws-section-head"><h3>Core Agent Tools</h3></div><div class="card-grid">` +
+      tools.map(t =>
+        `<article class="card ${t.enabled ? '' : 'is-disabled'}"><div class="card-top"><span class="badge">${escHtml(t.category)}</span>` +
+        `${toggleButton(t.id, t.enabled, t.title)}</div>` +
+        `<h4 class="card-title">${escHtml(t.title)}</h4><p class="card-desc">${escHtml(t.description)}</p>` +
+        `<p class="card-meta">Scope: ${escHtml(t.permissions)}</p></article>`
+      ).join('') + `</div></section>`
     : '';
 
   const connectorCards = connectors.length
-    ? `<div class="row spread"><h3>Provider Connectors (Read-Only Scoped)</h3>` +
-      `<button type="button" class="button small secondary" data-page="plugins">Configure credentials →</button></div>` +
-      `<div class="skills-grid">` + connectors.map(cn =>
-        `<article class="plugin"><div class="row spread">` +
-        `<span class="tag">${cn.connected ? 'CONNECTED' : 'SETUP REQUIRED'} · ${escHtml(cn.category)}</span>` +
+    ? `<section class="ws-section"><div class="ws-section-head"><h3>Read-Only Connectors</h3>` +
+      `<button type="button" class="btn ghost sm" data-page="settings" data-open-settings-tab="connections">Configure keys →</button></div>` +
+      `<div class="card-grid">` + connectors.map(cn =>
+        `<article class="card ${cn.enabled ? '' : 'is-disabled'}"><div class="card-top">` +
+        `<span class="badge ${cn.connected ? 'ok' : ''}">${cn.connected ? 'Connected' : 'Not connected'} · ${escHtml(cn.category)}</span>` +
         `${toggleButton(cn.pluginId, cn.enabled, cn.title)}</div>` +
-        `<h3>${escHtml(cn.title)}</h3><p>${escHtml(cn.description)}</p></article>`
-      ).join('') + `</div>`
+        `<h4 class="card-title">${escHtml(cn.title)}</h4><p class="card-desc">${escHtml(cn.description)}</p></article>`
+      ).join('') + `</div></section>`
     : '';
 
   const skillCards = skills.length
-    ? `<h3>Skills (${skills.length})</h3><div class="skills-grid">` + skills.map(s => {
-      const badge = s.origin === 'gstack'
-        ? `gstack · /${s.command}`
-        : s.origin === 'custom'
-          ? `Custom · ${s.category || 'Skill'}`
-          : `${s.category || 'Playbook'}${s.customized ? ' · Edited' : ''}`;
-      const promptAction = s.origin === 'gstack'
-        ? `<button type="button" class="button small secondary" data-slash-fill="/${escHtml(s.command)} " ${s.enabled ? '' : 'disabled'}>Run /${escHtml(s.command)} →</button>`
-        : `<button type="button" class="button small secondary" data-use="${escHtml(s.id)}" ${s.enabled ? '' : 'disabled'}>Use skill →</button>`;
-      const editBtn = s.origin !== 'gstack'
-        ? `<button type="button" class="icon-button" data-edit="${escHtml(s.id)}" aria-label="Edit ${escHtml(s.title)}">✎</button>`
-        : '';
-      const delBtn = (s.origin === 'custom' || s.customized)
-        ? `<button type="button" class="button small secondary" data-delete-skill="${escHtml(s.id)}">${s.origin === 'custom' ? 'Delete' : 'Reset'}</button>`
-        : '';
-      return `<article class="skill-card" style="${s.enabled ? '' : 'opacity:0.62'}">` +
-        `<div class="row spread"><span class="tag">${escHtml(badge)}</span><div class="row">${editBtn}${toggleButton(s.pluginId || ('skill:' + s.id), s.enabled !== false, s.title)}</div></div>` +
-        `<h3>${escHtml(s.title)}</h3><p>${escHtml(s.description || s.content || '')}</p>` +
-        `<div class="row spread">${promptAction}${delBtn}</div></article>`;
-    }).join('') + `</div>`
+    ? `<section class="ws-section"><div class="ws-section-head"><h3>Skills (${skills.length})</h3></div><div class="card-grid">` +
+      skills.map(s => {
+        const badge = s.origin === 'gstack'
+          ? `/${s.command}`
+          : s.origin === 'custom'
+            ? `Custom · ${s.category || 'Skill'}`
+            : `${s.category || 'Playbook'}${s.customized ? ' · Edited' : ''}`;
+        const promptAction = s.origin === 'gstack'
+          ? `<button type="button" class="btn secondary sm" data-slash-fill="/${escHtml(s.command)} " ${s.enabled ? '' : 'disabled'}>Run /${escHtml(s.command)}</button>`
+          : `<button type="button" class="btn secondary sm" data-use="${escHtml(s.id)}" ${s.enabled ? '' : 'disabled'}>Use in chat</button>`;
+        const editBtn = s.origin !== 'gstack'
+          ? `<button type="button" class="icon-btn sm" data-edit="${escHtml(s.id)}" aria-label="Edit ${escHtml(s.title)}" title="Edit skill">✎</button>`
+          : '';
+        const delBtn = (s.origin === 'custom' || s.customized)
+          ? `<button type="button" class="btn ghost sm" data-delete-skill="${escHtml(s.id)}">${s.origin === 'custom' ? 'Delete' : 'Reset'}</button>`
+          : '';
+        return `<article class="card skill-card ${s.enabled === false ? 'is-disabled' : ''}">` +
+          `<div class="card-top"><span class="badge ${s.origin === 'gstack' ? 'mono accent' : ''}">${escHtml(badge)}</span>` +
+          `<div class="btn-row">${editBtn}${toggleButton(s.pluginId || ('skill:' + s.id), s.enabled !== false, s.title)}</div></div>` +
+          `<h4 class="card-title">${escHtml(s.title)}</h4>` +
+          `<p class="card-desc line-clamp-3">${escHtml(s.description || s.content || '')}</p>` +
+          `<div class="card-foot">${promptAction}${delBtn}</div></article>`;
+      }).join('') + `</div></section>`
     : '';
 
   const empty = (!packs.length && !tools.length && !connectors.length && !skills.length)
-    ? `<div class="empty"><strong>No matching skills or plugins.</strong>Try clearing your search or switching category tabs.</div>`
+    ? `<div class="empty-state"><strong>No matching skills or plugins</strong><p>Clear your search query or switch to another category tab.</p></div>`
     : '';
 
-  return `<div class="panel-heading"><div><h2>Skills &amp; Plugins</h2><p>${escHtml(summaryLine)}</p></div>` +
-    `<button type="button" class="button small secondary" data-page="settings">⚙ Settings</button></div>` +
-    `<div class="panel-body">${searchBar}${filterBar}<div class="stack">${packCards}${toolCards}${connectorCards}${skillCards}${empty}</div></div>`;
+  return `<div class="ws-head"><div><h1>Skills &amp; Plugins</h1><p class="ws-sub">${escHtml(summaryLine)}</p></div>` +
+    `<div class="btn-row"><button type="button" class="btn secondary sm" data-page="settings">Settings</button></div></div>` +
+    `<div class="ws-body">${searchBar}${filterBar}<div class="ws-stack">${packCards}${toolCards}${connectorCards}${skillCards}${empty}</div></div>`;
 }
 
 export function renderSettingsHubHTML(data, {
@@ -143,6 +149,7 @@ export function renderSettingsHubHTML(data, {
   capabilitiesPanelHTML = '',
   voiceSettingsHTML = '',
   modelsPanelHTML = '',
+  connectionsPanelHTML = '',
 } = {}) {
   const s = data?.settings || {};
   const ws = s.workspace || {
@@ -173,92 +180,109 @@ export function renderSettingsHubHTML(data, {
   };
   const reg = data?.registry || { packs: [], tools: [], connectors: [] };
 
-  const tabsBar = `<div class="tabs" role="tablist" aria-label="Settings sections">` +
+  const tabsBar = `<div class="pill-tabs" role="tablist" aria-label="Settings sections">` +
     SETTINGS_TABS.map(([id, label]) =>
       `<button type="button" role="tab" aria-selected="${tab === id}" ` +
-      `class="tab ${tab === id ? 'active' : ''}" data-settings-tab="${escHtml(id)}">${escHtml(label)}</button>`
+      `class="pill-tab ${tab === id ? 'is-active' : ''}" data-settings-tab="${escHtml(id)}">${escHtml(label)}</button>`
     ).join('') + `</div>`;
 
   let body = '';
   if (tab === 'general') {
-    body = `<div class="stack">` +
-      `<article class="plugin"><div class="row spread"><h3>Workspace Isolation Boundary</h3><span class="tag">STRICT ISOLATION</span></div>` +
-      `<p><strong>${escHtml(ws.label)}</strong> · Scope: <code>${escHtml(ws.id)}</code> · Repo: <code>${escHtml(ws.repository)}</code></p>` +
-      `<p class="small muted">Isolated from: ${(ws.isolatedFrom || []).map(escHtml).join(' · ')}. JARVIS settings, D1 databases, and encrypted secrets never cross into the RootCause OBD-II customer database or Workspace 002.</p></article>` +
-      `<article class="plugin"><div class="row spread"><h3>Owner &amp; Active Runtime</h3><span class="tag">${escHtml(ws.timezone)} · ${escHtml(ws.currency)}</span></div>` +
-      `<p>Signed in as <strong>${escHtml(ws.owner)}</strong></p>` +
-      `<p class="small muted">Active model: <strong>${escHtml(md.activeModelLabel)}</strong> (${md.keyConnected ? 'Ollama Cloud key connected' : 'Workers AI read-only fallback only'}) · ${Number(data?.aiUsed || 0)} manual AI turns today.</p>` +
-      `<div class="suggestions"><button type="button" class="button small secondary" data-settings-tab="models">Configure models →</button>` +
-      `<button type="button" class="button small secondary" data-settings-tab="execution">Execution &amp; safety →</button>` +
-      `<button type="button" class="button small secondary" data-page="activity">Audit activity log →</button></div></article>` +
+    const personal = data?.personalization || { assistantName: 'JARVIS', yourName: 'Jack', replyStyle: 'balanced' };
+    body = `<div class="ws-stack">` +
+      `<article class="card"><h3 class="card-title">Personalise your assistant</h3>` +
+      `<form id="chat-personalization-form" class="ws-stack">` +
+      `<div class="form-grid-3">` +
+      `<label class="field"><span>Assistant display name</span><input name="assistantName" type="text" required maxlength="36" value="${escHtml(personal.assistantName)}"></label>` +
+      `<label class="field"><span>What should it call you?</span><input name="yourName" type="text" required maxlength="36" value="${escHtml(personal.yourName)}"></label>` +
+      `<label class="field"><span>Reply style</span><select name="replyStyle">${[['balanced', 'Balanced'], ['brief', 'Brief'], ['detailed', 'Detailed']].map(([v, l]) => `<option value="${v}" ${v === personal.replyStyle ? 'selected' : ''}>${l}</option>`).join('')}</select></label>` +
+      `</div>` +
+      `<p class="card-meta">Changes display name and regular chat style, not the voice wake word, model, or permissions.</p>` +
+      `<div class="card-foot"><button type="submit" class="btn primary sm">Save personal preferences</button></div></form></article>` +
+      `<article class="card"><div class="card-top"><h3 class="card-title">Workspace Isolation Boundary</h3><span class="badge ok">Strict isolation</span></div>` +
+      `<p class="card-desc"><strong>${escHtml(ws.label)}</strong> · Scope <code class="inline-code">${escHtml(ws.id)}</code> · Repository <code class="inline-code">${escHtml(ws.repository)}</code></p>` +
+      `<p class="card-meta">Isolated from: ${(ws.isolatedFrom || []).map(escHtml).join(' · ')}. Settings, D1 databases, and encrypted secrets never cross into the RootCause OBD-II customer database or Workspace 002.</p></article>` +
+      `<article class="card"><div class="card-top"><h3 class="card-title">Owner &amp; Runtime</h3><span class="badge">${escHtml(ws.timezone)} · ${escHtml(ws.currency)}</span></div>` +
+      `<p class="card-desc">Signed in as <strong>${escHtml(ws.owner)}</strong></p>` +
+      `<p class="card-meta">Active model: <strong>${escHtml(md.activeModelLabel)}</strong> (${md.keyConnected ? 'Ollama Cloud key connected' : 'Workers AI read-only fallback only'}) · ${Number(data?.aiUsed || 0)} manual AI turns today.</p>` +
+      `<div class="card-foot"><button type="button" class="btn secondary sm" data-settings-tab="models">Models &amp; API key</button>` +
+      `<button type="button" class="btn secondary sm" data-settings-tab="execution">Execution &amp; safety</button>` +
+      `<button type="button" class="btn ghost sm" data-page="activity">Audit activity log</button></div></article>` +
       `${voiceSettingsHTML}` +
-      `<article class="plugin"><h3>Workspace Backup &amp; Session</h3>` +
-      `<p class="small muted">Export tasks, memories, threads, custom skills, plugin states, settings, and mission records as JSON (encrypted secrets are never exported).</p>` +
-      `<div class="suggestions"><a href="/api/export" class="button small secondary" download="jarvis-backup.json">↓ Download workspace backup</a>` +
-      `<button type="button" class="button small secondary" data-action="logout">Sign out of JARVIS →</button></div></article>` +
+      `<article class="card"><h3 class="card-title">Backup &amp; Session</h3>` +
+      `<p class="card-desc">Download chat history (including Trash), chat organisation, tasks, memories, custom skills, plugin states, and workspace settings as JSON. Credentials and mission records are not included.</p>` +
+      `<div class="card-foot"><a href="/api/export" class="btn secondary sm" download="jarvis-backup.json">Download backup JSON</a>` +
+      `<button type="button" class="btn ghost sm" data-action="logout">Sign out of JARVIS</button></div></article>` +
       `</div>`;
   } else if (tab === 'models') {
-    body = `<div class="stack">` +
-      `<article class="plugin"><form id="jarvis-fallback-form"><div class="row spread"><h3>Read-Only Fallback Policy</h3>` +
-      `<span class="tag">${md.allowWorkersAiFallback ? 'FALLBACK ON' : 'PRIMARY ONLY'}</span></div>` +
-      `<p class="small muted">When enabled, ordinary read-only chat can fall back to Cloudflare Workers AI (Llama 3.3 70B) if Ollama Cloud is unconfigured or rate-limited. Code edits, tool loops, and business connectors never fall back.</p>` +
-      `<label class="upgrade-pause"><input type="checkbox" name="allowWorkersAiFallback" ${md.allowWorkersAiFallback ? 'checked' : ''}> Allow Cloudflare Workers AI fallback for read-only manual chat</label>` +
-      `<button class="button small primary" type="submit">Save fallback policy</button></form></article>` +
-      `<div id="embedded-models-panel">${modelsPanelHTML}</div></div>`;
+    body = `<div class="ws-stack">` +
+      `${modelsPanelHTML}` +
+      `<article class="card"><form id="jarvis-fallback-form" class="ws-stack">` +
+      `<div class="card-top"><h3 class="card-title">Read-Only Fallback Policy</h3><span class="badge ${md.allowWorkersAiFallback ? 'ok' : ''}">${md.allowWorkersAiFallback ? 'Fallback on' : 'Primary only'}</span></div>` +
+      `<p class="card-desc">When enabled, ordinary read-only chat can fall back to Cloudflare Workers AI (Llama 3.3 70B) if Ollama Cloud is unconfigured or rate-limited. Code edits, tool loops, and business connectors never fall back.</p>` +
+      `<label class="check-row"><input type="checkbox" name="allowWorkersAiFallback" ${md.allowWorkersAiFallback ? 'checked' : ''}><span>Allow Cloudflare Workers AI fallback for read-only manual chat</span></label>` +
+      `<div class="card-foot"><button class="btn primary sm" type="submit">Save fallback policy</button></div>` +
+      `</form></article></div>`;
   } else if (tab === 'plugins') {
-    body = `<div class="stack">` +
-      `<div class="notice">Enable or disable capability packs and core agent tools here, or open the full Skills &amp; Plugins browser to search all 106+ skills and 18 connectors.</div>` +
-      `<div class="skills-grid">` +
+    body = `<div class="ws-stack">` +
+      `<div class="callout">Toggle capability packs and core tools here, or open the full Skills &amp; Plugins hub to search all 106+ skills and 18 connectors.</div>` +
+      `<div class="card-grid">` +
       [...(reg.packs || []), ...(reg.tools || [])].map(item =>
-        `<article class="plugin"><div class="row spread"><span class="tag">${escHtml(item.kind.toUpperCase())}</span>` +
+        `<article class="card ${item.enabled === false ? 'is-disabled' : ''}"><div class="card-top"><span class="badge">${escHtml(item.kind.toUpperCase())}</span>` +
         `${toggleButton(item.id, item.enabled !== false, item.title)}</div>` +
-        `<h3>${escHtml(item.title)}</h3><p>${escHtml(item.description)}</p></article>`
+        `<h4 class="card-title">${escHtml(item.title)}</h4><p class="card-desc">${escHtml(item.description)}</p></article>`
       ).join('') +
       `</div>` +
-      `<div><button type="button" class="button primary" data-page="skills">Open full Skills &amp; Plugins manager →</button></div>` +
+      `<div><button type="button" class="btn primary" data-page="skills">Open full Skills &amp; Plugins manager</button></div>` +
       `${capabilitiesPanelHTML}</div>`;
   } else if (tab === 'execution') {
-    body = `<div class="stack">` +
+    body = `<div class="ws-stack">` +
       `${upgradePanelHTML}` +
-      `<article class="plugin"><h3>Runner, Brain &amp; Queue Guardrails</h3>` +
-      `<p class="small muted">Enforced server-side before queueing jobs in D1. Protects your GitHub Actions minutes and Ollama Cloud credits from runaway queues.</p>` +
-      `<form id="jarvis-limits-form" class="stack">` +
-      `<label class="upgrade-pause"><input type="checkbox" name="runnerEnabled" ${ex.runnerEnabled ? 'checked' : ''}> Enable Code &amp; gstack Runner queue</label>` +
-      `<label class="upgrade-pause"><input type="checkbox" name="brainEnabled" ${ex.brainEnabled ? 'checked' : ''}> Enable 5-minute scheduled Autonomous Brain observer</label>` +
-      `<label class="upgrade-pause"><input type="checkbox" name="limitsEnabled" ${ex.limitsEnabled ? 'checked' : ''}> Enforce concurrent &amp; daily job rate limits</label>` +
-      `<div class="skills-grid">` +
-      `<label>Max concurrent / queued jobs (1–20)<input type="number" name="maxConcurrentJobs" min="1" max="20" required value="${Number(ex.maxConcurrentJobs || 3)}"></label>` +
-      `<label>Max daily code &amp; check jobs (1–100)<input type="number" name="maxDailyCodeJobs" min="1" max="100" required value="${Number(ex.maxDailyCodeJobs || 8)}"></label>` +
-      `<label>Max daily gstack workflows (1–50)<input type="number" name="maxDailyGstackRuns" min="1" max="50" required value="${Number(ex.maxDailyGstackRuns || 5)}"></label>` +
+      `<article class="card"><h3 class="card-title">Runner, Brain &amp; Queue Guardrails</h3>` +
+      `<p class="card-desc">Enforced server-side before queueing jobs in D1 to protect GitHub Actions minutes and Ollama Cloud credits.</p>` +
+      `<form id="jarvis-limits-form" class="ws-stack">` +
+      `<div class="check-stack">` +
+      `<label class="check-row"><input type="checkbox" name="runnerEnabled" ${ex.runnerEnabled ? 'checked' : ''}><span>Enable Code &amp; gstack Runner queue</span></label>` +
+      `<label class="check-row"><input type="checkbox" name="brainEnabled" ${ex.brainEnabled ? 'checked' : ''}><span>Enable 5-minute scheduled Autonomous Brain observer</span></label>` +
+      `<label class="check-row"><input type="checkbox" name="limitsEnabled" ${ex.limitsEnabled ? 'checked' : ''}><span>Enforce concurrent &amp; daily job rate limits</span></label>` +
       `</div>` +
-      `<h4>Autonomous Missions v1 Default Budgets</h4>` +
-      `<div class="skills-grid">` +
-      `<label>Default deadline hours (1–24)<input type="number" name="missionDefaultHours" min="1" max="24" required value="${Number(ms.defaultHours || 12)}"></label>` +
-      `<label>Default max slices (1–48)<input type="number" name="missionDefaultMaxSlices" min="1" max="48" required value="${Number(ms.defaultMaxSlices || 24)}"></label>` +
-      `<label>Default safe repairs (0–3)<input type="number" name="missionDefaultMaxRepairs" min="0" max="3" required value="${Number(ms.defaultMaxRepairs ?? 2)}"></label>` +
+      `<div class="form-grid-3">` +
+      `<label class="field"><span>Max concurrent jobs (1–20)</span><input type="number" name="maxConcurrentJobs" min="1" max="20" required value="${Number(ex.maxConcurrentJobs || 3)}"></label>` +
+      `<label class="field"><span>Max daily code jobs (1–100)</span><input type="number" name="maxDailyCodeJobs" min="1" max="100" required value="${Number(ex.maxDailyCodeJobs || 8)}"></label>` +
+      `<label class="field"><span>Max daily gstack runs (1–50)</span><input type="number" name="maxDailyGstackRuns" min="1" max="50" required value="${Number(ex.maxDailyGstackRuns || 5)}"></label>` +
       `</div>` +
-      `<div><button class="button primary" type="submit">Save execution &amp; mission guardrails</button></div>` +
+      `<h4 class="subhead">Autonomous Missions v1 Default Budgets</h4>` +
+      `<div class="form-grid-3">` +
+      `<label class="field"><span>Deadline hours (1–24)</span><input type="number" name="missionDefaultHours" min="1" max="24" required value="${Number(ms.defaultHours || 12)}"></label>` +
+      `<label class="field"><span>Max slices (1–48)</span><input type="number" name="missionDefaultMaxSlices" min="1" max="48" required value="${Number(ms.defaultMaxSlices || 24)}"></label>` +
+      `<label class="field"><span>Safe repairs (0–3)</span><input type="number" name="missionDefaultMaxRepairs" min="0" max="3" required value="${Number(ms.defaultMaxRepairs ?? 2)}"></label>` +
+      `</div>` +
+      `<div class="card-foot"><button class="btn primary" type="submit">Save execution guardrails</button></div>` +
       `</form></article></div>`;
   } else if (tab === 'connections') {
-    const conns = reg.connectors || [];
-    body = `<div class="stack">` +
-      `<div class="notice">All secrets are AES-GCM encrypted in D1 with <code>ENCRYPTION_KEY</code> and are never sent back to the browser or exposed to untrusted mission sandboxes.</div>` +
-      `<article class="plugin"><div class="row spread"><h3>Model Provider Key (Ollama Cloud)</h3>` +
-      `<span class="tag">${md.keyConnected ? 'CONNECTED' : 'NOT CONFIGURED'}</span></div>` +
-      `<p class="small muted">Used for chat, coding patches, and gstack workflows.</p>` +
-      `<button type="button" class="button small secondary" data-settings-tab="models">Manage Ollama key &amp; model →</button></article>` +
-      `<div class="skills-grid">` +
-      conns.map(cn =>
-        `<article class="plugin"><div class="row spread"><strong>${escHtml(cn.title)}</strong>` +
-        `<span class="tag">${cn.connected ? 'SECRET SAVED' : 'UNCONNECTED'}</span></div>` +
-        `<p class="small muted">${escHtml(cn.description)}</p>` +
-        `<div class="row spread">${toggleButton(cn.pluginId, cn.enabled, cn.title)}` +
-        `<button type="button" class="button small secondary" data-page="plugins">Configure →</button></div></article>`
-      ).join('') +
-      `</div></div>`;
+    if (connectionsPanelHTML) {
+      body = `<div class="ws-stack">${connectionsPanelHTML}</div>`;
+    } else {
+      const conns = reg.connectors || [];
+      body = `<div class="ws-stack">` +
+        `<div class="callout">All secrets are AES-GCM encrypted in D1 with <code class="inline-code">ENCRYPTION_KEY</code> and are never sent back to the browser or exposed to untrusted mission sandboxes.</div>` +
+        `<article class="card"><div class="card-top"><h3 class="card-title">Model Provider Key (Ollama Cloud)</h3>` +
+        `<span class="badge ${md.keyConnected ? 'ok' : 'warn'}">${md.keyConnected ? 'Connected' : 'Not configured'}</span></div>` +
+        `<p class="card-desc">Used for chat, coding patches, and gstack workflows.</p>` +
+        `<div class="card-foot"><button type="button" class="btn secondary sm" data-settings-tab="models">Manage Ollama key &amp; model</button></div></article>` +
+        `<div class="card-grid">` +
+        conns.map(cn =>
+          `<article class="card"><div class="card-top"><strong>${escHtml(cn.title)}</strong>` +
+          `<span class="badge ${cn.connected ? 'ok' : ''}">${cn.connected ? 'Secret saved' : 'Unconnected'}</span></div>` +
+          `<p class="card-desc">${escHtml(cn.description)}</p>` +
+          `<div class="card-foot">${toggleButton(cn.pluginId, cn.enabled, cn.title)}` +
+          `<button type="button" class="btn secondary sm" data-page="plugins">Configure</button></div></article>`
+        ).join('') +
+        `</div></div>`;
+    }
   }
 
-  return `<div class="panel-heading"><div><h2>Settings</h2>` +
-    `<p>Workspace isolation, models, skills &amp; plugins, execution guardrails, and encrypted connections.</p></div></div>` +
-    `<div class="panel-body">${tabsBar}${body}</div>`;
+  return `<div class="ws-head"><div><h1>Settings</h1>` +
+    `<p class="ws-sub">Workspace isolation, models, skills &amp; plugins, execution guardrails, and encrypted connections.</p></div></div>` +
+    `<div class="ws-body">${tabsBar}${body}</div>`;
 }
