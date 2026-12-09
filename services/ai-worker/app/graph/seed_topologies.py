@@ -23,5 +23,6 @@ SEED_TOPOLOGIES = {
 }
 
 
-def get_seed_topology(profile: str) -> dict:
-    return SEED_TOPOLOGIES.get(profile, SEED_TOPOLOGIES["ford_ranger_px3"])
+def get_seed_topology(profile: str) -> dict | None:
+    """Only return a seed for the exact named simulator profile."""
+    return SEED_TOPOLOGIES.get(profile)
