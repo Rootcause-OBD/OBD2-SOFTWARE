@@ -8,6 +8,12 @@ import { describeAccreditationEvent, reasonProblem } from "@/lib/admin";
 import { formatBytes, formatDate, formatDateTime } from "@/lib/format";
 
 type Status = "PENDING" | "APPROVED" | "REJECTED" | "EXPIRED" | "REVOKED" | "SUPERSEDED" | "ALL";
+const RELATIONSHIP_LABEL: Record<string, string> = {
+  EMPLOYEE: "Employee",
+  CONTRACTOR: "Contractor",
+  OWNER_OPERATOR: "Owner or operator",
+};
+
 const STATUS_OPTIONS: { value: Status; label: string }[] = [
   { value: "PENDING", label: "Waiting for review" },
   { value: "APPROVED", label: "Approved" },
@@ -103,6 +109,17 @@ function Review({ item, onDone }: { item: AdminAccreditation; onDone: (msg: stri
               </>
             ) : (
               <>
+                <dt className="text-muted">Full name</dt>
+                <dd>
+                  {item.legal_name ?? "— (old request: ask them to submit again)"}
+                  {item.account_name && item.legal_name && item.account_name !== item.legal_name ? (
+                    <span className="block text-xs text-faint">Account name: {item.account_name}</span>
+                  ) : null}
+                </dd>
+                <dt className="text-muted">Works there as</dt>
+                <dd>{item.relationship ? (RELATIONSHIP_LABEL[item.relationship] ?? item.relationship) : "—"}</dd>
+                <dt className="text-muted">VSP expires</dt>
+                <dd>{item.aasra_vsp_expires_on ? formatDate(item.aasra_vsp_expires_on) : "—"}</dd>
                 <dt className="text-muted">Police check</dt>
                 <dd>{item.national_police_check_dated ? formatDate(item.national_police_check_dated) : "—"}</dd>
                 <dt className="text-muted">Licence renewed</dt>
@@ -113,6 +130,8 @@ function Review({ item, onDone }: { item: AdminAccreditation; onDone: (msg: stri
             )}
             <dt className="text-muted">Submitted</dt>
             <dd>{formatDateTime(item.submitted_at)}</dd>
+            <dt className="text-muted">Privacy consent</dt>
+            <dd>{item.privacy_consent_at ? formatDateTime(item.privacy_consent_at) : "—"}</dd>
             {item.expires_at ? (
               <>
                 <dt className="text-muted">Approved until</dt>
@@ -132,9 +151,13 @@ function Review({ item, onDone }: { item: AdminAccreditation; onDone: (msg: stri
               <ul className="mt-1 space-y-1">
                 {item.evidence.map((ev) => (
                   <li key={ev.id}>
-                    <button type="button" className="underline" onClick={() => void openEvidence(ev.id)}>
-                      {ev.filename}
-                    </button>{" "}
+                    {ev.purged ? (
+                      <span className="text-faint">{ev.filename} (deleted under the retention rule)</span>
+                    ) : (
+                      <button type="button" className="underline" onClick={() => void openEvidence(ev.id)}>
+                        {ev.filename}
+                      </button>
+                    )}{" "}
                     <span className="text-xs text-faint">
                       ({ev.content_type}, {formatBytes(ev.size_bytes)})
                     </span>
@@ -159,6 +182,26 @@ function Review({ item, onDone }: { item: AdminAccreditation; onDone: (msg: stri
 
         <div className="space-y-3">
           {own ? <Banner tone="warn">This is your own submission. Another admin has to review it.</Banner> : null}
+          {item.member_id_conflicts?.length ? (
+            <Banner tone="danger" title="Someone else has used this AASRA member ID">
+              <ul className="list-disc pl-5">
+                {item.member_id_conflicts.map((c, i) => (
+                  <li key={i}>
+                    {c.legal_name ?? c.subject_email ?? "Unknown"} ({c.subject_email ?? "no email"}) at {c.workshop ?? "another workshop"}:{" "}
+                    {c.status === "APPROVED" ? "approved" : "waiting for review"}
+                  </li>
+                ))}
+              </ul>
+              AASRA accredits one person per member ID. Find out whose it is before approving.
+            </Banner>
+          ) : null}
+          {item.kind === "TECHNICIAN" && item.status === "PENDING" ? (
+            <Banner tone="info" title="Before approving">
+              Check the evidence shows this person&apos;s name, the same member ID, and a current Vehicle Security Professional
+              status with the expiry date they entered. RootCause can&apos;t look members up with AASRA directly, so if anything
+              doesn&apos;t match, contact AASRA or reject with a reason.
+            </Banner>
+          ) : null}
           {item.status === "PENDING" ? (
             <>
               <Field
@@ -168,7 +211,7 @@ function Review({ item, onDone }: { item: AdminAccreditation; onDone: (msg: stri
                 onChange={(e) => setExpires(e.target.value)}
                 hint={
                   item.paperwork_limit
-                    ? `Leave blank for the default: two years, capped at ${formatDate(item.paperwork_limit)} when the paperwork runs out.`
+                    ? `Leave blank for the default: two years, capped at ${formatDate(item.paperwork_limit)} when the paperwork or VSP membership runs out.`
                     : "Leave blank for the default: two years."
                 }
               />
