@@ -38,6 +38,7 @@ from app.db.models import (
 )
 from app.db.session import owner_engine, tenant_session
 from app.observability.metrics import inc
+from app.services import accreditation
 from app.services.billing import effective_tier, quotas_for
 from app.services.email import (
     EmailResult,
@@ -495,6 +496,10 @@ def remove_member(user_id: UUID, principal: RequirePrincipal) -> None:
         user = session.get(User, user_id)
         email = user.email if user else None
         session.delete(m)
+        # Their accreditation here rested on working for this workshop.
+        accreditation.end_for_departed_member(
+            session, principal.tenant_id, user_id, principal.user_id
+        )
         audit(
             session,
             principal,

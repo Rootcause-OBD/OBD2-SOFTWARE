@@ -35,6 +35,10 @@ async def submit_technician(
     principal: RequirePrincipal,
     aasra_member_id: Annotated[str, Form(max_length=64)],
     declared: Annotated[bool, Form()] = False,
+    privacy_consent: Annotated[bool, Form()] = False,
+    legal_name: Annotated[str | None, Form(max_length=120)] = None,
+    relationship: Annotated[str | None, Form(max_length=20)] = None,
+    aasra_vsp_expires_on: Annotated[date | None, Form()] = None,
     national_police_check_dated: Annotated[date | None, Form()] = None,
     repairer_licence_renewed_at: Annotated[date | None, Form()] = None,
     evidence: Annotated[list[UploadFile] | None, File()] = None,
@@ -45,7 +49,11 @@ async def submit_technician(
         accreditation.TECHNICIAN,
         aasra_member_id=aasra_member_id,
         declared=declared,
+        privacy_consent=privacy_consent,
         files=files,
+        legal_name=legal_name,
+        relationship=relationship,
+        aasra_vsp_expires_on=aasra_vsp_expires_on,
         national_police_check_dated=national_police_check_dated,
         repairer_licence_renewed_at=repairer_licence_renewed_at,
     )
@@ -57,6 +65,7 @@ async def submit_workshop(
     aasra_member_id: Annotated[str, Form(max_length=64)],
     business_abn: Annotated[str, Form(max_length=20)],
     declared: Annotated[bool, Form()] = False,
+    privacy_consent: Annotated[bool, Form()] = False,
     evidence: Annotated[list[UploadFile] | None, File()] = None,
 ) -> dict:
     require(principal, Permission.SUBMIT_WORKSHOP_ACCREDITATION)
@@ -66,6 +75,7 @@ async def submit_workshop(
         accreditation.WORKSHOP,
         aasra_member_id=aasra_member_id,
         declared=declared,
+        privacy_consent=privacy_consent,
         files=files,
         business_abn=business_abn,
     )

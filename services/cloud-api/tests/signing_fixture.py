@@ -75,6 +75,10 @@ def _immo(**kw) -> str:
         device_tier="WORKSHOP",
         oem="BMW",
         operation="KEY_LEARN",
+        owner_authorisation_id="owner-auth-1",
+        ecu_tx=0x6F1,
+        ecu_rx=0x640,
+        accreditation_id="immo-accreditation-1",
     )
     args.update(kw)
     return signing.issue_immo_lease(TENANT, USER, **args)["token"]
@@ -115,7 +119,14 @@ def build() -> dict:
                 "exp": NOW + signing.PAID_LEASE_TTL_S,
             },
             "pairing": {"user_id": USER, "tenant_id": TENANT},
-            "immo_lease": {"session_id": "immo-sess-1", "jti": "immo-jti-1", "oem": "BMW"},
+            "immo_lease": {
+                "session_id": "immo-sess-1",
+                "jti": "immo-jti-1",
+                "oem": "BMW",
+                "owner_authorisation_id": "owner-auth-1",
+                "ecu_tx": 0x6F1,
+                "ecu_rx": 0x640,
+            },
         },
         "rejected": {
             "lease_signed_by_other_key": impostor,

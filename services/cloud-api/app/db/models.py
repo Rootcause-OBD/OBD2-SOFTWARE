@@ -25,6 +25,7 @@ from sqlalchemy import (
     SmallInteger,
     Text,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import BYTEA, JSONB, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -368,6 +369,11 @@ class TechnicianCredential(Base):
     repairer_licence_renewed_at: Mapped[date | None] = mapped_column(Date)
     declaration_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     accredited_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Migration 016: the individual behind the credential.
+    legal_name: Mapped[str | None] = mapped_column(Text)
+    relationship: Mapped[str | None] = mapped_column(Text)
+    aasra_vsp_expires_on: Mapped[date | None] = mapped_column(Date)
+    approved_request_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     created_at: Mapped[datetime] = _created()
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
@@ -396,6 +402,11 @@ class AccreditationRequest(Base):
     decision_reason: Mapped[str | None] = mapped_column(Text)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     reminders_sent: Mapped[list[int]] = mapped_column(ARRAY(Integer), default=list)
+    # Migration 016.
+    legal_name: Mapped[str | None] = mapped_column(Text)
+    relationship: Mapped[str | None] = mapped_column(Text)
+    aasra_vsp_expires_on: Mapped[date | None] = mapped_column(Date)
+    privacy_consent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class AccreditationEvidence(Base):
@@ -411,6 +422,8 @@ class AccreditationEvidence(Base):
     uploaded_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+    # Set when the file was deleted under the retention rule; the row stays.
+    purged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class AccreditationEvent(Base):
@@ -439,6 +452,19 @@ class OwnerAuthorisation(Base):
     )
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = _created()
+    # Migration 016: the declaration itself (NULL on rows from before it).
+    owner_name: Mapped[str | None] = mapped_column(Text)
+    owner_contact: Mapped[str | None] = mapped_column(Text)
+    authorised_by: Mapped[str | None] = mapped_column(Text)
+    ownership_proof: Mapped[str | None] = mapped_column(Text)
+    ownership_proof_note: Mapped[str | None] = mapped_column(Text)
+    photo_id_sighted: Mapped[bool | None] = mapped_column(Boolean)
+    declaration_version: Mapped[str | None] = mapped_column(Text)
+    declaration_text: Mapped[str | None] = mapped_column(Text)
+    accreditation_request_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    retain_until: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=text("(now() + interval '5 years')")
+    )
 
 
 class ImmoSession(Base):

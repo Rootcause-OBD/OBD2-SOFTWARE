@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ApiError, type AccreditationBlock, type AccreditationRequest } from "@/lib/api";
-import { daysLeft, evidenceProblem, stateView, validAbn } from "@/lib/accreditation";
+import { daysLeft, evidenceProblem, stateView, technicianProblem, todayIso, validAbn } from "@/lib/accreditation";
+import { EMPTY_OWNER_FORM, ownerFormProblem } from "@/lib/immo";
 import { describeAccreditationEvent, importProblems, reasonProblem } from "@/lib/admin";
 
 const NOW = new Date("2026-11-25T03:00:00Z").getTime();
@@ -60,7 +61,7 @@ describe("accreditation state", () => {
     const v = stateView(block({ state: "approved", current }), "workshop", NOW);
     expect(v.tone).toBe("ok");
     expect(v.canSubmit).toBe(false);
-    expect(v.title).toMatch(/AASRA verification is approved until/);
+    expect(v.title).toMatch(/business verification is approved until/);
   });
 
   it("covers expired, revoked and renewal states", () => {
@@ -119,5 +120,45 @@ describe("admin helpers", () => {
     expect(describeAccreditationEvent({ at: null, event: "rejected", detail: { reason: "Blurry scan" } })).toBe("Rejected: Blurry scan");
     expect(describeAccreditationEvent({ at: null, event: "reminder_sent", detail: { days_left: 7 } })).toMatch(/7 days/);
     expect(describeAccreditationEvent({ at: null, event: "submitted", detail: { evidence_files: 1 } })).toMatch(/1 evidence file$/);
+  });
+});
+
+describe("technician form checks", () => {
+  const ok = { legalName: "Jill Lee", relationship: "EMPLOYEE", vspExpires: "2027-06-01", police: "2026-01-01", licence: "", consent: true };
+  const now = new Date(2026, 11, 10).getTime();
+  it("accepts a complete form", () => {
+    expect(technicianProblem(ok, now)).toBeNull();
+    expect(technicianProblem({ ...ok, police: "", licence: "2025-05-01" }, now)).toBeNull();
+  });
+  it("asks for each missing detail in order", () => {
+    expect(technicianProblem({ ...ok, legalName: " " }, now)).toMatch(/full name/);
+    expect(technicianProblem({ ...ok, relationship: "" }, now)).toMatch(/employee, contractor or owner/);
+    expect(technicianProblem({ ...ok, vspExpires: "" }, now)).toMatch(/VSP membership expires/);
+    expect(technicianProblem({ ...ok, vspExpires: "2026-12-10" }, now)).toMatch(/expired/);
+    expect(technicianProblem({ ...ok, police: "", licence: "" }, now)).toMatch(/police check/);
+    expect(technicianProblem({ ...ok, consent: false }, now)).toMatch(/handles these details/);
+  });
+  it("todayIso uses the local date", () => {
+    expect(todayIso(now)).toBe("2026-12-10");
+  });
+});
+
+describe("owner authorisation form", () => {
+  const good = { ...EMPTY_OWNER_FORM, owner_name: "Alex Smith", ownership_proof: "REGISTRATION_CERTIFICATE", photo_id_sighted: true, declared: true };
+  it("needs the owner, proof, photo ID and declaration", () => {
+    expect(ownerFormProblem(good)).toBeNull();
+    expect(ownerFormProblem(EMPTY_OWNER_FORM)).toMatch(/name of the owner/);
+    expect(ownerFormProblem({ ...good, ownership_proof: "" })).toMatch(/proof of ownership/);
+    expect(ownerFormProblem({ ...good, ownership_proof: "OTHER" })).toMatch(/Describe/);
+    expect(ownerFormProblem({ ...good, ownership_proof: "OTHER", ownership_proof_note: "Fleet letter" })).toBeNull();
+    expect(ownerFormProblem({ ...good, photo_id_sighted: false })).toMatch(/photo ID/);
+    expect(ownerFormProblem({ ...good, declared: false })).toMatch(/declaration/);
+  });
+});
+
+describe("retention and departure events", () => {
+  it("are described in plain words", () => {
+    expect(describeAccreditationEvent({ at: null, event: "evidence_purged", detail: {} })).toMatch(/deleted/);
+    expect(describeAccreditationEvent({ at: null, event: "left_workshop", detail: {} })).toMatch(/left the workshop/);
   });
 });
