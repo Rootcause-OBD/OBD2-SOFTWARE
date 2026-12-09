@@ -100,6 +100,7 @@ def test_catalog_lists_mobile_and_app_features(mobile_on):
     assert {"READ_CODES", "MOBILE_RECORDING", "CUSTOMER_REPORT", "UDS_ACTIVE"} <= keys
     rec = next(f for f in cat["app_features"] if f["key"] == "MOBILE_RECORDING")
     assert "COMMUNITY" not in rec["tiers"]
+    assert "app stays open and the screen stays on" in rec["what"]
     report = next(f for f in cat["app_features"] if f["key"] == "CUSTOMER_REPORT")
     assert "COMMUNITY" in report["tiers"]  # same as the web report today (D3)
 

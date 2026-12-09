@@ -425,6 +425,8 @@ export interface Catalog {
   trial_tier: PlanTier;
   trial_requires_card: boolean;
   immo_addon: {
+    availability?: "simulator_only";
+    purchase_available?: boolean;
     monthly_price_aud: number;
     annual_price_aud: number;
     eligible_tiers: PlanTier[];
