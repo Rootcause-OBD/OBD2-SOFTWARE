@@ -29,17 +29,15 @@ execute anything until you send it.
 
 * `Fix the login error in apps/web/src/...`
 * `Run the web tests`
-* `run command: git status --short`
-* `merge PR #123`
-* `run workflow deploy.yml`
+* `run task: git-status` (allow-listed named tasks only; see `RUNNER-SECURITY.md`)
+* `run task: api-test tests/test_billing.py`
 
-Project commands execute as shell commands in an ephemeral GitHub Actions checkout.
-They have the runner's RootCause repository permissions and report their exit
-status and Actions log. They do not run on the owner's PC. A command that changes
-files must commit and push its own changes; ordinary code requests do that through
-the patch pipeline automatically. Deployment workflow requests use the repository's
-configured workflows and credentials. This setup does not create a production
-deployment target or grant access to unconnected provider accounts.
+Project tasks are allow-listed named tasks (`runner-tasks.mjs`), spawned without
+a shell in a credential-free, read-only GitHub Actions checkout of a pinned main
+revision. They report their exit status and Actions log, and they never run on the
+owner's PC. JARVIS cannot run free-form shell, merge pull requests, start
+workflows or push to `main`. Code changes publish only to a new `jarvis/<job id>`
+branch with a draft pull request. See `RUNNER-SECURITY.md`.
 
 ## gstack in Jarvis
 
@@ -55,7 +53,7 @@ and `/gstack-review` are accepted too. `/build-check` maps to this version's
 `/verify` skill. Generic Jarvis playbooks remain separate from the gstack group.
 
 These are executable workflows: GitHub Actions installs the pinned gstack runtime
-and its CLIs, runs `gstack-skill-start`, and provides real Bash, Read, Write, Skill,
+and its CLIs, runs `gstack-skill-start`, and provides Read, Write, GitDiff, RunTask (allow-listed tasks, no shell), Skill,
 AskUserQuestion and bounded specialist Agent tools. The runner reads the actual
 upstream instructions and referenced sections. Kimi K2.7 Code drives chat, planning and
 the gstack loop through Ollama Cloud's `https://ollama.com/v1/messages` endpoint.
@@ -134,7 +132,7 @@ key in staging; a provider that ignores `stream: true` is handled as one delta.
 
 Use `/agent <task>` (also `/code <task>`) to run a multi-step project task with the
 real gstack router and tool loop. The slash menu includes Coding agent. The runner
-has Bash, ListFiles, SearchText, Read, Edit, Write, UpdatePlan, AskUserQuestion,
+has ListFiles, SearchText, Read, Edit, Write, GitDiff, RunTask (allow-listed tasks, no shell), UpdatePlan, AskUserQuestion,
 Skill and bounded specialist Agent tools. Search excludes secret paths, Edit
 requires one exact unique match, and plans survive checkpoints/resumption and
 appear in chat while the workflow runs. Plans alone do not count as execution
@@ -142,7 +140,7 @@ evidence. Existing test profiles and branch/PR publication rules still apply.
 
 **Settings → Agent tools and permissions** describes the active project mode and
 scope. Full project access covers the fixed Rootcause GitHub repository and its
-runner, including owner-requested merges and configured deployment workflows.
+runner's allow-listed tasks and draft pull requests. Merges and deployment workflows are done by Jack in GitHub.
 Local PC files, native desktop control and Codex-connected apps require separate
 connections; Codex's built-in product features are not inherited by this app.
 
@@ -158,23 +156,14 @@ run the integration tests, and verify a live workflow before deploying.
 
 ## Execution identity and provider access
 
-The workflow `.github/workflows/jarvis-code-runner.yml` uses short-lived GitHub OIDC
-identity, verified against the exact repository ID, owner ID, workflow and main
-branch. It polls about every five minutes; GitHub can delay scheduled runs. No
-personal token is required for public reads or ordinary repository branch pushes.
-
-The default `GITHUB_TOKEN` has repository contents, pull request and Actions write
-permissions. GitHub repository settings may restrict PR creation or merges.
-`GITHUB_TOKEN` pushes do not trigger most other workflows, and editing workflow
-files may require additional permissions. For those operations, configure the
-optional `JARVIS_GITHUB_TOKEN` repository secret with access only to this repository
-and Contents, Pull requests, Actions and Workflows write permissions. The workflow
-uses that token when present. Never paste its value into chat.
-
-When a GitHub credential is connected in Jarvis's encrypted integration, new jobs
-also dispatch the runner immediately. Without it, scheduled polling still works.
-Result callbacks authenticate repository verification with the runner's
-short-lived repository token; the callback does not store that token.
+The workflow `.github/workflows/jarvis-code-runner.yml` is least-privilege and
+separated into claim, execute, gstack and report jobs. It uses single-use GitHub
+OIDC identity, verified against the exact repository ID, owner ID, workflow, main
+branch, an actor allow-list and the `jarvis-runner` environment, plus an optional
+HMAC request signature. It polls every 15 minutes, and the Worker can dispatch it
+sooner. No personal access token is used. `JARVIS_GITHUB_TOKEN` is obsolete:
+delete it and revoke the token. Full details, configuration and kill switches are
+in `RUNNER-SECURITY.md`.
 
 Cloudflare and other provider credentials belong in the deployment workflow's
 secrets. Existing encrypted read-only business integrations remain read-only.

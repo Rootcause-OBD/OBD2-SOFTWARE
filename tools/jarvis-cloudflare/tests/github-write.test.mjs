@@ -39,7 +39,7 @@ function mockGitHub({tree, overrides = {}} = {}) {
 test('commitAndOpenPR applies modify, create and delete as one commit and opens a PR', async () => {
   const {request, posts} = mockGitHub();
   const result = await commitAndOpenPR(request, {
-    token: 'write-token', branch: 'jarvis/x', baseSha: SHA, title: 'Change a few files', body: 'why',
+    token: 'write-token', branch: 'jarvis/0b0e7d1c-1111-4222-8333-444455556666', baseSha: SHA, title: 'Change a few files', body: 'why',
     edits: [
       {path: 'docs/a.md', find: 'world', replace: 'there'},
       {path: 'docs/new.md', create: true, find: '', replace: 'brand new'},
@@ -48,7 +48,7 @@ test('commitAndOpenPR applies modify, create and delete as one commit and opens 
   });
   assert.equal(result.pr_url, 'https://github.com/Rootcause-OBD/OBD2-SOFTWARE/pull/42');
   assert.equal(result.pr_number, 42);
-  assert.equal(result.branch, 'jarvis/x');
+  assert.equal(result.branch, 'jarvis/0b0e7d1c-1111-4222-8333-444455556666');
   assert.equal(result.commit_sha, 'f'.repeat(40));
   assert.equal(result.changed, 3);
 
@@ -64,34 +64,34 @@ test('commitAndOpenPR applies modify, create and delete as one commit and opens 
 
   const prPost = posts.find(p => p.url.endsWith('/pulls'));
   assert.equal(prPost.body.base, 'main');
-  assert.equal(prPost.body.head, 'jarvis/x');
+  assert.equal(prPost.body.head, 'jarvis/0b0e7d1c-1111-4222-8333-444455556666');
 });
 
 test('commitAndOpenPR refuses to write without a token', async () => {
   const {request} = mockGitHub();
   await assert.rejects(
-    commitAndOpenPR(request, {token: '', branch: 'jarvis/x', baseSha: SHA, title: 't', edits: [{path: 'docs/a.md', find: 'world', replace: 'there'}]}),
+    commitAndOpenPR(request, {token: '', branch: 'jarvis/0b0e7d1c-1111-4222-8333-444455556666', baseSha: SHA, title: 't', edits: [{path: 'docs/a.md', find: 'world', replace: 'there'}]}),
     e => e.status === 409 && /write access/i.test(e.message));
 });
 
 test('commitAndOpenPR fails clearly when the original text does not match', async () => {
   const {request} = mockGitHub();
   await assert.rejects(
-    commitAndOpenPR(request, {token: 'k', branch: 'jarvis/x', baseSha: SHA, title: 't', edits: [{path: 'docs/a.md', find: 'not present', replace: 'x'}]}),
+    commitAndOpenPR(request, {token: 'k', branch: 'jarvis/0b0e7d1c-1111-4222-8333-444455556666', baseSha: SHA, title: 't', edits: [{path: 'docs/a.md', find: 'not present', replace: 'x'}]}),
     /occur exactly once|original text|missing/i);
 });
 
 test('commitAndOpenPR surfaces a write-permission error as a clear token message', async () => {
   const {request} = mockGitHub({overrides: {'POST /git/blobs': new Response('{"message":"Resource not accessible"}', {status: 403, headers: {'content-type': 'application/json'}})}});
   await assert.rejects(
-    commitAndOpenPR(request, {token: 'read-only', branch: 'jarvis/x', baseSha: SHA, title: 't', edits: [{path: 'docs/a.md', find: 'world', replace: 'there'}]}),
+    commitAndOpenPR(request, {token: 'read-only', branch: 'jarvis/0b0e7d1c-1111-4222-8333-444455556666', baseSha: SHA, title: 't', edits: [{path: 'docs/a.md', find: 'world', replace: 'there'}]}),
     e => e.status === 403 && /cannot write/i.test(e.message));
 });
 
 test('commitAndOpenPR rejects an unsupported or unsafe path before any write', async () => {
   const {request, posts} = mockGitHub();
   await assert.rejects(
-    commitAndOpenPR(request, {token: 'k', branch: 'jarvis/x', baseSha: SHA, title: 't', edits: [{path: '../secret', find: 'a', replace: 'b'}]}),
+    commitAndOpenPR(request, {token: 'k', branch: 'jarvis/0b0e7d1c-1111-4222-8333-444455556666', baseSha: SHA, title: 't', edits: [{path: '../secret', find: 'a', replace: 'b'}]}),
     /Unsupported repository path/);
   assert.equal(posts.length, 0, 'nothing is written when a path is rejected');
 });
@@ -99,6 +99,6 @@ test('commitAndOpenPR rejects an unsupported or unsafe path before any write', a
 test('commitAndOpenPR requires a pinned 40-character base revision', async () => {
   const {request} = mockGitHub();
   await assert.rejects(
-    commitAndOpenPR(request, {token: 'k', branch: 'jarvis/x', baseSha: 'main', title: 't', edits: [{path: 'docs/a.md', find: 'world', replace: 'there'}]}),
+    commitAndOpenPR(request, {token: 'k', branch: 'jarvis/0b0e7d1c-1111-4222-8333-444455556666', baseSha: 'main', title: 't', edits: [{path: 'docs/a.md', find: 'world', replace: 'there'}]}),
     e => e.status === 400 && /base revision/i.test(e.message));
 });

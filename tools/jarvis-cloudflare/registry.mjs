@@ -51,7 +51,7 @@ export const BUILTIN_TOOLS = [
     title: 'Project Checks & Commands',
     category: 'Workspace Tools',
     permissions: 'Full project access only (ephemeral GitHub Actions)',
-    description: 'Queues explicit test suites, PR merges, and configured workflows in ephemeral CI.',
+    description: 'Queues allow-listed named tasks (tests, lint, builds, git status) in read-only ephemeral CI. No shell, merges or workflow runs.',
   },
   {
     id: 'tool:web-fetch',
