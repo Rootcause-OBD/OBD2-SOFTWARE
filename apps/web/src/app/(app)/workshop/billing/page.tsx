@@ -73,6 +73,7 @@ function BillingInner() {
         body: {
           tier,
           interval: trial ? "month" : interval,
+          immo_addon: false,
           start_trial: trial,
           success_url: "/workshop/billing?checkout=success",
           cancel_url: "/workshop/billing?checkout=cancel",
@@ -150,7 +151,9 @@ function BillingInner() {
           <div className="space-y-2 text-sm">
             <p className="flex flex-wrap gap-2">
               {status ? <Badge tone={status[1]}>{status[0]}</Badge> : <Badge>No subscription</Badge>}
-              {state.immo_entitled ? <Badge tone="accent">IMMO add-on</Badge> : null}
+              {state.immo_entitled ? (
+                <Badge tone="warn">IMMO on account · service unavailable</Badge>
+              ) : null}
             </p>
             {state.trial_ends_at ? <p>Trial ends {formatDate(state.trial_ends_at)}.</p> : null}
             {state.billing_grace_until ? <p className="text-danger-ink">Paid features stay on until {formatDateTime(state.billing_grace_until)}.</p> : null}
@@ -159,10 +162,11 @@ function BillingInner() {
             </p>
             <ul className="space-y-1">
               {(Object.keys(FEATURE_INFO) as (keyof typeof FEATURE_INFO)[]).map((f) => {
-                const on = f === "IMMO_PROGRAM" ? state.immo_entitled : state.features.includes(f);
+                const simulatorOnly = f === "IMMO_PROGRAM";
+                const on = !simulatorOnly && state.features.includes(f);
                 return (
                   <li key={f} className="flex items-center gap-2">
-                    <Badge tone={on ? "ok" : "neutral"}>{on ? "Included" : "Locked"}</Badge>
+                    <Badge tone={on ? "ok" : "neutral"}>{simulatorOnly ? "Simulator only" : on ? "Included" : "Locked"}</Badge>
                     {FEATURE_INFO[f].label}
                   </li>
                 );
@@ -199,7 +203,9 @@ function BillingInner() {
         }
       >
         <div className="space-y-4">
-          <p className="text-sm text-muted">Real-vehicle key programming is not available for purchase.</p>
+          <p className="text-sm text-muted">
+            Key programming is simulator-only and is not available to buy. Existing add-on records are unchanged.
+          </p>
           <ul className="grid gap-3 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-5">
             {tiers.map((t: TierInfo) => {
               const price = interval === "year" ? t.annual_price_aud : t.monthly_price_aud;

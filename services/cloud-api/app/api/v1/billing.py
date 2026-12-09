@@ -29,6 +29,7 @@ from app.services.billing import (
     resolve_event_tenant_id,
     usage_this_period,
 )
+from app.services.immo_availability import IMMO_UNAVAILABLE_MESSAGE
 from app.services.permissions import Permission, require
 
 router = APIRouter(prefix="/api/v1/billing", tags=["billing"])
@@ -120,9 +121,10 @@ def create_checkout_session(req: CheckoutRequest, principal: RequirePrincipal) -
             detail=f"The {req.tier.value.title()} plan isn't offered",
         )
     if req.immo_addon:
+        # Simulator and configured Stripe price IDs are not production support.
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="Real-vehicle key programming is not available for purchase",
+            detail=IMMO_UNAVAILABLE_MESSAGE,
         )
 
     settings = get_settings()
@@ -202,10 +204,10 @@ def create_checkout_session(req: CheckoutRequest, principal: RequirePrincipal) -
     }
     if trial:
         params["subscription_data"]["trial_period_days"] = TRIAL_DAYS
+    # Subscription Checkout creates a Customer automatically when none is
+    # supplied. Stripe rejects customer_creation in subscription mode.
     if customer_id:
         params["customer"] = customer_id
-    else:
-        params["customer_creation"] = "always"
 
     try:
         stripe.api_key = settings.stripe_secret_key

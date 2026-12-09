@@ -27,8 +27,9 @@ export function gstackRequest(message,selected,previous){
     }
   }
   const skill=String(selected||'').startsWith('gstack')&&findGstackSkill(selected);
-  if(skill)return {skill:skill.command,message:text,...(previous?.status==='needs_input'&&previous.skill===skill.command?{resume:previous.id}:{})};
-  if(!selected&&previous?.status==='needs_input'&&!text.startsWith('/'))return {skill:previous.skill,message:text,resume:previous.id};
+  if(previous?.status==='needs_input'&&/^(?:please\s+)?(?:continue|resume)[.!?]*$/i.test(text)&&(!selected||skill?.command===previous.skill))return {skill:previous.skill,message:text,resume:previous.id};
+  // A selected skill is not permission to feed arbitrary prose into a paused run.
+  if(skill&&!(previous?.status==='needs_input'&&previous.skill===skill.command))return {skill:skill.command,message:text};
   return null;
 }
 export function validateGstackPayload(edits){

@@ -15,6 +15,11 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.db.models import StripeEvent, SubscriptionTier, Tenant
 from app.db.session import owner_engine, tenant_session
+from app.services.immo_availability import (
+    IMMO_AVAILABILITY,
+    IMMO_SALE_AVAILABLE,
+    IMMO_UNAVAILABLE_MESSAGE,
+)
 from app.services.plans import PlanFileError, load_plans
 
 log = logging.getLogger(__name__)
@@ -67,8 +72,9 @@ IMMO_ADDON = {
     "annual_price_aud": 490,
     "eligible_tiers": tuple(t.tier for t in _PLANS.tiers if t.immo_eligible),
     "feature": "IMMO_PROGRAM",
-    "available_for_purchase": False,
-    "description": "Real-vehicle key programming is not available for purchase.",
+    "availability": IMMO_AVAILABILITY,
+    "purchase_available": IMMO_SALE_AVAILABLE,
+    "description": IMMO_UNAVAILABLE_MESSAGE,
 }
 
 
@@ -121,7 +127,7 @@ def catalog_public() -> dict[str, Any]:
                 "sites": q.sites,
                 "features": list(q.features),
                 "description": q.description,
-                "immo_addon_available": tier in IMMO_ELIGIBLE,
+                "immo_addon_available": IMMO_SALE_AVAILABLE and tier in IMMO_ELIGIBLE,
             }
         )
     return {

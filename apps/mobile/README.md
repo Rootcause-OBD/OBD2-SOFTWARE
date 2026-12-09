@@ -17,9 +17,9 @@ On top of that the app adds:
   (`src/web/policy.ts`). The billing page shows plans and what they include, and tells
   the owner to change plans on the website (Google Play rules).
 
-**Changing a car** (clearing codes, service functions, key programming) works
-only through the edge daemon and its safety interlock: checklist, hold-to-confirm and
-audit log, exactly as on the web. The phone never sends these over Bluetooth.
+**Supported vehicle changes** (clearing codes and service functions) go through
+the edge daemon and its safety checks. The phone never sends these over Bluetooth.
+Key programming is a desktop simulator preview, not a phone or production vehicle feature.
 Instead it **pairs with the workshop PC**: on the PC, Devices → Phone access →
 *Pair a phone* shows a QR code; on the phone, Devices → *Pair with a PC* scans it.
 The app then reaches that PC's daemon over the workshop Wi-Fi with TLS, pinned to

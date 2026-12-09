@@ -7,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import worker, { digest } from './worker.mjs';
+import { RESEARCH_NOTES_SCHEMA } from './knowledge.mjs';
 import { GSTACK_SCHEMA } from './gstack-service.mjs';
 
 const PORT = Number(process.env.JARVIS_PORT || 8787);
@@ -15,7 +16,7 @@ const DB_PATH = process.env.JARVIS_DEV_DB || join(tmpdir(), 'jarvis-local-dev.sq
 const DEV_SESSION_TOKEN = 'jarvis-local-dev-session';
 
 const db = new DatabaseSync(DB_PATH);
-const knowledgeDb = new DatabaseSync(join(tmpdir(), 'jarvis-local-knowledge.sqlite'));
+const knowledgeDb = new DatabaseSync(process.env.JARVIS_DEV_KNOWLEDGE_DB || DB_PATH+'.knowledge.sqlite');
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS owner(id INTEGER PRIMARY KEY, salt TEXT, password_hash TEXT, created_at TEXT);
@@ -52,18 +53,7 @@ db.exec(`
 `);
 db.exec(GSTACK_SCHEMA);
 
-knowledgeDb.exec(`
-  CREATE TABLE IF NOT EXISTS knowledge_notes(
-    id TEXT PRIMARY KEY,
-    title TEXT NOT NULL,
-    category TEXT NOT NULL DEFAULT 'General',
-    source_url TEXT DEFAULT '',
-    content TEXT NOT NULL,
-    curated INTEGER NOT NULL DEFAULT 1,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-  );
-`);
+knowledgeDb.exec(RESEARCH_NOTES_SCHEMA);
 
 function wrapSqlite(sqlite) {
   const wrap = (sql, params = []) => ({
