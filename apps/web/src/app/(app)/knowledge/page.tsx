@@ -62,7 +62,7 @@ export default function KnowledgePage() {
 
   return (
     <>
-      <PageHeader title="Knowledge" subtitle="Fault codes, fixes other workshops verified, and the vehicles with wiring data on file." />
+      <PageHeader title="Knowledge" subtitle="Generic fault codes, your workshop’s repair history and vehicle reference profiles." />
       <div className="mb-4 max-w-xl">
         <Field label="Search codes, symptoms or vehicles" placeholder="e.g. P0171, misfire, Ranger" value={query} onChange={(e) => {
             setQuery(e.target.value);
@@ -75,14 +75,14 @@ export default function KnowledgePage() {
         </Card>
       ) : null}
       <div className="mt-4 grid gap-4 xl:grid-cols-[1.4fr_1fr]">
-        <Card title="Resolved cases" subtitle="Anonymised fixes published when jobs are closed out.">
+        <Card title="Resolved cases" subtitle="Repair outcomes published from jobs in this workshop.">
           {casesError ? (
             <Banner tone="danger">{casesError.offline ? "You're offline." : casesError.message}</Banner>
           ) : !cases ? (
             <Skeleton className="h-40" />
           ) : !shownCases.length ? (
             <EmptyState title={query ? "No matching cases" : "No cases yet"}>
-              {query ? "Nobody has published a fix for that yet." : "When a job is closed out with “Publish this fix”, it appears here for every workshop."}
+              {query ? "Nobody has published a fix for that yet." : "When a job is closed out with “Publish this fix”, it appears in this workshop’s history."}
             </EmptyState>
           ) : (
             <>
@@ -99,7 +99,7 @@ export default function KnowledgePage() {
                   </p>
                   <p className="mt-1.5">{c.symptom_summary}</p>
                   <p className="mt-1">
-                    <span className="font-semibold">Verified fix: </span>
+                    <span className="font-semibold">Reported fix: </span>
                     {c.verified_fix}
                   </p>
                 </li>
@@ -113,13 +113,13 @@ export default function KnowledgePage() {
             </>
           )}
         </Card>
-        <Card title="Vehicles with wiring data">
+        <Card title="Vehicle reference profiles" subtitle="Catalogue hints, not confirmed scan coverage or factory wiring.">
           {platformError ? (
             <Banner tone="danger">{platformError.offline ? "You're offline." : platformError.message}</Banner>
           ) : !platforms ? (
             <Skeleton className="h-40" />
           ) : !shownPlatforms.length ? (
-            <EmptyState title="No matching vehicles">Generic OBD-II still works on any OBD-II compliant vehicle.</EmptyState>
+            <EmptyState title="No matching vehicles">Try a generic OBD-II scan on a compatible vehicle and adapter.</EmptyState>
           ) : (
             <ul className="space-y-2">
               {shownPlatforms.map((p) => (
@@ -129,14 +129,17 @@ export default function KnowledgePage() {
                   </p>
                   <p className="text-xs text-muted">{p.engine}</p>
                   <p className="mt-1 flex flex-wrap gap-1">
-                    <Badge>{p.modules.length} modules</Badge>
-                    <Badge>{p.shared_nodes.length} shared circuits</Badge>
+                    <Badge>{p.modules.length} listed modules</Badge>
+                    <Badge>{p.shared_nodes.length} circuit hints</Badge>
                   </p>
                   {isCode && p.common_dtcs?.[code] ? <p className="mt-1 text-xs">{p.common_dtcs[code]}</p> : null}
                 </li>
               ))}
             </ul>
           )}
+        </Card>
+        <Card title="Australian vehicle recalls" subtitle="Use the official register to look up notices. RootCause does not check whether this VIN is affected.">
+          <a className="text-sm font-semibold underline" href="https://www.vehiclerecalls.gov.au/recalls/browse-all-recalls" target="_blank" rel="noreferrer">Search the Australian Vehicle Recalls register</a>
         </Card>
         <SchematicsCard platforms={platforms} className="xl:col-span-2" />
       </div>

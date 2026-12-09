@@ -99,3 +99,28 @@ describe("mergeJobDtcs", () => {
     expect(merged.map((d) => [d.code, d.status])).toEqual([["P0171", "confirmed"], ["C1145", "confirmed"]]);
   });
 });
+
+describe("incomplete reads are not a clean bill of health", () => {
+  const engine = { module: "ENGINE", tx: 0x7e0, rx: 0x7e8, protocol: null, obd: true };
+  it("does not mark a truncated or wrongly framed response as clear", async () => {
+    expect((await scanModule(async () => ok("4302"), engine)).outcome).toBe("error");
+    expect((await scanModule(async () => ok("4100"), engine)).outcome).toBe("error");
+  });
+  it("retains an earlier code when another part of the scan fails", async () => {
+    const result = await scanModule(async ({ payloadHex }) => {
+      if (payloadHex === "03") return ok("43010171");
+      throw new EdgeRequestError("TIMEOUT", "no reply", "");
+    }, engine);
+    expect(result.outcome).toBe("codes");
+    expect(result.partial).toBe(true);
+    const previous = { module: "ENGINE", code: "P0174", status: "pending", source: "OBD mode 07", description: "", status_byte: null };
+    expect(mergeJobDtcs([previous], [result], [])).toEqual([previous]);
+  });
+  it("does not report no codes after a read succeeded but another timed out", async () => {
+    const result = await scanModule(async ({ payloadHex }) => {
+      if (payloadHex === "03") return ok("4300");
+      throw new EdgeRequestError("TIMEOUT", "no reply", "");
+    }, engine);
+    expect(result.outcome).toBe("error");
+  });
+});

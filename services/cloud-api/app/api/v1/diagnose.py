@@ -73,10 +73,12 @@ def get_vehicles() -> dict[str, Any]:
     platforms = list_vehicle_platforms()
     return {
         "obd2_protocol_coverage": (
-            "Universal OBD-II/EOBD (CAN 11/29-bit, KWP2000, ISO 9141-2, J1850 PWM/VPW) "
-            "— 80+ global makes"
+            "Generic OBD-II/EOBD (CAN 11/29-bit, KWP2000, ISO 9141-2, J1850 PWM/VPW). "
+            "Actual functions depend on the vehicle, responding modules and adapter."
         ),
         "oem_platform_count": len(platforms),
+        "platform_data_status": "reference_only",
+        "platform_note": "Profiles are reference entries, not verified vehicle coverage.",
         "platforms": platforms,
         "service_functions": SERVICE_FUNCTIONS_CATALOG,
     }

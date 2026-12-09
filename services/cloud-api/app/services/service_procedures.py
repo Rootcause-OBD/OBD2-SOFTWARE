@@ -200,7 +200,7 @@ def service_functions_for(adapter_id: str | None, vehicle=None) -> dict[str, Any
             )
         else:
             note = (
-                "No verified OEM procedures are on file for this vehicle yet. Use the "
+                "No verified OEM procedure could be matched to this vehicle. Use the "
                 "manufacturer's service information for these functions."
             )
     return {
