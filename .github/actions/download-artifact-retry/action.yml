@@ -1,0 +1,66 @@
+# Download an artifact from this workflow run, retrying when GitHub's artifact
+# service briefly reports a just-uploaded artifact as missing.
+#
+# Since about 24 Nov 2026, actions/download-artifact v8 intermittently fails with
+# "Artifact not found for name: ..." seconds after the upload was finalized, even
+# though the artifact exists (actions/download-artifact#505; the retry fix in
+# actions/download-artifact#506 is not released). This wrapper repeats the same
+# pinned download-artifact up to 4 times with increasing waits. A genuinely
+# missing artifact still fails the step after the last attempt, and the digest
+# check (digest-mismatch: error) still applies on every attempt.
+name: Download artifact (with retry)
+description: actions/download-artifact v8.0.2 with bounded retries for transient "artifact not found" errors.
+inputs:
+  name:
+    description: Artifact name to download.
+    required: true
+  path:
+    description: Directory to download into.
+    required: false
+    default: ""
+  digest-mismatch:
+    description: Behaviour when the downloaded artifact's digest does not match.
+    required: false
+    default: error
+runs:
+  using: composite
+  steps:
+    - id: try1
+      continue-on-error: true
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: ${{ inputs.name }}
+        path: ${{ inputs.path }}
+        digest-mismatch: ${{ inputs.digest-mismatch }}
+    - if: steps.try1.outcome == 'failure'
+      shell: pwsh
+      run: Write-Host "Artifact '${{ inputs.name }}' not downloaded yet; retrying in 5s (2/4)"; Start-Sleep -Seconds 5
+    - id: try2
+      if: steps.try1.outcome == 'failure'
+      continue-on-error: true
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: ${{ inputs.name }}
+        path: ${{ inputs.path }}
+        digest-mismatch: ${{ inputs.digest-mismatch }}
+    - if: steps.try1.outcome == 'failure' && steps.try2.outcome == 'failure'
+      shell: pwsh
+      run: Write-Host "Artifact '${{ inputs.name }}' not downloaded yet; retrying in 15s (3/4)"; Start-Sleep -Seconds 15
+    - id: try3
+      if: steps.try1.outcome == 'failure' && steps.try2.outcome == 'failure'
+      continue-on-error: true
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: ${{ inputs.name }}
+        path: ${{ inputs.path }}
+        digest-mismatch: ${{ inputs.digest-mismatch }}
+    - if: steps.try1.outcome == 'failure' && steps.try2.outcome == 'failure' && steps.try3.outcome == 'failure'
+      shell: pwsh
+      run: Write-Host "Artifact '${{ inputs.name }}' not downloaded yet; retrying in 30s (4/4)"; Start-Sleep -Seconds 30
+    - id: try4
+      if: steps.try1.outcome == 'failure' && steps.try2.outcome == 'failure' && steps.try3.outcome == 'failure'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: ${{ inputs.name }}
+        path: ${{ inputs.path }}
+        digest-mismatch: ${{ inputs.digest-mismatch }}
