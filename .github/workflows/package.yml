@@ -213,6 +213,71 @@ jobs:
             target/x86_64-pc-windows-msvc/release/edge-daemon.exe
             target/i686-pc-windows-msvc/release/j2534-bridge.exe
 
+  # A small, unsigned transfer check for the exact upload/download versions and
+  # path layouts used by the signing jobs. No release environment or keys.
+  artifact-transfer:
+    if: "!startsWith(github.ref, 'refs/tags/')"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            name: unsigned-linux-fixture
+            upload-root: fixture-linux
+            destination: dist
+            files: |
+              edge-daemon-fixture.tar.gz
+              edge-daemon-fixture.tar.gz.sha256
+          - os: windows-2022
+            name: unsigned-windows-fixture
+            upload-root: fixture-windows
+            destination: target
+            files: |
+              x86_64-pc-windows-msvc/release/edge-daemon.exe
+              i686-pc-windows-msvc/release/j2534-bridge.exe
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      FIXTURE_FILES: ${{ matrix.files }}
+      SOURCE_ROOT: ${{ matrix.upload-root }}
+      DESTINATION: ${{ matrix.destination }}
+    steps:
+      - name: Create deterministic fixture bytes
+        run: |
+          foreach ($file in ($env:FIXTURE_FILES -split "\r?\n" | Where-Object { $_ })) {
+            $path = Join-Path (Join-Path $env:RUNNER_TEMP $env:SOURCE_ROOT) $file
+            [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path)) | Out-Null
+            [IO.File]::WriteAllBytes($path, [Text.Encoding]::UTF8.GetBytes("RootCause unsigned fixture: $file"))
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ matrix.name }}
+          path: ${{ runner.temp }}/${{ matrix.upload-root }}/
+          if-no-files-found: error
+          retention-days: 1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ matrix.name }}
+          path: ${{ matrix.destination }}
+          digest-mismatch: error
+      - name: Verify downloaded paths and SHA-256
+        run: |
+          $files = @($env:FIXTURE_FILES -split "\r?\n" | Where-Object { $_ })
+          $downloaded = @(Get-ChildItem -LiteralPath $env:DESTINATION -File -Recurse)
+          if ($downloaded.Count -ne $files.Count) { throw "Unexpected artifact layout or file count" }
+          foreach ($file in $files) {
+            $original = Join-Path (Join-Path $env:RUNNER_TEMP $env:SOURCE_ROOT) $file
+            $copy = Join-Path $env:DESTINATION $file
+            if (!(Test-Path -LiteralPath $copy -PathType Leaf)) { throw "Missing download: $file" }
+            $expected = (Get-FileHash -LiteralPath $original -Algorithm SHA256).Hash
+            if ((Get-FileHash -LiteralPath $copy -Algorithm SHA256).Hash -ne $expected) {
+              throw "Unexpected SHA-256: $file"
+            }
+          }
+
   # Release signing: tags only, in the protected `release` environment (add
   # required reviewers and the secrets there). Secrets reach only the steps
   # that sign; no build or dependency code runs with them.
@@ -222,7 +287,7 @@ jobs:
     runs-on: ubuntu-24.04
     environment: release
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: edge-daemon-linux
           path: dist
@@ -255,7 +320,7 @@ jobs:
         shell: pwsh
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: edge-daemon-windows-binaries
           path: target
