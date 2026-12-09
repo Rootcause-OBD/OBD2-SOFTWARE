@@ -1,4 +1,5 @@
 import {GSTACK} from './gstack-catalog.mjs';
+import {taskList} from './runner-tasks.mjs';
 export const GSTACK_MAX_STEPS=24;
 export const GSTACK_DAILY_CALLS=null;
 export function findGstackSkill(name){
@@ -42,7 +43,8 @@ export const GSTACK_TOOLS=[
   {name:'SearchText',description:'Search repository source with a ripgrep regular expression and optional file glob/directory. Returns source paths, line numbers and matching text.',parameters:{type:'object',properties:{pattern:{type:'string'},path:{type:'string'},glob:{type:'string'}},required:['pattern']}},
   {name:'Edit',description:'Replace an exact unique text block in a project file. Read the file first. Refuses missing or ambiguous matches.',parameters:{type:'object',properties:{path:{type:'string'},find:{type:'string'},replace:{type:'string'}},required:['path','find','replace']}},
   {name:'UpdatePlan',description:'Publish a short task plan and progress to the owner. Keep at most one step in progress and mark steps complete only after verified work.',parameters:{type:'object',properties:{steps:{type:'array',items:{type:'object',properties:{step:{type:'string'},status:{type:'string',enum:['pending','in_progress','completed']}},required:['step','status']}}},required:['steps']}},
-  {name:'Bash',description:'Run a command in the RootCause checkout. Includes git, rg, tests and the installed gstack CLI/browser. Never print credentials or entire environments.',parameters:{type:'object',properties:{command:{type:'string'},timeout_ms:{type:'integer'}},required:['command']}},
+  {name:'RunTask',description:'Run one allow-listed named task in the RootCause checkout, e.g. "web-test", "api-test tests/test_billing.py", "cargo-test edge-daemon", "git-log 10". There is no shell; tasks: '+taskList()+'.',parameters:{type:'object',properties:{task:{type:'string'}},required:['task']}},
+  {name:'GitDiff',description:'Show the current changes against the pinned base revision (stat and diff).',parameters:{type:'object',properties:{}}},
   {name:'Read',description:'Read a repository file or installed gstack instructions. Line-numbered and paginated.',parameters:{type:'object',properties:{path:{type:'string'},offset:{type:'integer'},limit:{type:'integer'}},required:['path']}},
   {name:'Write',description:'Create or update a text file in the RootCause checkout. Changes are checked and published on a separate branch.',parameters:{type:'object',properties:{path:{type:'string'},content:{type:'string'}},required:['path','content']}},
   {name:'AskUserQuestion',description:'Ask the owner a question and pause this workflow until they answer in chat.',parameters:{type:'object',properties:{question:{type:'string'},options:{type:'array',items:{type:'string'}}},required:['question']}},

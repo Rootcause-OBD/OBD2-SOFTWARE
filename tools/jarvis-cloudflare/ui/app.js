@@ -1388,7 +1388,7 @@ function capabilitiesPanelHTML() {
     `<p class="card-desc"><strong>${full ? 'Full RootCause project access' : c.paused ? 'Execution paused' : 'Changes follow your selected approval mode'}</strong> · Repository <code class="inline-code">Rootcause-OBD/OBD2-SOFTWARE</code>.</p>` +
     `<ul class="mission-steps">` +
       `<li class="mission-step">Read, search, create, edit, and delete tracked project files via exact-match patches.</li>` +
-      `<li class="mission-step">Run platform checks, shell commands, and all 63 gstack workflows in ephemeral GitHub Actions.</li>` +
+      `<li class="mission-step">Run platform checks, allow-listed tasks, and all 63 gstack workflows in read-only ephemeral GitHub Actions.</li>` +
       `<li class="mission-step">Fetch up to 3 public HTTPS pages per turn with strict SSRF protection.</li>` +
       `<li class="mission-step">Local PC files and external provider writes remain strictly out of scope.</li>` +
     `</ul></article>`;
