@@ -67,8 +67,8 @@ export default function PairWithPc() {
     return (
       <Screen>
         <Banner tone="ok" title={`Paired with ${paired}`}>
-          This phone now connects to the PC over the workshop Wi-Fi. Clearing codes, service functions and key programming run
-          on the PC&apos;s edge daemon, with its safety checks and audit log.
+          This phone now connects to the PC over the workshop Wi-Fi. Supported code clearing and service functions use the
+          PC&apos;s safety checks and audit log. Key programming is simulator-only and is not available on the phone.
         </Banner>
         <Button label="Done" onPress={() => router.back()} />
       </Screen>
