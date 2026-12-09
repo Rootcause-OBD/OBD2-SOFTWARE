@@ -310,7 +310,12 @@ def accreditation_decision_email(
 ) -> OutgoingEmail:
     if approved:
         headline = f"{subject_label} approved"
-        lines = [f"Your {subject_label.lower()} was approved."]
+        lines = [
+            f"A RootCause administrator checked your {subject_label.lower()} details "
+            "and approved them for key programming in RootCause.",
+            "This is RootCause's check of your AASRA membership. "
+            "AASRA itself issues the accreditation.",
+        ]
         if until:
             lines.append(f"It's valid until {until}. We'll remind you before it lapses.")
     else:

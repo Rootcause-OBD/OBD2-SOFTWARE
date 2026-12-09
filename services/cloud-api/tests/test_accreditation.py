@@ -73,15 +73,26 @@ def _admin(client: TestClient) -> dict:
     return admin
 
 
-def _submit_tech(client, tok, *, police: date | None = None, files=None):
+def _submit_tech(
+    client, tok, *, police: date | None = None, files=None, member: str | None = None, **extra
+):
     police = police or date.today() - timedelta(days=60)
+    data = {
+        # One AASRA member ID belongs to one person, so each test user gets their own.
+        "aasra_member_id": member or f"AASRA-{uuid.uuid4().hex[:8]}",
+        "legal_name": "Jill Lee",
+        "relationship": "EMPLOYEE",
+        "aasra_vsp_expires_on": (date.today() + timedelta(days=300)).isoformat(),
+        "national_police_check_dated": police.isoformat(),
+        "declared": "true",
+        "privacy_consent": "true",
+    }
+    data.update({k: v for k, v in extra.items() if v is not None})
+    for k in [k for k, v in extra.items() if v is None]:
+        data.pop(k, None)
     return client.post(
         "/api/v1/accreditation/technician",
-        data={
-            "aasra_member_id": "AASRA-12345",
-            "national_police_check_dated": police.isoformat(),
-            "declared": "true",
-        },
+        data=data,
         files=files
         if files is not None
         else [("evidence", ("membership.pdf", PDF, "application/pdf"))],
@@ -305,7 +316,12 @@ def test_reminders_then_lapse(client, outbox):
 def test_workshop_accreditation_by_owner_with_expiry(client, outbox):
     owner = _signup(client, "owner")
     tok = owner["access_token"]
-    form = {"aasra_member_id": "AASRA-BIZ-9", "business_abn": "51 824 753 557", "declared": "true"}
+    form = {
+        "aasra_member_id": "AASRA-BIZ-9",
+        "business_abn": "51 824 753 557",
+        "declared": "true",
+        "privacy_consent": "true",
+    }
     files = [("evidence", ("letter.png", PNG, "image/png"))]
     bad = client.post("/api/v1/accreditation/workshop", data=form, files=files, headers=_auth(tok))
     assert bad.status_code == 422 and "ABN" in bad.json()["detail"]
