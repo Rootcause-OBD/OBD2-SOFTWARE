@@ -5,11 +5,15 @@
 //! - [`interlock`]: [`interlock::SafetyInterlock::check`], the one entry every
 //!   transport calls before sending (A-ENG-4), plus single-use safety tokens,
 //!   live preconditions (Rule 5: fail closed) and SecurityAccess halts.
+//! - [`security`]: who may send security-sensitive requests at all
+//!   (`security_policy.json`): SecurityAccess, key routines, immobilizer
+//!   writes, flashing and memory access. Deny by default.
 //! - [`audit`]: every gated attempt, allowed or refused, is recorded (A-CEO-4).
 
 pub mod audit;
 pub mod interlock;
 pub mod policy;
+pub mod security;
 
 /// Formats a `SystemTime` as RFC 3339 UTC with millisecond precision.
 pub fn rfc3339(time: std::time::SystemTime) -> String {

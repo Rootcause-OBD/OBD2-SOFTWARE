@@ -104,6 +104,31 @@ pub fn classify(protocol: DiagProtocol, payload: &[u8]) -> Gating {
     }
 }
 
+/// Classifies a request by what goes on the wire, whatever protocol label the
+/// client gave it. ISO-TP carries the same bytes for OBD, UDS and KWP2000, so a
+/// payload gated under any protocol is gated here, at the strictest tier.
+/// Ungated payloads keep the label's own classification (logged or not).
+pub fn classify_wire(protocol: DiagProtocol, payload: &[u8]) -> Gating {
+    let own = classify(protocol, payload);
+    let strictest = [DiagProtocol::Uds, DiagProtocol::Kwp2000, DiagProtocol::Obd]
+        .into_iter()
+        .map(|p| classify(p, payload))
+        .filter(Gating::is_gated)
+        .max_by_key(|g| match g {
+            Gating::Gated { tier, .. } => *tier,
+            _ => ' ',
+        });
+    match (&own, strictest) {
+        (Gating::Gated { tier: own_tier, .. }, Some(Gating::Gated { tier, .. }))
+            if *own_tier >= tier =>
+        {
+            own
+        }
+        (_, Some(stricter)) => stricter,
+        (_, None) => own,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -142,5 +167,32 @@ mod tests {
         assert!(classify(DiagProtocol::Obd, &[0x04]).is_gated());
         assert_eq!(classify(DiagProtocol::Uds, &[]), Gating::Ungated);
         assert_eq!(token_ttl(), Duration::from_secs(60));
+    }
+
+    /// The protocol label cannot dodge the gate: the bytes decide.
+    #[test]
+    fn wire_classification_ignores_the_label() {
+        // SecurityAccess sent as "OBD", OBD clear sent as "UDS".
+        assert!(classify_wire(DiagProtocol::Obd, &[0x27, 0x01]).is_gated());
+        assert!(classify_wire(DiagProtocol::Uds, &[0x04]).is_gated());
+        assert!(classify_wire(DiagProtocol::Obd, &[0x14, 0xFF, 0xFF, 0xFF]).is_gated());
+        // KWP programming session sent as "UDS" is tier B.
+        assert!(matches!(
+            classify_wire(DiagProtocol::Uds, &[0x10, 0x85]),
+            Gating::Gated { tier: 'B', .. }
+        ));
+        assert!(matches!(
+            classify_wire(DiagProtocol::Obd, &[0x34, 0x00]),
+            Gating::Gated { tier: 'B', .. }
+        ));
+        // Reads stay ungated; the extended session stays logged.
+        assert_eq!(
+            classify_wire(DiagProtocol::Obd, &[0x01, 0x0D]),
+            Gating::Ungated
+        );
+        assert!(matches!(
+            classify_wire(DiagProtocol::Uds, &[0x10, 0x03]),
+            Gating::Logged { .. }
+        ));
     }
 }

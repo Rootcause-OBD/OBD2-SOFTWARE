@@ -11,6 +11,7 @@ use std::{
 
 use async_trait::async_trait;
 use edge_daemon::{
+    auth::lease::ImmoLease,
     hal::{
         serial::ReplaySerial,
         stn_elm::{StnElmAdapter, StnProtocol},
@@ -18,7 +19,10 @@ use edge_daemon::{
         virtual_kline::VirtualKLineAdapter,
         CanFilter, CanFrame, KLineAdapter, KeyBytes, VehicleBusAdapter,
     },
-    protocol::{self, messages::DiagProtocol, messages::SafetyMode},
+    protocol::{
+        self,
+        messages::{DiagProtocol, Feature, LeaseTier, SafetyMode},
+    },
     protocols::{
         addressing::CanAddressing,
         isotp::{IsoTpConfig, IsoTpLink},
@@ -134,6 +138,36 @@ fn token(ch: &DiagChannel, protocol: DiagProtocol, payload: &[u8]) -> String {
         )
         .expect("token issued")
         .token
+}
+
+/// A key-programming session on `(tx, rx)`: what the daemon needs before it
+/// lets SecurityAccess reach an engine ECU (`security_policy.json`). The lease
+/// is built directly here; on the wire it is a cloud-signed immo_lease.
+fn key_session(lock: &SafetyInterlock, (tx, rx): (u32, u32), vin: &str, jti: &str) {
+    lock.set_entitlement(LeaseTier::Workshop, vec![Feature::UdsActive]);
+    lock.begin_immo(
+        ImmoLease {
+            tenant_id: "t-1".into(),
+            user_id: "u-1".into(),
+            session_id: "immo-1".into(),
+            jti: jti.into(),
+            vin: vin.into(),
+            device_id: "bench".into(),
+            device_tier: "workshop".into(),
+            oem: "SIM".into(),
+            operation: "test".into(),
+            expires_at: edge_daemon::auth::unix_now() + 900,
+            features: vec![Feature::ImmoProgram],
+            aasra_verified: true,
+            owner_authorisation_id: "auth-1".into(),
+            ecu_tx: tx,
+            ecu_rx: rx,
+        },
+        Some(vin),
+        "bench",
+    )
+    .expect("key session bound");
+    lock.update_battery(13.8);
 }
 
 fn hex_byte(s: &str) -> u8 {
@@ -330,6 +364,23 @@ async fn every_gated_service_refused_in_silent_on_every_transport() {
 async fn security_access_halts_end_to_end() {
     let (audit, lock) = interlock("s-security");
     lock.set_mode(SafetyMode::ActiveConfirmed);
+    // Without a key-programming session SecurityAccess never reaches the PCM.
+    lock.set_entitlement(LeaseTier::Fleet, vec![Feature::UdsActive]);
+    lock.update_speed(0.0);
+    let no_lease = lock
+        .issue_token(
+            &GatedRequest {
+                protocol: DiagProtocol::Uds,
+                tx: falcon_ba::PCM.0,
+                rx: falcon_ba::PCM.1,
+                payload: &[0x27, 0x01],
+            },
+            "ack",
+        )
+        .unwrap_err();
+    assert_eq!(no_lease.code, RefusalCode::LeaseRequired);
+    let vin = "6FPAAAJGCM8A12345";
+    key_session(&lock, falcon_ba::PCM, vin, "j-1");
     let addr = CanAddressing::normal(falcon_ba::PCM.0, falcon_ba::PCM.1);
     let (_bus, sent, mut ch) =
         can_channel(falcon_ba::ID, addr, IsoTpConfig::default(), lock.clone()).await;
@@ -340,6 +391,7 @@ async fn security_access_halts_end_to_end() {
 
     let wrong_key = async |ch: &mut DiagChannel| {
         lock.update_speed(0.0);
+        lock.update_battery(13.8);
         let t = token(ch, DiagProtocol::Uds, &[0x27, 0x01]);
         let seed = Uds(ch).request_seed(0x01, Some(&t)).await?;
         let key = vec![0u8; seed.len()];
@@ -390,6 +442,7 @@ async fn security_access_halts_end_to_end() {
     // A new session: the PCM's second wrong key exceeds its attempts (NRC 0x36).
     lock.end_session();
     lock.set_mode(SafetyMode::ActiveConfirmed);
+    key_session(&lock, falcon_ba::PCM, vin, "j-2");
     assert!(matches!(
         wrong_key(&mut ch).await,
         Err(DiagError::Negative { nrc: 0x36, .. })
@@ -410,6 +463,7 @@ async fn security_access_halts_end_to_end() {
     // Another new session while the ECU is still locked out: NRC 0x37 on requestSeed.
     lock.end_session();
     lock.set_mode(SafetyMode::ActiveConfirmed);
+    key_session(&lock, falcon_ba::PCM, vin, "j-3");
     lock.update_speed(0.0);
     let t = token(&ch, DiagProtocol::Uds, &[0x27, 0x01]);
     assert!(matches!(
@@ -447,6 +501,12 @@ async fn security_access_halts_end_to_end() {
 async fn response_pending_then_positive_succeeds() {
     let (audit, lock) = interlock("s-pending");
     lock.set_mode(SafetyMode::ActiveConfirmed);
+    key_session(
+        &lock,
+        (generic_uds::ENGINE_REQ, generic_uds::ENGINE_RESP),
+        "1HGCM82633A004352",
+        "j-p",
+    );
     let addr = CanAddressing::normal(generic_uds::ENGINE_REQ, generic_uds::ENGINE_RESP);
     let (_bus, _sent, mut ch) =
         can_channel(generic_uds::ID, addr, IsoTpConfig::default(), lock.clone()).await;
@@ -491,9 +551,13 @@ async fn response_pending_then_positive_succeeds() {
     let allowed = audit
         .entries()
         .iter()
-        .filter(|e| e.outcome == Outcome::Allowed)
+        .filter(|e| e.outcome == Outcome::Allowed && e.service != "immo begin")
         .count();
     assert_eq!(allowed, 3, "seed, key and routine were allowed and audited");
+    assert!(
+        audit.entries().iter().any(|e| e.service == "immo begin"),
+        "the key-programming session itself is audited"
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -553,4 +617,335 @@ async fn suppressed_positive_response_and_timeout() {
         Uds(&mut nobody).read_did(0xF190).await,
         Err(DiagError::Hal(edge_daemon::hal::HalError::Timeout(_)))
     ));
+}
+
+/// Security-sensitive requests a Pro session might try, with the protocol
+/// label a client could pick to dodge the gate. Each must be refused by the
+/// security policy before a byte reaches the vehicle, on every transport.
+fn bypass_attempts() -> Vec<(&'static str, DiagProtocol, Vec<u8>)> {
+    vec![
+        ("SecurityAccess", DiagProtocol::Uds, vec![0x27, 0x01]),
+        (
+            "SecurityAccess labelled OBD",
+            DiagProtocol::Obd,
+            vec![0x27, 0x01],
+        ),
+        (
+            "SecurityAccess labelled KWP",
+            DiagProtocol::Kwp2000,
+            vec![0x27, 0x03],
+        ),
+        ("send key", DiagProtocol::Uds, vec![0x27, 0x02, 0x11, 0x22]),
+        ("Authentication", DiagProtocol::Uds, vec![0x29, 0x01]),
+        (
+            "RequestDownload",
+            DiagProtocol::Uds,
+            vec![0x34, 0x00, 0x44, 0, 0, 0, 0],
+        ),
+        (
+            "TransferData labelled OBD",
+            DiagProtocol::Obd,
+            vec![0x36, 0x01, 0xAA],
+        ),
+        (
+            "WriteMemoryByAddress",
+            DiagProtocol::Uds,
+            vec![0x3D, 0x14, 0, 0, 0x01],
+        ),
+        (
+            "ReadMemoryByAddress",
+            DiagProtocol::Uds,
+            vec![0x23, 0x14, 0, 0, 0x10, 0x01],
+        ),
+        (
+            "RequestUpload",
+            DiagProtocol::Kwp2000,
+            vec![0x35, 0x00, 0x44],
+        ),
+        (
+            "define DID by memory",
+            DiagProtocol::Uds,
+            vec![0x2C, 0x02, 0xF2, 0x00, 0x14],
+        ),
+        ("programming session", DiagProtocol::Uds, vec![0x10, 0x02]),
+        (
+            "programming session, suppress bit",
+            DiagProtocol::Uds,
+            vec![0x10, 0x82],
+        ),
+        (
+            "KWP programming session labelled UDS",
+            DiagProtocol::Uds,
+            vec![0x10, 0x85],
+        ),
+        (
+            "erase memory routine",
+            DiagProtocol::Uds,
+            vec![0x31, 0x01, 0xFF, 0x00],
+        ),
+        (
+            "pyrotechnic routine",
+            DiagProtocol::Uds,
+            vec![0x31, 0x01, 0xE2, 0x00],
+        ),
+        ("VIN write", DiagProtocol::Uds, vec![0x2E, 0xF1, 0x90, b'X']),
+        (
+            "KWP VIN write",
+            DiagProtocol::Kwp2000,
+            vec![0x3B, 0x90, b'X'],
+        ),
+        (
+            "SecuredDataTransmission",
+            DiagProtocol::Uds,
+            vec![0x84, 0x00],
+        ),
+        (
+            "manufacturer-specific service",
+            DiagProtocol::Uds,
+            vec![0xBA, 0x01],
+        ),
+    ]
+}
+
+/// The J2534 bridge built next to the test binary (`cargo test --workspace`).
+fn j2534_bridge() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?.parent()?;
+    let name = if cfg!(windows) {
+        "j2534-bridge.exe"
+    } else {
+        "j2534-bridge"
+    };
+    let path = dir.join(name);
+    path.exists().then_some(path)
+}
+
+/// Gate: Pro (UDS_ACTIVE) in ACTIVE_CONFIRMED, every bypass attempt refused on
+/// CAN/ISO-TP, K-line, STN/ELM and J2534, with nothing sent and every attempt audited.
+#[tokio::test(start_paused = true)]
+async fn security_policy_refuses_bypass_attempts_on_every_transport() {
+    let attempts = bypass_attempts();
+    let (audit, lock) = interlock("s-bypass");
+    lock.set_entitlement(LeaseTier::Pro, vec![Feature::UdsActive]);
+    lock.set_mode(SafetyMode::ActiveConfirmed);
+    lock.update_speed(0.0);
+    lock.update_rpm(0.0);
+    lock.update_battery(13.8);
+
+    let addr = CanAddressing::normal(generic_uds::ENGINE_REQ, generic_uds::ENGINE_RESP);
+    let (_bus, sent, mut can) =
+        can_channel(generic_uds::ID, addr, IsoTpConfig::default(), lock.clone()).await;
+
+    let writes = Arc::new(AtomicUsize::new(0));
+    let mut kadapter = CountingKLine {
+        inner: VirtualKLineAdapter::from_profile_id(e90_pre2007::ID).unwrap(),
+        writes: writes.clone(),
+    };
+    kadapter.open(10_400).await.unwrap();
+    let (klink, _) = KLineLink::connect_fast(kadapter, e90_pre2007::DME, Timing::KLINE)
+        .await
+        .unwrap();
+    let writes_after_init = writes.load(Ordering::SeqCst);
+    let mut kline = DiagChannel::kline(klink, lock.clone());
+
+    let init = include_str!("../fixtures/hal/stn2120_kline.txt");
+    let init_only: String = init
+        .lines()
+        .take_while(|l| !l.starts_with("> ATSP5"))
+        .chain(["> ATSP5\\r", "< OK\\r\\r>"])
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut stn = StnElmAdapter::new(
+        ReplaySerial::from_script(&init_only).unwrap(),
+        StnProtocol::KwpFast,
+    );
+    stn.init().await.unwrap();
+    let mut elm = DiagChannel::elm(ElmKLineLink::new(stn, e90_pre2007::DME), lock.clone());
+
+    let mut channels: [(&str, &mut DiagChannel); 3] = [
+        ("isotp", &mut can),
+        ("kline", &mut kline),
+        ("elm", &mut elm),
+    ];
+
+    let mut refused = 0;
+    for (name, ch) in channels.iter_mut() {
+        refused += refuse_all(name, ch, &attempts).await;
+    }
+    assert_eq!(sent.load(Ordering::SeqCst), 0, "no CAN frame sent");
+    assert_eq!(
+        writes.load(Ordering::SeqCst),
+        writes_after_init,
+        "no K-line byte sent"
+    );
+    let audited = audit
+        .entries()
+        .iter()
+        .filter(|e| e.outcome == Outcome::Refused)
+        .count();
+    assert_eq!(audited, refused, "every refused attempt audited");
+
+    // Reads and the standard service path still work for Pro.
+    assert_eq!(Obd(&mut can).read_vin().await.unwrap(), "1HGCM82633A004352");
+    let clear = [0x14, 0xFF, 0xFF, 0xFF];
+    let t = token(&can, DiagProtocol::Uds, &clear);
+    assert!(can
+        .request(DiagRequest {
+            protocol: DiagProtocol::Uds,
+            payload: &clear,
+            safety_token: Some(&t),
+        })
+        .await
+        .is_ok());
+}
+
+/// Sends every attempt on `ch`; each must be refused by the security policy.
+async fn refuse_all(
+    name: &str,
+    ch: &mut DiagChannel,
+    attempts: &[(&'static str, DiagProtocol, Vec<u8>)],
+) -> usize {
+    let mut refused = 0;
+    for (what, protocol, payload) in attempts {
+        let (tx, rx) = ch.ids();
+        // No token can even be issued for it.
+        let token = ch.interlock().issue_token(
+            &GatedRequest {
+                protocol: *protocol,
+                tx,
+                rx,
+                payload,
+            },
+            "Technician confirmed",
+        );
+        assert!(token.is_err(), "{name} {what}: token issued");
+        let req = DiagRequest {
+            protocol: *protocol,
+            payload,
+            safety_token: Some("st_forged_token"),
+        };
+        match ch.request(req).await {
+            Err(DiagError::Refused(r)) => {
+                let sec = r
+                    .security
+                    .clone()
+                    .unwrap_or_else(|| panic!("{name} {what}: {r}"));
+                assert!(
+                    matches!(
+                        sec.class,
+                        "IMMO" | "PROGRAMMING" | "DENIED" | "UNCLASSIFIED"
+                    ),
+                    "{name} {what}: {}",
+                    sec.class
+                );
+                refused += 1;
+            }
+            other => panic!("{name} {what} was not refused: {other:?}"),
+        }
+    }
+    refused
+}
+
+/// Gate: the same on J2534 PassThru, through the bridge's loopback device
+/// (the bridge is a separate process, so this runs on the real clock).
+#[tokio::test]
+async fn security_policy_refuses_bypass_attempts_over_j2534() {
+    let Some(bridge) = j2534_bridge() else {
+        eprintln!("j2534-bridge not built; `cargo test --workspace` builds it");
+        return;
+    };
+    let (audit, lock) = interlock("s-j2534");
+    lock.set_entitlement(LeaseTier::Pro, vec![Feature::UdsActive]);
+    lock.set_mode(SafetyMode::ActiveConfirmed);
+    lock.update_speed(0.0);
+    lock.update_rpm(0.0);
+    lock.update_battery(13.8);
+    let sent = Arc::new(AtomicUsize::new(0));
+    let mut adapter = CountingCan {
+        inner: edge_daemon::hal::j2534_win::J2534Adapter::loopback(bridge),
+        sent: sent.clone(),
+    };
+    adapter.open(500_000).await.unwrap();
+    let link = IsoTpLink::new(
+        adapter,
+        CanAddressing::normal(0x7E0, 0x7E8),
+        IsoTpConfig::default(),
+    )
+    .await
+    .unwrap();
+    let mut ch = DiagChannel::isotp(link, lock.clone());
+    let refused = refuse_all("j2534", &mut ch, &bypass_attempts()).await;
+    assert_eq!(sent.load(Ordering::SeqCst), 0, "no J2534 frame sent");
+    let audited = audit
+        .entries()
+        .iter()
+        .filter(|e| e.outcome == Outcome::Refused)
+        .count();
+    assert_eq!(audited, refused, "every refused attempt audited");
+}
+
+/// Gate: a key-programming session unlocks only its own module, only for the
+/// VIN the car reports, and a different VIN aborts it.
+#[tokio::test(start_paused = true)]
+async fn key_session_is_bound_to_its_module_and_the_cars_vin() {
+    let (_audit, lock) = interlock("s-bound");
+    lock.set_mode(SafetyMode::ActiveConfirmed);
+    lock.set_immo_registry(edge_daemon::immo::ImmoRegistry::new());
+    lock.set_entitlement(LeaseTier::Workshop, vec![Feature::UdsActive]);
+    // A real vehicle: bound to the adapter, VIN not yet read.
+    lock.begin_immo(
+        ImmoLease {
+            tenant_id: "t-1".into(),
+            user_id: "u-1".into(),
+            session_id: "immo-1".into(),
+            jti: "j-real".into(),
+            vin: "1HGCM82633A004352".into(),
+            device_id: "stn-1".into(),
+            device_tier: "workshop".into(),
+            oem: "SIM".into(),
+            operation: "test".into(),
+            expires_at: edge_daemon::auth::unix_now() + 900,
+            features: vec![Feature::ImmoProgram],
+            aasra_verified: true,
+            owner_authorisation_id: "auth-1".into(),
+            ecu_tx: generic_uds::ENGINE_REQ,
+            ecu_rx: generic_uds::ENGINE_RESP,
+        },
+        None,
+        "stn-1",
+    )
+    .unwrap();
+    lock.update_speed(0.0);
+    lock.update_battery(13.8);
+    let addr = CanAddressing::normal(generic_uds::ENGINE_REQ, generic_uds::ENGINE_RESP);
+    let (_bus, _sent, mut ch) =
+        can_channel(generic_uds::ID, addr, IsoTpConfig::default(), lock.clone()).await;
+    let seed = GatedRequest {
+        protocol: DiagProtocol::Uds,
+        tx: generic_uds::ENGINE_REQ,
+        rx: generic_uds::ENGINE_RESP,
+        payload: &[0x27, 0x01],
+    };
+    let r = lock.issue_token(&seed, "ack").unwrap_err();
+    assert_eq!(r.code, RefusalCode::PreconditionUnknown);
+    assert_eq!(r.security.unwrap().needs, vec!["VERIFIED_VIN"]);
+    // The car reports its VIN through the channel; now the lease matches.
+    assert_eq!(Obd(&mut ch).read_vin().await.unwrap(), "1HGCM82633A004352");
+    lock.update_battery(13.8);
+    assert!(lock.issue_token(&seed, "ack").is_ok());
+    // Another module stays locked, even an engine ECU.
+    let other = GatedRequest {
+        tx: 0x7E1,
+        rx: 0x7E9,
+        ..seed
+    };
+    let r = lock.issue_token(&other, "ack").unwrap_err();
+    assert_eq!(r.security.unwrap().needs, vec!["LEASE_MODULE"]);
+    // A different VIN from the car aborts the session for good.
+    lock.observe_vin("JTDKB20U793500001");
+    assert!(!lock.immo_active());
+    assert_eq!(
+        lock.issue_token(&seed, "ack").unwrap_err().code,
+        RefusalCode::LeaseRequired
+    );
 }

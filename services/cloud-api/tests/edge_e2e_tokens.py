@@ -7,7 +7,11 @@ generates per run and pins in a debug daemon (``EDGE_DEV_CLOUD_KEYS``).
 
     CLOUD_SIGNING_PRIVATE_KEY_HEX=<64 hex> CLOUD_SIGNING_KID=<kid> \
     E2E_TENANT=t1 E2E_USER=u1 E2E_ORIGIN=http://127.0.0.1:3100 \
-    uv run python -m tests.edge_e2e_tokens key|pairing|lease
+    uv run python -m tests.edge_e2e_tokens key|pairing|lease|immo
+
+``E2E_TIER`` picks the diagnostic lease's plan (default WORKSHOP). ``immo`` is a
+key-programming lease for the sandbox immobilizer ECU (VIN SBXTESTVAN0000001,
+0x7E2/0x7EA) only; the daemon refuses it on any other vehicle or module.
 
 Prints one JSON object: ``{"keys": "kid:hex"}``, ``{"token": ...}``.
 """
@@ -22,7 +26,7 @@ from app.services import signing
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 2 or argv[1] not in {"key", "pairing", "lease"}:
+    if len(argv) != 2 or argv[1] not in {"key", "pairing", "lease", "immo"}:
         print(__doc__, file=sys.stderr)
         return 2
     if not os.environ.get("CLOUD_SIGNING_PRIVATE_KEY_HEX"):
@@ -35,6 +39,21 @@ def main(argv: list[str]) -> int:
         out = {"keys": f"{signing.PINNED_KID}:{signing.public_key_raw().hex()}"}
     elif what == "pairing":
         out = {"token": signing.issue_pairing_jwt(tenant, user, os.environ["E2E_ORIGIN"])["token"]}
+    elif what == "immo":
+        out = signing.issue_immo_lease(
+            tenant,
+            user,
+            session_id="e2e-immo-session",
+            jti=f"e2e-immo-{os.urandom(4).hex()}",
+            vin="SBXTESTVAN0000001",
+            device_id="RC-DONGLE-SANDBOX",
+            device_tier="dongle",
+            oem="SANDBOX",
+            operation="add_key_onboard",
+            owner_authorisation_id="e2e-owner-authorisation",
+            ecu_tx=0x7E2,
+            ecu_rx=0x7EA,
+        )
     else:
         out = signing.issue_edge_lease(
             tenant_id=tenant,

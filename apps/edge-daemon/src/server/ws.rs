@@ -842,6 +842,7 @@ fn authenticate(
         Arc::clone(&cfg.audit),
     ));
     interlock.set_immo_registry(cfg.immo_registry.clone());
+    interlock.set_entitlement(lease.tier, lease.features.clone());
     interlock.set_identity(user.clone(), None);
     interlock.set_client(device.map(|d| format!("lan:{} ({})", d.id, d.name)));
     let hello_resp = m::HelloResponse {
@@ -1255,7 +1256,42 @@ fn refusal_code(code: RefusalCode) -> ErrorCode {
         RefusalCode::SafetyBlocked => ErrorCode::SafetyBlocked,
         RefusalCode::TokenInvalid => ErrorCode::TokenInvalid,
         RefusalCode::PreconditionUnknown => ErrorCode::PreconditionUnknown,
+        RefusalCode::LeaseRequired => ErrorCode::LeaseRequired,
     }
+}
+
+/// An interlock refusal as an `ErrorResponse`. A security-policy refusal says
+/// what was blocked and what is missing in `detail_json`, with its own hint, so
+/// the app can show a clear state instead of the generic code hint.
+fn refusal_response(
+    request_id: Option<RequestId>,
+    refusal: &crate::safety::interlock::Refusal,
+) -> EdgeMessage {
+    let mut map = serde_json::Map::new();
+    if let Some(d) = refusal.retry_after {
+        map.insert("retry_after_ms".into(), (d.as_millis() as u64).into());
+    }
+    if let Some(sec) = &refusal.security {
+        map.insert("blocked_by".into(), "security_policy".into());
+        map.insert("security_class".into(), sec.class.into());
+        map.insert("target_class".into(), sec.target.into());
+        map.insert(
+            "needs".into(),
+            serde_json::Value::Array(sec.needs.iter().map(|n| (*n).into()).collect()),
+        );
+        map.insert("hint".into(), sec.hint.clone().into());
+        map.insert(
+            "security_policy_version".into(),
+            crate::safety::security::policy().version.clone().into(),
+        );
+    }
+    protocol::error_response(
+        request_id,
+        refusal_code(refusal.code),
+        &refusal.message,
+        (!map.is_empty()).then_some(map),
+    )
+    .into()
 }
 
 impl Session {
@@ -1498,6 +1534,8 @@ impl Session {
                     self.adopted_epoch = Some(epoch);
                 }
                 tracing::info!(tier = %constrained.tier, "diagnostic lease installed");
+                self.interlock
+                    .set_entitlement(constrained.tier, constrained.features.clone());
                 self.lease = constrained;
             }
             m::LeaseKind::Immo => {
@@ -1755,6 +1793,17 @@ impl Session {
                 self.tx.clone(),
             )));
             self.interlock.set_mode(r.safety_mode);
+            // A real vehicle: the immobilizer lease binds to this adapter now and
+            // to the car once the car itself reports the lease's VIN.
+            if let Some(immo) = self.immo_lease.clone() {
+                if let Err(refusal) = self.interlock.begin_immo(immo, None, adapter_id) {
+                    for t in &tasks {
+                        t.abort();
+                    }
+                    self.interlock.end_session();
+                    return refusal_response(rid, &refusal);
+                }
+            }
             self.conn = Some(Connected {
                 adapter_id: adapter_id.to_owned(),
                 bus,
@@ -1841,12 +1890,12 @@ impl Session {
         if let Some(immo) = self.immo_lease.clone() {
             if let Err(refusal) =
                 self.interlock
-                    .begin_immo(immo, &vin, immo::canonical_device_id(adapter_id))
+                    .begin_immo(immo, Some(&vin), immo::canonical_device_id(adapter_id))
             {
                 for t in &tasks {
                     t.abort();
                 }
-                return err(rid, refusal_code(refusal.code), &refusal.message);
+                return refusal_response(rid, &refusal);
             }
         }
         self.conn = Some(Connected {
@@ -1915,15 +1964,7 @@ impl Session {
                 type_: m::SafetyConfirmResponseType::SafetyConfirmResponse,
             }
             .into(),
-            Err(refusal) => {
-                let detail = refusal.retry_after.map(|d| {
-                    let mut map = serde_json::Map::new();
-                    map.insert("retry_after_ms".into(), (d.as_millis() as u64).into());
-                    map
-                });
-                protocol::error_response(rid, refusal_code(refusal.code), &refusal.message, detail)
-                    .into()
-            }
+            Err(refusal) => refusal_response(rid, &refusal),
         }
     }
 
@@ -2006,9 +2047,7 @@ impl Session {
                 }
                 .into()
             }
-            Err(DiagError::Refused(refusal)) => {
-                err(rid, refusal_code(refusal.code), &refusal.message)
-            }
+            Err(DiagError::Refused(refusal)) => refusal_response(rid, &refusal),
             Err(DiagError::Hal(HalError::Timeout(_))) => {
                 err(rid, ErrorCode::Timeout, "no reply from the ECU")
             }
