@@ -17,7 +17,7 @@ Prerequisites: Git, Docker, [just](https://just.systems), [rustup](https://rustu
 just bootstrap     # install all dependencies, create .env from .env.example
 just infra-gate    # start Postgres, Neo4j, Redis and S3 storage, then verify them
 just test          # every test suite
-just dev           # infrastructure + API (localhost:8000) + web app (localhost:3000)
+just dev           # infrastructure + API (localhost:8000) + web app (WEB_PORT, default 3000)
 just e2e           # web end-to-end tests (Playwright; no infrastructure needed)
 ```
 

@@ -31,10 +31,14 @@ infra-gate *args:
 # Start infrastructure, then the web app and API with live reload.
 # The root .env is exported so cloud-api Settings (webhook secret, price IDs,
 # signing key) are visible even though uvicorn's cwd is services/cloud-api.
+# WEB_PORT defaults to 3000 (dev origin / EDGE_ALLOWED_ORIGINS). Under Jarvis,
+# 3000 is reserved — override, e.g. WEB_PORT=5080 just dev, and extend
+# EDGE_ALLOWED_ORIGINS / PUBLIC_APP_URL to match.
 dev: infra-up
     #!/usr/bin/env bash
     set -euo pipefail
     ROOT="{{justfile_directory()}}"
+    WEB_PORT="${WEB_PORT:-3000}"
     if [[ -f "$ROOT/.env" ]]; then
       set -a
       # shellcheck disable=SC1091
@@ -43,7 +47,7 @@ dev: infra-up
     fi
     trap 'kill 0' EXIT
     (cd services/cloud-api && uv run uvicorn app.main:app --reload --port 8000) &
-    (cd apps/web && pnpm dev) &
+    (cd apps/web && pnpm exec next dev -p "$WEB_PORT") &
     wait
 
 # Regenerate Rust types, Zod validators and docs/protocol.md from packages/schemas (A-DX-3)

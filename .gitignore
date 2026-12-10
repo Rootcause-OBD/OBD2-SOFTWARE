@@ -29,3 +29,8 @@ __pycache__/
 
 # Dev email outbox (EMAIL_PROVIDER=file)
 .dev-mailbox/
+.jarvis/mailbox-pendientes.json
+.workspace/
+.jarvis/LIVE.md
+.jarvis/jv
+.jarvis/jv.cmd
