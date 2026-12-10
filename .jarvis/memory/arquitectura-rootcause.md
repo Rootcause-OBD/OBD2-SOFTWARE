@@ -3,18 +3,16 @@ titulo: Architecture map — edge, web, cloud, Jarvis HQ
 tags: [architecture, edge, web, cloud, jarvis, producto]
 categoria: producto
 creado: 2026-12-10
-actualizado: 2026-12-10
+actualizado: 2026-12-11
 estado: vigente
 ---
 
-Three runtime planes (do not mix secrets or DBs across them):
+Three runtime planes (do not mix secrets or DBs):
 
-1. **Edge** — `apps/edge-daemon`: vehicle adapters, safety interlock, local WebSocket. Starts in `SILENT`; gated writes need `ACTIVE_CONFIRMED` via `SafetyInterlock`.
-2. **Product app** — `apps/web` + `services/cloud-api` + `services/ai-worker`: technician UI, leases, sync, diagnosis, billing (ap-southeast-2 residency).
-3. **Jarvis HQ** — `tools/jarvis-cloudflare`: Cloudflare Worker `jarvis-rootcause` with D1 memory/knowledge, autonomous **brain**, skills/plugins registry. Hard-scoped to RootCause; never Workspace 002.
+1. **Edge** — HAL (SLCAN/STN/FTDI/SocketCAN/J2534 bridge), SafetyInterlock, SQLite WAL ring + audit, WS `:8765`, optional LAN TLS `:8766`.
+2. **Product** — Next.js ↔ FastAPI ↔ Celery; Timescale+pgvector, Neo4j, Redis, S3 traces; Stripe; AASRA gateways.
+3. **Jarvis HQ** — Cloudflare Worker only; see [[jarvis-hq-cloudflare]].
 
-Wire protocol source of truth: `packages/schemas/edge_ws.schema.json` (generated Rust/Zod). Safety list: `packages/schemas/safety_policy.json` only.
+Diagram: `docs/architecture.md`. Wire: [[protocolo-edge-ws]]. Safety token: [[safety-token-lifecycle]]. Cloud: [[cloud-api-rls-billing]].
 
-Docs: `docs/architecture.md`, `docs/protocol.md`, `docs/jarvis-project-access.md`.
-
-Related: [[stack-y-comandos]] · [[seguridad-edge-daemon]]
+Related: [[stack-y-comandos]] · [[seguridad-edge-daemon]] · [[monorepo-layout]]
