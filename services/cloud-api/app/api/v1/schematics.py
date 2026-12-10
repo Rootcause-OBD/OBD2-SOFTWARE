@@ -31,6 +31,7 @@ from app.services.billing import (
     schematic_pages_used,
 )
 from app.services.permissions import Permission, require_own_or
+from app.services.schematic_ingest import extract_page_texts, queue_ingest
 
 router = APIRouter(prefix="/api/v1/schematics", tags=["schematics"])
 
@@ -85,6 +86,7 @@ def _row_json(r: WiringSchematic) -> dict:
         "uploaded_by": str(r.uploaded_by) if r.uploaded_by else None,
         "id": str(r.id),
         "title": r.title,
+        "status": r.status,
         "vehicle_profile": r.vehicle_profile,
         "content_type": r.content_type,
         "size_bytes": r.size_bytes,
@@ -168,6 +170,14 @@ async def upload_schematic(
             ),
         )
     name = " ".join((title or file.filename or "Schematic").split())[:200] or "Schematic"
+    page_texts = extract_page_texts(data, content_type)
+    queued = queue_ingest(
+        tenant_id=principal.tenant_id,
+        schematic_id=schematic_id,
+        size_bytes=len(data),
+        pages=page_texts,
+    )
+    status_value = "PROCESSING" if queued else "UPLOADED"
     with tenant_session(principal.tenant_id) as session:
         row = WiringSchematic(
             id=schematic_id,
@@ -175,7 +185,7 @@ async def upload_schematic(
             title=name,
             s3_key=key,
             page_count=pages,
-            status="UPLOADED",
+            status=status_value,
             vehicle_profile=vehicle_profile.strip() or None,
             content_type=content_type,
             size_bytes=len(data),
@@ -188,6 +198,7 @@ async def upload_schematic(
         session.flush()
         session.refresh(row)
         out = _row_json(row)
+        out["ingest_queued"] = queued
     inc("schematic_uploaded")
     count("obd2_schematic_uploads_total")
     return {"schematic": out, "pages_used": used, "pages_limit": limit}

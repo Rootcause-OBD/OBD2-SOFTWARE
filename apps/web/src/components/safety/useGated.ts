@@ -28,7 +28,11 @@ export interface GatedResult {
 /** Policy tier for a request (safety_policy.json); null when not gated. */
 export function tierFor(req: DiagRequest): "A" | "B" | null {
   const b = bytesOf(req.payloadHex);
-  const rule = gatedRule(req.protocol, b[0], b.length > 1 ? b[1] & 0x7f : null);
+  // Match the daemon: only UDS masks suppressPosRspMsgIndicationBit (0x7F).
+  // KWP2000 keeps the raw sub-function (e.g. programming session 0x85).
+  const sub =
+    b.length > 1 ? (req.protocol === "UDS" ? b[1] & 0x7f : b[1]) : null;
+  const rule = gatedRule(req.protocol, b[0], sub);
   return rule ? rule.tier : null;
 }
 
@@ -40,14 +44,18 @@ export function useLiveReadings(): LiveReadings {
     return at === undefined ? null : Math.max(0, now - at);
   };
   const batteryPid = pids.get(0x42);
+  const adapterAge =
+    link?.batteryV != null && link.batterySeenAt != null
+      ? Math.max(0, now - link.batterySeenAt)
+      : null;
   return {
     speedKmh: pids.get(0x0d)?.value ?? null,
     rpm: pids.get(0x0c)?.value ?? null,
     batteryV: batteryPid?.value ?? link?.batteryV ?? null,
     speedAgeMs: age(0x0d),
     rpmAgeMs: age(0x0c),
-    // Adapter-reported voltage arrives with AdapterStatus and has no sample time.
-    batteryAgeMs: batteryPid ? age(0x42) : null,
+    // Prefer PID 0x42 age; otherwise age the last AdapterStatus battery sample.
+    batteryAgeMs: batteryPid ? age(0x42) : adapterAge,
   };
 }
 

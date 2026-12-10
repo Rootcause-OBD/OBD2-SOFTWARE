@@ -917,14 +917,18 @@ impl SafetyInterlock {
                         "gated request without a safety token",
                     ));
                 };
-                // Single use: the token is spent on presentation, whatever happens next.
-                let Some(record) = s.tokens.remove(token) else {
+                // Look up first: a binding mismatch keeps the token ISSUED until
+                // expiry (see docs/architecture.md). Expiry and a successful
+                // binding match spend it; precondition failures after a match
+                // also burn it (fail closed under a race).
+                let Some(record) = s.tokens.get(token).cloned() else {
                     return Err(Refusal::new(
                         RefusalCode::TokenInvalid,
                         "unknown or already used safety token",
                     ));
                 };
                 if Instant::now() > record.expires {
+                    s.tokens.remove(token);
                     return Err(Refusal::new(
                         RefusalCode::TokenInvalid,
                         "safety token expired",
@@ -936,6 +940,7 @@ impl SafetyInterlock {
                         "safety token was issued for a different request",
                     ));
                 }
+                s.tokens.remove(token);
             }
             Self::check_preconditions(&s, &rules)
         })();

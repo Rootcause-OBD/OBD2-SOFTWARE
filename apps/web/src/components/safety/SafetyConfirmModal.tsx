@@ -109,7 +109,7 @@ export function SafetyConfirmModal(props: SafetyConfirmProps) {
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !busy) {
+      if (e.key === "Escape") {
         e.preventDefault();
         stopHold();
         onCancel();
@@ -235,8 +235,8 @@ export function SafetyConfirmModal(props: SafetyConfirmProps) {
         ) : null}
 
         <div className="mt-5 flex flex-wrap items-center justify-end gap-2">
-          <Button variant="ghost" onClick={onCancel} disabled={busy}>
-            Cancel
+          <Button variant="ghost" onClick={onCancel}>
+            {busy ? "Cancel (abort)" : "Cancel"}
           </Button>
           <button
             ref={holdBtn}
@@ -269,12 +269,14 @@ export function SafetyConfirmModal(props: SafetyConfirmProps) {
               style={{ width: `${progress}%` }}
             />
             <span className="relative">
-              {busy ? "Working…" : progress > 0 ? "Keep holding…" : (props.confirmLabel ?? "Hold to confirm")}
+              {busy ? "Working… (Escape cancels)" : progress > 0 ? "Keep holding…" : (props.confirmLabel ?? "Hold to confirm")}
             </span>
           </button>
         </div>
         <p id={`${titleId}-hold`} className="mt-2 text-right text-xs text-faint">
-          Press and hold for 1.5 seconds (mouse, touch, or hold Space / Enter).
+          {busy
+            ? "Cancel or press Escape to close while the request runs; already-sent commands may still finish."
+            : "Press and hold for 1.5 seconds (mouse, touch, or hold Space / Enter)."}
         </p>
         <div role="progressbar" aria-label="Hold progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(progress)} className="sr-only" />
       </div>

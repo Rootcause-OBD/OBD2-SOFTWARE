@@ -325,6 +325,24 @@ Three fixes got it there:
 
 The signing jobs are skipped on pull requests, as designed: they run only for `v*` tags, once certificates exist.
 
+## Deep-review remediations (2026-12-10)
+
+Actioned from the module/feature + Bugbot/security deep pass:
+
+| Item | Status |
+| --- | --- |
+| Battery freshness UI ↔ daemon | Done: web uses `max_speed_age_ms` for battery; null age fails closed; adapter `batterySeenAt` tracked |
+| Safety modal stuck while busy | Done: Cancel + Escape remain available during `busy` |
+| Token binding mismatch burn | Done: interlock keeps ISSUED on binding mismatch; architecture diagram updated |
+| KWP tier masking in web `tierFor` | Done: only UDS masks `0x7F` |
+| Native BT classic write guard | Done: Kotlin `SendGuard` mirrors `sendGuard.ts` before SPP write |
+| Session key split + revoke | Done: optional `SESSION_SIGNING_*`; `users.token_version` + `POST /auth/logout` |
+| Schematic Celery enqueue | Done: upload extracts page text, queues `ai_worker.ingest_schematic`, status `PROCESSING` when Redis accepts |
+| Schematic → Neo4j upsert + READY | **Deferred**: worker sandbox blocks graph/DB egress by default; needs privileged drain + `AI_WORKER_ALLOWED_HOSTS` |
+| Interactive `WiringTopologyViewer` | **Deferred**: Copilot shows node IDs as text; no graph UI component yet |
+| Full D7 foreground recording | **Deferred**: AppState stop + partial CSV + buffer cap shipped as interim; Android foreground service still open |
+| Plan copy for clear-codes / recording | Done: LAN/workshop-PC wording; recording documents foreground-only interim |
+
 ## Repo sync (2026-12-03)
 
 Branch `fix/repo-sync-2026-12-03` merges three green, unmerged PRs and fixes CI.

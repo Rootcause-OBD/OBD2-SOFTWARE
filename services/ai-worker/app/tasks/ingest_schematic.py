@@ -12,14 +12,32 @@ log = logging.getLogger(__name__)
 
 @celery_app.task(name="ai_worker.ingest_schematic", time_limit=60 * 60, soft_time_limit=55 * 60)
 def ingest_schematic_task(
-    tenant_id: str, size_bytes: int, pages: list[str], request_id: str | None = None
+    tenant_id: str,
+    size_bytes: int,
+    pages: list[str],
+    request_id: str | None = None,
+    schematic_id: str | None = None,
 ) -> dict:
-    """``request_id`` is the API request that queued this, so logs join up (Task 5.2)."""
+    """``request_id`` is the API request that queued this, so logs join up (Task 5.2).
+
+    Neo4j upsert is deferred: the sandbox blocks graph egress unless
+    ``AI_WORKER_ALLOWED_HOSTS`` includes Neo4j. Callers should drain the Celery
+    result and write nodes / mark the schematic READY from a privileged job.
+    """
     result = run_schematic_pipeline(size_bytes=size_bytes, pages=pages)
     if result["failed_pages"]:
         log.warning(
             "schematic ingest: %d page(s) failed",
             len(result["failed_pages"]),
-            extra={"request_id": request_id, "tenant_id": tenant_id},
+            extra={
+                "request_id": request_id,
+                "tenant_id": tenant_id,
+                "schematic_id": schematic_id,
+            },
         )
-    return {"tenant_id": tenant_id, "request_id": request_id, **result}
+    return {
+        "tenant_id": tenant_id,
+        "request_id": request_id,
+        "schematic_id": schematic_id,
+        **result,
+    }

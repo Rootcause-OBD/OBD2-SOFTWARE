@@ -42,10 +42,10 @@ from app.services.identity import (
 from app.services.permissions import permission_list
 from app.services.signing import (
     SigningKeyError,
-    get_public_jwk,
     issue_edge_lease,
     issue_pairing_jwt,
     issue_session_jwt,
+    list_public_jwks,
 )
 
 router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
@@ -133,7 +133,7 @@ def _require_dev_login() -> None:
 @router.get("/jwks")
 def list_jwks() -> dict:
     try:
-        return {"keys": [get_public_jwk()]}
+        return {"keys": list_public_jwks()}
     except SigningKeyError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -265,9 +265,22 @@ def create_edge_pairing(req: PairingRequest, principal: RequirePrincipal) -> dic
     return issued
 
 
+def _token_version(user_id: UUID) -> int:
+    from sqlalchemy import text
+
+    with owner_engine().connect() as conn:
+        row = conn.execute(
+            text("SELECT token_version FROM users WHERE id = :id"),
+            {"id": str(user_id)},
+        ).first()
+    return int(row[0]) if row and row[0] is not None else 0
+
+
 def _issue(tenant_id: UUID, user_id: UUID) -> dict:
     try:
-        return issue_session_jwt(str(tenant_id), str(user_id))
+        return issue_session_jwt(
+            str(tenant_id), str(user_id), token_version=_token_version(user_id)
+        )
     except SigningKeyError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
@@ -500,6 +513,23 @@ def _ai_engine() -> dict:
         "model_configured": provider is not None,
         "model_label": provider.label if provider else None,
     }
+
+
+@router.post("/logout")
+def logout(principal: RequirePrincipal) -> dict:
+    """Invalidate every outstanding session JWT for this user (bumps token_version)."""
+    from sqlalchemy import text
+
+    with owner_engine().begin() as conn:
+        conn.execute(
+            text(
+                "UPDATE users SET token_version = COALESCE(token_version, 0) + 1 "
+                "WHERE id = CAST(:id AS uuid)"
+            ),
+            {"id": str(principal.user_id)},
+        )
+    inc("auth_logout")
+    return {"ok": True, "revoked": "all_sessions"}
 
 
 @router.get("/me")

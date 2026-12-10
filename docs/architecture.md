@@ -27,9 +27,10 @@ Status: Task 0.1 (scaffold). Diagrams come from the 2026-11-19 gstack plan revie
 
 ```
  NONE ──SafetyConfirmRequest (preconditions OK, lease OK)──▶ ISSUED(60 s, bound)
- ISSUED ──DiagCommandRequest w/ matching binding──▶ CONSUMED (single use)
+ ISSUED ──DiagCommandRequest w/ matching binding──▶ CONSUMED (single use; spent after bind match)
  ISSUED ──expiry / disconnect / mode→SILENT──▶ REVOKED
  ISSUED ──binding mismatch──▶ refused TOKEN_INVALID; token stays ISSUED until expiry
+ ISSUED ──expired token presented──▶ refused TOKEN_INVALID; token removed
  CONSUMED ──any reuse──▶ refused TOKEN_INVALID      [impossible: CONSUMED→ISSUED]
 ```
 

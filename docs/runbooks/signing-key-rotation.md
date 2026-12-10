@@ -2,6 +2,8 @@
 
 The API signs edge leases and pairing tokens with an Ed25519 key (`CLOUD_SIGNING_PRIVATE_KEY_HEX`, key ID `CLOUD_SIGNING_KID`). Daemons verify them against the public keys pinned in `apps/edge-daemon/src/auth/cloud_keys.rs`. Rotate yearly, and at once if the private key may have leaked.
 
+Cloud session JWTs (`aud=cloud-api`) may use a separate seed (`SESSION_SIGNING_PRIVATE_KEY_HEX` / `SESSION_SIGNING_KID`). When unset they fall back to the edge key. Prefer a dedicated session key in production so daemon-pinned lease keys can stay stable while sessions rotate. `POST /api/v1/auth/logout` bumps `users.token_version` and invalidates outstanding session tokens without rotating keys.
+
 Leases last at most 72 hours (12 hours for paid features), so the overlap only needs to cover one daemon release plus 72 hours.
 
 ## Planned rotation

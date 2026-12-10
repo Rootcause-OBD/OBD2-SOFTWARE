@@ -15,7 +15,7 @@ from uuid import UUID
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-from app.db.models import MembershipRole, SubscriptionTier, Tenant, TenantMembership
+from app.db.models import MembershipRole, SubscriptionTier, Tenant, TenantMembership, User
 from app.db.session import tenant_session
 from app.services.billing import effective_tier, maybe_expire_grace
 from app.services.signing import SigningKeyError, verify_session_jwt
@@ -58,6 +58,18 @@ def get_principal(
                     status_code=status.HTTP_401_UNAUTHORIZED, detail="Unknown tenant"
                 )
             maybe_expire_grace(session, tenant)
+            user = session.get(User, user_id)
+            if user is None:
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED, detail="Unknown user"
+                )
+            claimed_tv = int(claims.get("tv", 0))
+            current_tv = int(getattr(user, "token_version", 0) or 0)
+            if claimed_tv != current_tv:
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Session revoked",
+                )
             membership = session.get(TenantMembership, (tenant_id, user_id))
             if membership is None:
                 raise HTTPException(

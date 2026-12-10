@@ -52,7 +52,11 @@ export function checkCommand(raw: string): GuardResult {
   if (!/^([0-9A-F]{2})+$/.test(cmd)) return { ok: false, reason: "Not a valid request." };
   const service = Number.parseInt(cmd.slice(0, 2), 16);
   if (GATED_SERVICE_BYTES.has(service)) {
-    return { ok: false, reason: "That request changes the vehicle. Use the desktop app, which runs the safety checks first." };
+    return {
+      ok: false,
+      reason:
+        "That request changes the vehicle. Use a paired workshop PC (LAN), which runs the edge safety checks first.",
+    };
   }
   if (!obdShapeOk(cmd)) {
     return { ok: false, reason: `Request ${cmd} isn't a read the app allows.` };

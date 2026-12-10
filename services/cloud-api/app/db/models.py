@@ -111,6 +111,8 @@ class User(Base):
     # The identity provider's stable id (ID token iss + sub) for OIDC sign-in.
     oidc_issuer: Mapped[str | None] = mapped_column(Text)
     oidc_subject: Mapped[str | None] = mapped_column(Text)
+    # Bumped on logout / revoke-all; session JWTs carry matching ``tv``.
+    token_version: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = _created()
 
 
