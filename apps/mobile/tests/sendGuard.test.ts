@@ -33,7 +33,7 @@ describe("send guard (allow-list, D2)", () => {
   });
 
   it("refuses OBD clear codes (mode 04) and on-board control (mode 08)", () => {
-    expect(checkCommand("04")).toMatchObject({ ok: false, reason: expect.stringContaining("desktop app") });
+    expect(checkCommand("04")).toMatchObject({ ok: false, reason: expect.stringContaining("workshop PC") });
     expect(checkCommand("0801")).toMatchObject({ ok: false });
   });
 

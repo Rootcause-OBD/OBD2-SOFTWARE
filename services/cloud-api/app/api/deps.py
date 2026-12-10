@@ -60,9 +60,7 @@ def get_principal(
             maybe_expire_grace(session, tenant)
             user = session.get(User, user_id)
             if user is None:
-                raise HTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED, detail="Unknown user"
-                )
+                raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Unknown user")
             claimed_tv = int(claims.get("tv", 0))
             current_tv = int(getattr(user, "token_version", 0) or 0)
             if claimed_tv != current_tv:

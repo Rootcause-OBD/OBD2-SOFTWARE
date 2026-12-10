@@ -25,13 +25,9 @@ from app.services.plans import load_plans
 # Edge/lease/pairing key ID. Change it (with CLOUD_SIGNING_PRIVATE_KEY_HEX) when
 # rotating keys; see docs/runbooks/signing-key-rotation.md.
 PINNED_KID = os.environ.get("CLOUD_SIGNING_KID", "cloud-2026-11").strip() or "cloud-2026-11"
-# Session tokens may use a separate seed so device-trust keys can stay pinned in
-# the daemon while sessions rotate. Falls back to the edge key when unset.
-SESSION_KID = (
-    os.environ.get("SESSION_SIGNING_KID", "").strip()
-    or os.environ.get("CLOUD_SIGNING_KID", "cloud-2026-11").strip()
-    or "cloud-2026-11"
-)
+# Session tokens may use a separate seed (SESSION_SIGNING_PRIVATE_KEY_HEX) so
+# device-trust keys stay pinned in the daemon while sessions rotate. Without one,
+# sessions are signed by the edge key and carry its kid (see _session_kid()).
 DEFAULT_LEASE_TTL_S = 72 * 3600  # Community / read-only offline lease
 PAID_LEASE_TTL_S = 12 * 3600  # Paid features: shorter so cancel/downgrade bites sooner
 DEFAULT_PAIRING_TTL_S = 120  # 2-minute browser pairing token (<= 300s MAX_PAIRING_SECS)
@@ -70,8 +66,34 @@ def _edge_key_hex() -> str:
     return os.environ.get("CLOUD_SIGNING_PRIVATE_KEY_HEX", "").strip()
 
 
+def _dedicated_session_key_hex() -> str:
+    return os.environ.get("SESSION_SIGNING_PRIVATE_KEY_HEX", "").strip()
+
+
 def _session_key_hex() -> str:
-    return os.environ.get("SESSION_SIGNING_PRIVATE_KEY_HEX", "").strip() or _edge_key_hex()
+    return _dedicated_session_key_hex() or _edge_key_hex()
+
+
+def _session_kid() -> str:
+    """The kid on session tokens, resolved at call time.
+
+    Without a dedicated session key, sessions are signed by the edge key, so they
+    carry the edge kid (``PINNED_KID``); keeping a second copy of that name would
+    drift on rotation. A dedicated key must have its own kid: two different keys
+    under one kid make the JWKS ambiguous, so that is a configuration error.
+    """
+    if not _dedicated_session_key_hex():
+        return PINNED_KID
+    kid = os.environ.get("SESSION_SIGNING_KID", "").strip()
+    if not kid:
+        raise SigningKeyError(
+            "SESSION_SIGNING_KID must be set when SESSION_SIGNING_PRIVATE_KEY_HEX is"
+        )
+    if kid == PINNED_KID:
+        raise SigningKeyError(
+            "SESSION_SIGNING_KID must differ from the edge key's CLOUD_SIGNING_KID"
+        )
+    return kid
 
 
 def has_signing_key() -> bool:
@@ -95,9 +117,7 @@ def _load_private_key(key_hex: str, env_name: str):
     except ValueError as exc:
         raise SigningKeyError(f"{env_name} is not valid hex") from exc
     if len(seed) != 32:
-        raise SigningKeyError(
-            f"{env_name} must be 32 bytes (64 hex chars), got {len(seed)}"
-        )
+        raise SigningKeyError(f"{env_name} must be 32 bytes (64 hex chars), got {len(seed)}")
     return Ed25519PrivateKey.from_private_bytes(seed)
 
 
@@ -108,10 +128,9 @@ def _load_ed25519_private_key():
 
 def _load_session_private_key():
     """Cloud API session key (optional separate seed; falls back to the edge key)."""
-    dedicated = os.environ.get("SESSION_SIGNING_PRIVATE_KEY_HEX", "").strip()
     env_name = (
         "SESSION_SIGNING_PRIVATE_KEY_HEX"
-        if dedicated
+        if _dedicated_session_key_hex()
         else "CLOUD_SIGNING_PRIVATE_KEY_HEX"
     )
     return _load_private_key(_session_key_hex(), env_name)
@@ -137,11 +156,10 @@ def get_public_jwk() -> dict[str, Any]:
 
 
 def list_public_jwks() -> list[dict[str, Any]]:
-    """JWKS for edge + session keys (deduped when they share a seed/kid)."""
+    """JWKS: the edge key, plus the session key when it is a separate key."""
     keys = [get_public_jwk()]
-    session = _jwk_for(_load_session_private_key(), SESSION_KID)
-    if session["kid"] != keys[0]["kid"] or session["x"] != keys[0]["x"]:
-        keys.append(session)
+    if _dedicated_session_key_hex():
+        keys.append(_jwk_for(_load_session_private_key(), _session_kid()))
     return keys
 
 
@@ -358,7 +376,7 @@ def issue_session_jwt(
         "exp": now + effective_ttl,
     }
     token = _sign_payload(
-        {"alg": "EdDSA", "typ": "JWT", "kid": SESSION_KID}, payload, session=True
+        {"alg": "EdDSA", "typ": "JWT", "kid": _session_kid()}, payload, session=True
     )
     return {"access_token": token, "token_type": "bearer", "expires_at": payload["exp"]}
 
@@ -380,8 +398,9 @@ def verify_session_jwt(token: str) -> dict[str, Any]:
         raise SigningKeyError("malformed session token") from exc
     if header.get("alg") != "EdDSA":
         raise SigningKeyError("unsupported session token algorithm")
-    kid = header.get("kid")
-    if kid not in (None, SESSION_KID, PINNED_KID):
+    # Only the current session key's kid: every issued session token names it,
+    # and a token labelled for another key can't verify against this one anyway.
+    if header.get("kid") != _session_kid():
         raise SigningKeyError("unknown session token kid")
     pub = _load_session_private_key().public_key()
     assert isinstance(pub, Ed25519PublicKey)
