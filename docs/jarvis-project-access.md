@@ -14,6 +14,8 @@ There are **two** Jarvis surfaces — do not conflate them:
 - When JARVIS drafts an exact edit, review the proposal in the same chat. With the Workspace 001 laptop connected, **Test on laptop** runs the supported isolated checks. **Approve & open PR** is separate and does not merge or deploy your change.
 - Do not dispatch the old production deployment workflow while the repository’s Wrangler entry point differs from the active Worker. Reconcile the tested source with the active Workspace 001 bundle and verify the existing bindings, laptop and workflow routes before promotion.
 
-**Local Workspace first open:** add this checkout as a project in Jarvis Workspace; Memory auto-loads `.jarvis/memory/`. Enable HQ brain separately under HQ → Settings (`brainEnabled`) after the Worker is up.
+**Local Workspace first open:** add this checkout as a project in Jarvis Workspace; Memory auto-loads `.jarvis/memory/`. Enable HQ brain separately under HQ Settings (`brainEnabled`) after the Worker is up.
+
+**Role and standing orders:** [`docs/jarvis-role.md`](jarvis-role.md) — paste the Standing orders block into new agent panes.
 
 See the [project guide](../tools/jarvis-cloudflare/README.md) and [laptop setup](../tools/jarvis-cloudflare/WORKSTATION.md).
