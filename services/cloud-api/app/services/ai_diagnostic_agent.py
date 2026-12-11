@@ -19,7 +19,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from app.services.embeddings import EMBEDDING_MODEL, embed_canonical_text
+from app.services.embeddings import EMBEDDING_MODEL
 from app.services.llm import LlmError, LlmProvider
 from app.services.vehicle_registry import get_vehicle_platform
 
@@ -113,9 +113,6 @@ def diagnose_session(
     nodes = shared_graph_nodes or platform["shared_nodes"]
     dtcs = normalize_diagnostic_codes(dtcs)
     cases = (matched_cases or []) if dtcs else []
-    if dtcs:
-        canonical = f"session={session_id} profile={vehicle_profile} dtcs={','.join(sorted(dtcs))}"
-        _embedding = embed_canonical_text(canonical)
 
     ranked = []
     for code in dtcs:
