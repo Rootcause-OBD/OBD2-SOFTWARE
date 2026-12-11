@@ -267,7 +267,7 @@ Open:
 - Signing: create the `release` environment (required reviewers) and add its four secrets; the signing jobs have not run yet.
 - Before pinning a production cloud key: a code-paired session gets the machine lease and any machine immobilizer lease (`leases_for`), and neither installer sets `EDGE_DEVICE_ID`, so device-bound leases are not checked against the machine.
 - Windows: MSI repair or upgrade rewrites the allowed origins (Linux keeps a local edit); CI builds share version 0.1.0, so installing a newer CI build beside an older one leaves two products; the J2534 bridge loads vendor DLLs as the service account, which still holds SeImpersonate.
-- Linux: the package assumes a `dialout` group (Arch uses `uucp`).
+- ~~Linux: the package assumes a `dialout` group (Arch uses `uucp`).~~ Fixed 2026-12-11: `install.sh` uses `dialout`, else `uucp` (or `OBD2_SERIAL_GROUP`), for the sysusers membership, the unit's `SupplementaryGroups` and the udev rules, and refuses to install when neither exists. Only the Ubuntu path runs in CI.
 - Stopping or upgrading the service ends a live session without returning control to the ECU first; another local user can bind port 8765 while the service is stopped.
 
 ## Whole-site debug pass (2026-11-28)
