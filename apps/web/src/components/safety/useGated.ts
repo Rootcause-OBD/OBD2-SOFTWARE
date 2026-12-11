@@ -6,7 +6,7 @@ import { useAuth } from "@/context/auth";
 import { useEdge, type DiagRequest } from "@/context/edge";
 import { EdgeRequestError } from "@/lib/edge-client";
 import { gatedRule } from "@/lib/edge-protocol";
-import { ensureSyncSession, syncBatch, type AuditRow } from "@/lib/job-sync";
+import { ensureSyncSession, syncBatch, type AuditDraft } from "@/lib/job-sync";
 import { bytesOf, hexId, nrcText } from "@obd2/core/diag";
 import type { Job } from "@/lib/api";
 import type { DiagCommandResponse, SafetyConfirmResponse } from "@/types/edge-protocol";
@@ -69,7 +69,7 @@ export function useGatedRunner(job: Job | null) {
   const { token } = useAuth();
 
   const record = useCallback(
-    async (rows: AuditRow[]) => {
+    async (rows: AuditDraft[]) => {
       if (!job || !token || !rows.length || job.status !== "OPEN") return;
       try {
         const sid = await ensureSyncSession(job, token, edge.snapshot.hello?.session_id ?? null);
@@ -84,7 +84,7 @@ export function useGatedRunner(job: Job | null) {
   const run = useCallback(
     async (steps: GatedStep[], ack: string): Promise<GatedResult[]> => {
       const results: GatedResult[] = [];
-      const audit: AuditRow[] = [];
+      const audit: AuditDraft[] = [];
       for (const step of steps) {
         const tier = tierFor(step) ?? "A";
         const service = `${step.protocol} 0x${step.payloadHex.slice(0, 2)}`;
@@ -102,7 +102,6 @@ export function useGatedRunner(job: Job | null) {
             message: ok ? "Done." : nrcText(response.nrc?.code ?? 0x10, response.nrc?.name),
           });
           audit.push({
-            seq: Date.now() * 10 + audit.length,
             at: new Date().toISOString(),
             ecu,
             service,
@@ -117,7 +116,6 @@ export function useGatedRunner(job: Job | null) {
           const message = err ? `${err.message} (${err.code}) ${err.hint}` : String(e);
           results.push({ step, ok: false, response: null, grant, message });
           audit.push({
-            seq: Date.now() * 10 + audit.length,
             at: new Date().toISOString(),
             ecu,
             service,

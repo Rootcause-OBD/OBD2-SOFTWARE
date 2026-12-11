@@ -218,7 +218,7 @@ Open:
 - Schedule `drain-can-traces` (every few minutes, owner database role) with the Task 5.2 jobs.
 - The daemon does not send `can_frames` yet. When it does, a batch rebuilt after a lost ack must keep its `batch_id`; a new id stores the same frames (and telemetry, as before this change) twice.
 - CAN trace objects are never deleted: no tier retention, and deleting a tenant or session drops the outbox rows but leaves the S3 objects. Add a lifecycle or delete path with the retention work.
-- The web recorder's audit `seq` (`Date.now()*10 + audit.length`) can collide across tabs; a collision is now a 409 instead of a lost record, but the client should use a per-session counter.
+- ~~The web recorder's audit `seq` can collide across tabs.~~ Fixed 2026-12-11: `syncBatch` stamps seqs from a high-water mark shared by every tab under a Web Lock (time-ordered, unique per origin), and on the server's seq-conflict 409 (nothing stored) re-stamps and resends, so a collision with another device is repaired rather than lost (`apps/web/tests/job-sync.test.ts`).
 
 ## Task 4.1 gate verification (2026-11-27)
 
