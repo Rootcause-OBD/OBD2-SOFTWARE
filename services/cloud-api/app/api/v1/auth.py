@@ -167,12 +167,9 @@ def create_dev_session(req: DevSessionRequest) -> dict:
             )
     except IntegrityError as exc:
         raise HTTPException(status_code=409, detail="Could not create dev session") from exc
-    try:
-        token = issue_session_jwt(str(tenant_id), str(user_id))
-    except SigningKeyError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
-        ) from exc
+    # Through _issue: an existing user's token_version must be carried, or a
+    # dev session after a sign-out would be born revoked.
+    token = _issue(tenant_id, user_id)
     inc("auth_dev_session_issued")
     return {
         **token,

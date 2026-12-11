@@ -348,3 +348,58 @@ def test_unknown_vehicle_profile_falls_back_to_generic_obd():
     assert generic["make"].startswith("Universal OBD-II")
     assert get_vehicle_platform(None)["make"] == generic["make"]
     assert get_vehicle_platform(GENERIC_PROFILE)["make"] == generic["make"]
+
+
+# --- sign-out revokes every session (users.token_version, migration 017) -------
+
+
+def _require_token_version() -> None:
+    from app.config import get_settings
+
+    _require_db()
+    engine = create_engine(get_settings().database_url)
+    try:
+        with engine.connect() as c:
+            c.execute(text("SELECT token_version FROM users LIMIT 0"))
+    except Exception:  # noqa: BLE001
+        pytest.skip("needs Postgres migrated to 017")
+    finally:
+        engine.dispose()
+
+
+def test_logout_revokes_every_session_and_sign_in_still_works(client):
+    _require_token_version()
+    email, first = _signup(client)
+    second = client.post("/api/v1/auth/login", json={"email": email, "password": PASSWORD})
+    assert second.status_code == 200, second.text
+    a, b = first["access_token"], second.json()["access_token"]
+    assert client.get("/api/v1/auth/me", headers=_auth(a)).status_code == 200
+
+    out = client.post("/api/v1/auth/logout", headers=_auth(a))
+    assert out.status_code == 200, out.text
+    # Both outstanding tokens are dead, not just the one that signed out.
+    for token in (a, b):
+        res = client.get("/api/v1/auth/me", headers=_auth(token))
+        assert res.status_code == 401, res.text
+
+    again = client.post("/api/v1/auth/login", json={"email": email, "password": PASSWORD})
+    assert again.status_code == 200, again.text
+    fresh = again.json()["access_token"]
+    assert client.get("/api/v1/auth/me", headers=_auth(fresh)).status_code == 200
+
+
+def test_dev_session_after_logout_is_not_born_revoked(client, monkeypatch):
+    _require_token_version()
+    monkeypatch.setenv("AUTH_ALLOW_DEV_LOGIN", "true")
+    email = f"dev-{uuid.uuid4().hex[:10]}@example.com"
+    first = client.post("/api/v1/auth/dev-session", json={"email": email})
+    if first.status_code == 403:
+        pytest.skip("dev login disabled in this configuration")
+    assert first.status_code == 200, first.text
+    token = first.json()["access_token"]
+    assert client.post("/api/v1/auth/logout", headers=_auth(token)).status_code == 200
+
+    fresh = client.post("/api/v1/auth/dev-session", json={"email": email})
+    assert fresh.status_code == 200, fresh.text
+    res = client.get("/api/v1/auth/me", headers=_auth(fresh.json()["access_token"]))
+    assert res.status_code == 200, res.text

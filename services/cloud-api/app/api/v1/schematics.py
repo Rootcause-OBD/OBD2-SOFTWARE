@@ -31,7 +31,6 @@ from app.services.billing import (
     schematic_pages_used,
 )
 from app.services.permissions import Permission, require_own_or
-from app.services.schematic_ingest import extract_page_texts, queue_ingest
 
 router = APIRouter(prefix="/api/v1/schematics", tags=["schematics"])
 
@@ -170,14 +169,10 @@ async def upload_schematic(
             ),
         )
     name = " ".join((title or file.filename or "Schematic").split())[:200] or "Schematic"
-    page_texts = extract_page_texts(data, content_type)
-    queued = queue_ingest(
-        tenant_id=principal.tenant_id,
-        schematic_id=schematic_id,
-        size_bytes=len(data),
-        pages=page_texts,
-    )
-    status_value = "PROCESSING" if queued else "UPLOADED"
+    # Stored only: the schematic -> graph pipeline is not connected yet (ADR-B in
+    # docs/reviews/2026-11-29-architecture-audit.md). Untrusted PDFs are parsed
+    # only in the sandboxed ai-worker (A-ENG-8), never in this process, and a
+    # row is never marked PROCESSING without something that will finish it.
     with tenant_session(principal.tenant_id) as session:
         row = WiringSchematic(
             id=schematic_id,
@@ -185,7 +180,7 @@ async def upload_schematic(
             title=name,
             s3_key=key,
             page_count=pages,
-            status=status_value,
+            status="UPLOADED",
             vehicle_profile=vehicle_profile.strip() or None,
             content_type=content_type,
             size_bytes=len(data),
@@ -198,7 +193,6 @@ async def upload_schematic(
         session.flush()
         session.refresh(row)
         out = _row_json(row)
-        out["ingest_queued"] = queued
     inc("schematic_uploaded")
     count("obd2_schematic_uploads_total")
     return {"schematic": out, "pages_used": used, "pages_limit": limit}

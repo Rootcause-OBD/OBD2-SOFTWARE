@@ -336,8 +336,8 @@ Actioned from the module/feature + Bugbot/security deep pass:
 | Token binding mismatch burn | Done: interlock keeps ISSUED on binding mismatch; architecture diagram updated |
 | KWP tier masking in web `tierFor` | Done: only UDS masks `0x7F` |
 | Native BT classic write guard | Done: Kotlin `SendGuard` mirrors `sendGuard.ts` before SPP write |
-| Session key split + revoke | Done: optional `SESSION_SIGNING_*`; `users.token_version` + `POST /auth/logout` |
-| Schematic Celery enqueue | Done: upload extracts page text, queues `ai_worker.ingest_schematic`, status `PROCESSING` when Redis accepts |
+| Session key split + revoke | Done: optional `SESSION_SIGNING_*` (a dedicated key needs its own `SESSION_SIGNING_KID`, fixed 2026-12-11); `users.token_version` + `POST /auth/logout`. 2026-12-11: dev sessions now carry the token version (they were born revoked after a sign-out); revoke and key-split tests added |
+| Schematic Celery enqueue | **Reverted 2026-12-11**: it never ran (`celery` isn't a cloud-api dependency, so the import failed inside a catch-all and nothing was queued), it parsed untrusted PDFs in the API request (against A-ENG-8), and nothing would ever have moved a row out of `PROCESSING`. Uploads are stored as `UPLOADED`; the pipeline waits on ADR-B |
 | Schematic → Neo4j upsert + READY | **Deferred**: worker sandbox blocks graph/DB egress by default; needs privileged drain + `AI_WORKER_ALLOWED_HOSTS` |
 | Interactive `WiringTopologyViewer` | **Deferred**: Copilot shows node IDs as text; no graph UI component yet |
 | Full D7 foreground recording | **Deferred**: AppState stop + partial CSV + buffer cap shipped as interim; Android foreground service still open |
