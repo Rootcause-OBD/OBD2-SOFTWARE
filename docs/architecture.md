@@ -1,27 +1,33 @@
 # Architecture
 
-Status: Task 0.1 (scaffold). Diagrams come from the 2026-11-19 gstack plan review and describe the target system; components are filled in task by task.
+Status: as built on `main`, 2026-12-11. Build progress and open gates are in [`status.md`](status.md). Dashed parts are designed but not connected.
 
 ## System
 
 ```
- Workshop PC                                         AWS ap-southeast-2
- ┌──────────────────────────────────────────┐       ┌──────────────────────────────────┐
- │ Browser (Next.js app)                    │ HTTPS │ cloud-api (FastAPI)              │
- │   edge-client ──ws://127.0.0.1:8765──┐   │──────▶│  auth: lease + pairing (Ed25519) │
- └──────────────────────────────────────┼───┘       │  sessions/sync ─▶ TimescaleDB    │
- ┌──────────────────────────────────────▼───┐       │                 └▶ S3 (traces)    │
- │ edge-daemon (Rust service)               │       │  diagnose ─▶ pgvector · Neo4j ─▶ LLM
- │  ws server ─ pairing ─ lease verifier    │──sync▶│  billing (Stripe webhook)        │
- │  SafetyInterlock ◀── safety_policy.json  │       │  gateways (AASRA, AutoAuth)      │
- │  DiagTransport: ISO-TP │ K-line │ ELM    │       └──────────────┬───────────────────┘
- │  HAL: SLCAN STN FTDI SocketCAN ──┐       │                      │ Celery
- │  j2534-bridge (32-bit process) ◀─┘       │               ┌──────▼──────────┐
- │  SQLite WAL ring buffer + audit log      │               │ ai-worker       │
- └───────────────┬──────────────────────────┘               │ schematic ingest│
-                 │ OBD-II / K-line / CAN                     └─────────────────┘
-               Vehicle
+ Workshop PC                                          Cloud (target: AWS ap-southeast-2)
+ ┌──────────────────────────────────────────┐        ┌──────────────────────────────────────┐
+ │ Browser: Next.js app                     │ HTTPS  │ cloud-api (FastAPI)                  │
+ │   edge-client ─ws://127.0.0.1:8765─┐     │───────▶│  auth: sessions, OIDC, logout/revoke │
+ └────────────────────────────────────┼─────┘ bearer │  leases + pairing (Ed25519, pinned)  │
+ ┌────────────────────────────────────▼─────┐        │  sessions/sync ─▶ TimescaleDB        │
+ │ edge-daemon (Rust service)               │        │                └▶ S3 (CAN traces)    │
+ │  ws server · pairing · lease verifier    │        │  diagnose: rules + pgvector cases    │
+ │  SafetyInterlock ◀─ safety_policy.json   │        │            + LLM (fallback to rules) │
+ │  DiagTransport: ISO-TP │ K-line │ ELM    │        │  billing (Stripe) · AASRA · immo     │
+ │  HAL: SLCAN STN FTDI SocketCAN J2534 ─┐  │        │  schematics: stored in S3 only       │
+ │  j2534-bridge (32-bit process) ◀──────┘  │        └──────────────────────────────────────┘
+ │  SQLite ring buffer + audit log (JSONL)  │          ┆ not connected (ADR-B, status.md):
+ │  opt-in LAN TLS listener :8766 ──────────┼──┐       ┆ ai-worker (Celery) schematic → graph,
+ └──────────────┬───────────────────────────┘  │       ┆ Neo4j topology in diagnosis
+                │ OBD-II / K-line / CAN        │
+              Vehicle                          │ pinned TLS (QR pairing)
+                                               │
+ Android app (Expo, apps/mobile) ──────────────┘ relay: vehicle changes go through the PC's interlock
+   └─ Bluetooth ELM327: read-only, allow-list send guard (JS + native), no gated services
 ```
+
+The browser's sync batches (telemetry and the gated-action audit) go to `sessions/sync`. The daemon itself doesn't send CAN frames to the cloud yet.
 
 ## Safety token lifecycle
 
@@ -36,7 +42,7 @@ Status: Task 0.1 (scaffold). Diagrams come from the 2026-11-19 gstack plan revie
 
 ## Deployment target
 
-Production runs in AWS ap-southeast-2. The cloud API refuses to start in any other region while `DATA_RESIDENCY_ENFORCE=true` (`services/cloud-api/app/config.py`).
+Production runs in AWS ap-southeast-2. The cloud API refuses to start in any other region while `DATA_RESIDENCY_ENFORCE=true` (`services/cloud-api/app/config.py`). Nothing deploys there yet: there are no container images or infrastructure-as-code for `cloud-api`, `ai-worker` or `web` (architecture audit finding 4).
 
 ## Decisions made in Task 0.1
 
