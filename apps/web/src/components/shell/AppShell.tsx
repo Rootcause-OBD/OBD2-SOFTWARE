@@ -203,14 +203,18 @@ function LeaseChip() {
 function SafetyBadge() {
   const { link } = useEdge();
   if (!link || link.state !== "CONNECTED") return null;
-  return link.safetyMode === "ACTIVE_CONFIRMED" ? (
-    <Badge tone="warn" className="hidden sm:inline-flex">
-      Active (confirmed)
-    </Badge>
-  ) : (
-    <Badge tone="ok" className="hidden sm:inline-flex">
-      Silent (read-only)
-    </Badge>
+  // Always shown, phones included: whether the session can change the vehicle
+  // matters most there. The short label keeps the top bar inside a phone screen
+  // (Badge's own inline-flex beats a "hidden" class, so it can't be hidden).
+  const active = link.safetyMode === "ACTIVE_CONFIRMED";
+  const full = active ? "Active (confirmed)" : "Silent (read-only)";
+  return (
+    <span title={`Safety mode: ${full}`} aria-label={`Safety mode: ${full}`} role="status">
+      <Badge tone={active ? "warn" : "ok"}>
+        <span aria-hidden="true" className="sm:hidden">{active ? "Active" : "Silent"}</span>
+        <span aria-hidden="true" className="hidden sm:inline">{full}</span>
+      </Badge>
+    </span>
   );
 }
 
