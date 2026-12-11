@@ -921,20 +921,22 @@ impl SafetyInterlock {
                 // expiry (see docs/architecture.md). Expiry and a successful
                 // binding match spend it; precondition failures after a match
                 // also burn it (fail closed under a race).
-                let Some(record) = s.tokens.get(token).cloned() else {
+                let Some(record) = s.tokens.get(token) else {
                     return Err(Refusal::new(
                         RefusalCode::TokenInvalid,
                         "unknown or already used safety token",
                     ));
                 };
-                if Instant::now() > record.expires {
+                let expired = Instant::now() > record.expires;
+                let bound_here = record.binding == req.binding(&self.session_id);
+                if expired {
                     s.tokens.remove(token);
                     return Err(Refusal::new(
                         RefusalCode::TokenInvalid,
                         "safety token expired",
                     ));
                 }
-                if record.binding != req.binding(&self.session_id) {
+                if !bound_here {
                     return Err(Refusal::new(
                         RefusalCode::TokenInvalid,
                         "safety token was issued for a different request",
@@ -1162,7 +1164,29 @@ mod tests {
                 RefusalCode::TokenInvalid,
                 "{other:?}"
             );
+            // A mismatch leaves the token ISSUED for its own request (see
+            // docs/architecture.md), and it is still single use there.
+            assert!(
+                lock.check(&req(IO), Some(&grant.token)).is_ok(),
+                "{other:?}"
+            );
+            assert_eq!(
+                lock.check(&req(IO), Some(&grant.token)).unwrap_err().code,
+                RefusalCode::TokenInvalid
+            );
         }
+        // A matched token whose preconditions fail is spent (fail closed).
+        let grant = lock.issue_token(&req(IO), "ack").unwrap();
+        lock.update_speed(5.0);
+        assert_eq!(
+            lock.check(&req(IO), Some(&grant.token)).unwrap_err().code,
+            RefusalCode::SafetyBlocked
+        );
+        lock.update_speed(0.0);
+        assert_eq!(
+            lock.check(&req(IO), Some(&grant.token)).unwrap_err().code,
+            RefusalCode::TokenInvalid
+        );
         let other_session = SafetyInterlock::new("sess-2", Arc::new(MemoryAudit::default()));
         other_session.set_mode(SafetyMode::ActiveConfirmed);
         other_session.update_speed(0.0);
