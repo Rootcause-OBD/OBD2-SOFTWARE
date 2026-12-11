@@ -60,3 +60,13 @@ def test_real_codes_still_reach_rules(monkeypatch):
     monkeypatch.setattr(embeddings, "embed_canonical_text", forbidden)
     result = agent.diagnose_session("scan", ["p0171", "P0000", "P0171"])
     assert [cause["dtc"] for cause in result["ranked_causes"]] == ["P0171"]
+
+
+def test_reported_embedding_model_is_the_configured_one(monkeypatch):
+    monkeypatch.delenv("EMBEDDING_BACKEND_URL", raising=False)
+    result = agent.diagnose_session("scan", ["P0171"])
+    assert result["embedding_model"] == embeddings.FALLBACK_EMBEDDING_MODEL
+    monkeypatch.setenv("EMBEDDING_BACKEND_URL", "https://embed.ap-southeast-2.example")
+    monkeypatch.setenv("EMBEDDING_MODEL", "bge-small-en-v1.5-ap-se-2")
+    result = agent.diagnose_session("scan", ["P0171"])
+    assert result["embedding_model"] == "bge-small-en-v1.5-ap-se-2"
