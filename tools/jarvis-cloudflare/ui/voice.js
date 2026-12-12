@@ -59,8 +59,6 @@ export function createVoiceAssistant({ send, toast, onState, onReplies, onTransc
   let speaking = false;
   let mode = '';
   let armedUntil = 0;
-  /** While > now, armed follow-ups without an explicit “Jarvis” phrase are ignored (TTS echo / same-event leftovers). */
-  let ignoreArmedUntil = 0;
   let restartTimer;
   let armTimer;
   let speechTimer;
@@ -245,31 +243,31 @@ export function createVoiceAssistant({ send, toast, onState, onReplies, onTransc
         onTranscript(Array.from(event.results).map(r => r[0].transcript).join(' '));
         return;
       }
+      // After a wake-only barge-in during TTS, skip bare armed text only for the
+      // rest of THIS onresult batch (delayed leftovers from interrupted speech).
+      // Later onresult callbacks are real follow-ups. Explicit “Jarvis …” always matches.
+      let suppressBareArmed = false;
       for (let i = event.resultIndex; i < event.results.length; i++) {
         const result = event.results[i];
         if (!result.isFinal) continue;
         const wasSpeaking = speaking;
-        // After a wake-only barge-in, ignore bare armed text briefly so leftover
-        // TTS / same-batch finals are not sent as the follow-up command. Explicit
-        // “Jarvis …” phrases still match via wakeCommand's regex path.
-        const allowArmed = Date.now() >= ignoreArmedUntil;
-        const heard = wakeCommand(result[0].transcript, armedUntil > Date.now() && allowArmed);
+        const heard = wakeCommand(
+          result[0].transcript,
+          armedUntil > Date.now() && !suppressBareArmed,
+        );
         if (!heard.wake) continue;
         if (!heard.command) {
           // Wake word alone: stop TTS if needed, arm for the follow-up, keep THIS
           // recognition session (do not schedule()/restart — that aborts listening).
           if (speaking) stopSpeech();
           armedUntil = Date.now() + 8000;
-          ignoreArmedUntil = Date.now() + (wasSpeaking ? 800 : 0);
           clearTimeout(armTimer);
           armTimer = setTimeout(() => { armedUntil = 0; idle(); }, 8000);
           update('Listening for command…');
-          // Stop processing further finals in THIS event — they may be delayed
-          // leftovers from the same recognition batch / interrupted TTS.
-          break;
+          if (wasSpeaking) suppressBareArmed = true;
+          continue;
         }
         armedUntil = 0;
-        ignoreArmedUntil = 0;
         clearTimeout(armTimer);
         // Barge-in: a wake command cancels any in-flight TTS before chat send.
         stopSpeech();
