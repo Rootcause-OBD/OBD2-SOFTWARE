@@ -59,6 +59,8 @@ export function createVoiceAssistant({ send, toast, onState, onReplies, onTransc
   let speaking = false;
   let mode = '';
   let armedUntil = 0;
+  /** While > now, armed follow-ups without an explicit “Jarvis” phrase are ignored (TTS echo / same-event leftovers). */
+  let ignoreArmedUntil = 0;
   let restartTimer;
   let armTimer;
   let speechTimer;
@@ -246,19 +248,28 @@ export function createVoiceAssistant({ send, toast, onState, onReplies, onTransc
       for (let i = event.resultIndex; i < event.results.length; i++) {
         const result = event.results[i];
         if (!result.isFinal) continue;
-        const heard = wakeCommand(result[0].transcript, armedUntil > Date.now());
+        const wasSpeaking = speaking;
+        // After a wake-only barge-in, ignore bare armed text briefly so leftover
+        // TTS / same-batch finals are not sent as the follow-up command. Explicit
+        // “Jarvis …” phrases still match via wakeCommand's regex path.
+        const allowArmed = Date.now() >= ignoreArmedUntil;
+        const heard = wakeCommand(result[0].transcript, armedUntil > Date.now() && allowArmed);
         if (!heard.wake) continue;
         if (!heard.command) {
           // Wake word alone: stop TTS if needed, arm for the follow-up, keep THIS
           // recognition session (do not schedule()/restart — that aborts listening).
           if (speaking) stopSpeech();
           armedUntil = Date.now() + 8000;
+          ignoreArmedUntil = Date.now() + (wasSpeaking ? 800 : 0);
           clearTimeout(armTimer);
           armTimer = setTimeout(() => { armedUntil = 0; idle(); }, 8000);
           update('Listening for command…');
-          continue;
+          // Stop processing further finals in THIS event — they may be delayed
+          // leftovers from the same recognition batch / interrupted TTS.
+          break;
         }
         armedUntil = 0;
+        ignoreArmedUntil = 0;
         clearTimeout(armTimer);
         // Barge-in: a wake command cancels any in-flight TTS before chat send.
         stopSpeech();
