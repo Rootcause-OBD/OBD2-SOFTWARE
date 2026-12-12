@@ -21,14 +21,33 @@ export function chooseVoice(voices, uri = '') {
     || null;
 }
 
+/** Default local plotspace cockpit URL (Workspace), not HQ. */
+export const DEFAULT_WORKSPACE_VOICE_URL = 'http://127.0.0.1:3000/workspace';
+
+/** Normalize an owner-supplied Workspace URL for deep-links (http/https only). */
+export function workspaceVoiceUrl(raw, fallback = DEFAULT_WORKSPACE_VOICE_URL) {
+  const text = String(raw || '').trim() || fallback;
+  try {
+    const u = new URL(text);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return fallback;
+    if (!u.pathname || u.pathname === '/') u.pathname = '/workspace';
+    return u.toString();
+  } catch {
+    return fallback;
+  }
+}
+
 export function createVoiceAssistant({ send, toast, onState, onReplies, onTranscript, openChat }) {
   const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
   const synth = window.speechSynthesis;
-  let prefs = { replies: false, voice: '' };
+  let prefs = { replies: false, voice: '', workspaceUrl: DEFAULT_WORKSPACE_VOICE_URL };
   try {
     const saved = JSON.parse(localStorage.getItem('jarvis-voice-v2') || localStorage.getItem('jarvis-voice-v1') || '{}');
     if (typeof saved.replies === 'boolean') prefs.replies = saved.replies;
     if (typeof saved.voice === 'string') prefs.voice = saved.voice;
+    if (typeof saved.workspaceUrl === 'string' && saved.workspaceUrl.trim()) {
+      prefs.workspaceUrl = workspaceVoiceUrl(saved.workspaceUrl);
+    }
   } catch {}
 
   let authenticated = false;
@@ -48,6 +67,11 @@ export function createVoiceAssistant({ send, toast, onState, onReplies, onTransc
   let lastReply = '';
   let status = 'Ready';
   let resumeHint = false;
+  let backgroundPause = false;
+
+  const honestyNote =
+    'HQ wake uses this browser tab only — it pauses when the tab is hidden and cannot hear the room. ' +
+    'For hold-to-talk or a future always-on helper on your machine, continue in Jarvis Workspace.';
 
   const anchor = document.querySelector('#voice-anchor') || document.querySelector('.topbar-right');
   const host = document.createElement('div');
@@ -63,8 +87,12 @@ export function createVoiceAssistant({ send, toast, onState, onReplies, onTransc
       `<p id="voice-status" class="voice-status" role="status"></p>` +
       `<label class="switch-row"><span>Listen for “Jarvis”</span><input type="checkbox" role="switch" data-pref="wake"></label>` +
       `<label class="switch-row"><span>Speak replies aloud</span><input type="checkbox" role="switch" data-pref="replies"></label>` +
-      `<p class="voice-note">Wake listening uses your browser’s speech API while this tab is visible. Voice tool can be toggled off in Skills &amp; Plugins.</p>` +
-      `<div class="card-foot"><button type="button" class="btn secondary sm" data-voice="test">Test voice</button><button type="button" class="btn ghost sm" data-voice="stop">Stop</button></div>` +
+      `<p class="voice-note">${honestyNote} Voice tool can be toggled off in Skills &amp; Plugins.</p>` +
+      `<div class="card-foot">` +
+        `<button type="button" class="btn secondary sm" data-voice="test">Test voice</button>` +
+        `<button type="button" class="btn ghost sm" data-voice="workspace">Open Workspace</button>` +
+        `<button type="button" class="btn ghost sm" data-voice="stop">Stop</button>` +
+      `</div>` +
     `</section>`;
   anchor?.append(host);
 
@@ -130,13 +158,30 @@ export function createVoiceAssistant({ send, toast, onState, onReplies, onTransc
     synth?.cancel();
   }
 
+  function openWorkspace() {
+    const url = workspaceVoiceUrl(prefs.workspaceUrl);
+    try {
+      window.open(url, '_blank', 'noopener,noreferrer');
+    } catch {
+      toast('Could not open Workspace. Check the URL in Settings → Voice.');
+      return;
+    }
+    toast('Opening Jarvis Workspace for local voice / PTT.');
+  }
+
   function idle() {
     if (busy) { update('Thinking…'); return; }
     if (speaking) return;
-    if (wake && document.hidden) { update('Paused (tab in background)'); return; }
+    if (wake && document.hidden) {
+      backgroundPause = true;
+      update('Paused (tab hidden) — Open Workspace for machine-local voice');
+      return;
+    }
     update(wake
       ? (listening ? (armedUntil > Date.now() ? 'Listening for command…' : 'Listening for “Jarvis”…') : 'Starting microphone…')
-      : (resumeHint ? 'Tap wake toggle to listen' : 'Ready'));
+      : (resumeHint || backgroundPause
+        ? 'Wake paused while tab was hidden — re-enable wake here, or Open Workspace'
+        : 'Ready'));
   }
 
   function schedule() {
@@ -195,6 +240,8 @@ export function createVoiceAssistant({ send, toast, onState, onReplies, onTransc
         }
         armedUntil = 0;
         clearTimeout(armTimer);
+        // Barge-in: a wake command cancels any in-flight TTS before chat send.
+        stopSpeech();
         stopRecognition();
         Promise.resolve(send(heard.command)).catch(e => toast(e.message));
         break;
@@ -277,12 +324,23 @@ export function createVoiceAssistant({ send, toast, onState, onReplies, onTransc
     if (key === 'replies') toggleReplies();
     if (key === 'wake') {
       resumeHint = false;
-      if (e.target.checked) { wake = true; stopSpeech(); start('wake'); }
+      backgroundPause = false;
+      if (e.target.checked) {
+        // Barge-in: enabling wake cancels in-flight TTS immediately.
+        wake = true;
+        stopSpeech();
+        start('wake');
+      }
       else disableWake();
       render();
     }
     if (e.target.matches('[data-voice-select]')) {
       prefs.voice = e.target.value;
+      save();
+    }
+    if (e.target.matches('[data-voice-workspace-url]')) {
+      prefs.workspaceUrl = workspaceVoiceUrl(e.target.value);
+      e.target.value = prefs.workspaceUrl;
       save();
     }
   });
@@ -297,6 +355,7 @@ export function createVoiceAssistant({ send, toast, onState, onReplies, onTransc
     if (button.dataset.voice === 'panel') { panelOpen = !panelOpen; render(); }
     if (button.dataset.voice === 'close') { panelOpen = false; render(); }
     if (button.dataset.voice === 'chat') { panelOpen = false; render(); openChat(); }
+    if (button.dataset.voice === 'workspace') { openWorkspace(); }
     if (button.dataset.voice === 'stop') { stopSpeech(); disableWake('Voice stopped'); }
     if (button.dataset.voice === 'test') {
       if (!toolEnabled) { toast('Enable Voice in Skills & Plugins first.'); return; }
@@ -305,8 +364,17 @@ export function createVoiceAssistant({ send, toast, onState, onReplies, onTransc
   });
 
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) { stopRecognition(); stopSpeech(); onState(''); idle(); }
-    else { idle(); schedule(); }
+    if (document.hidden) {
+      backgroundPause = wake;
+      resumeHint = wake;
+      stopRecognition();
+      stopSpeech();
+      onState('');
+      idle();
+    } else {
+      idle();
+      schedule();
+    }
   });
   window.addEventListener('pagehide', () => { stopRecognition(); stopSpeech(); });
   synth?.addEventListener('voiceschanged', render);
@@ -356,17 +424,23 @@ export function createVoiceAssistant({ send, toast, onState, onReplies, onTransc
       if (!toolEnabled) { toast('Voice dictation is disabled in Skills & Plugins.'); return; }
       if (rec && mode === 'dictation') { stopRecognition(); idle(); schedule(); return; }
       if (!Speech) { toast('Voice input is unavailable in this browser.'); return; }
+      // Barge-in: dictation cancels in-flight TTS immediately.
       stopSpeech();
       start('dictation');
     },
     settingsHTML() {
+      const url = escapeHTML(workspaceVoiceUrl(prefs.workspaceUrl));
       return `<article class="card"><div class="card-top"><h3 class="card-title">Voice Interface</h3><span class="badge ${toolEnabled ? 'ok' : ''}">${toolEnabled ? 'Tool enabled' : 'Tool disabled'}</span></div>` +
-        `<p class="card-desc">Browser Web Speech dictation and spoken replies. Preferences are saved locally on this device.</p>` +
+        `<p class="card-desc">${honestyNote} Preferences are saved locally on this device.</p>` +
         `<div class="ws-stack">` +
         `<label class="switch-row"><span>Listen for “Jarvis” wake phrase</span><input type="checkbox" role="switch" data-pref="wake" ${wake ? 'checked' : ''} ${Speech && toolEnabled ? '' : 'disabled'}></label>` +
         `<label class="switch-row"><span>Automatically speak JARVIS replies</span><input type="checkbox" role="switch" data-pref="replies" ${prefs.replies ? 'checked' : ''} ${synth && toolEnabled ? '' : 'disabled'}></label>` +
         `<label class="field"><span>Assistant voice</span><select data-voice-select aria-label="Assistant voice"></select></label>` +
-        `<div class="card-foot"><button type="button" class="btn secondary sm" data-voice="test" ${toolEnabled ? '' : 'disabled'}>Test voice</button></div>` +
+        `<label class="field"><span>Jarvis Workspace URL (local cockpit)</span><input type="url" data-voice-workspace-url value="${url}" placeholder="${escapeHTML(DEFAULT_WORKSPACE_VOICE_URL)}" autocomplete="off" spellcheck="false"></label>` +
+        `<div class="card-foot">` +
+          `<button type="button" class="btn secondary sm" data-voice="test" ${toolEnabled ? '' : 'disabled'}>Test voice</button>` +
+          `<button type="button" class="btn ghost sm" data-voice="workspace">Open Workspace</button>` +
+        `</div>` +
         `</div></article>`;
     },
   };
