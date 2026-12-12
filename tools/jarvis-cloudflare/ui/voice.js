@@ -169,6 +169,11 @@ export function createVoiceAssistant({ send, toast, onState, onReplies, onTransc
     toast('Opening Jarvis Workspace for local voice / PTT.');
   }
 
+  function clearPauseHints() {
+    backgroundPause = false;
+    resumeHint = false;
+  }
+
   function idle() {
     if (busy) { update('Thinking…'); return; }
     if (speaking) return;
@@ -177,16 +182,22 @@ export function createVoiceAssistant({ send, toast, onState, onReplies, onTransc
       update('Paused (tab hidden) — Open Workspace for machine-local voice');
       return;
     }
-    update(wake
-      ? (listening ? (armedUntil > Date.now() ? 'Listening for command…' : 'Listening for “Jarvis”…') : 'Starting microphone…')
-      : (resumeHint || backgroundPause
-        ? 'Wake paused while tab was hidden — re-enable wake here, or Open Workspace'
-        : 'Ready'));
+    if (wake) {
+      update(listening
+        ? (armedUntil > Date.now() ? 'Listening for command…' : 'Listening for “Jarvis”…')
+        : 'Starting microphone…');
+      return;
+    }
+    // Only surface the “re-enable wake” hint when wake is actually off after a tab pause.
+    update(resumeHint || backgroundPause
+      ? 'Wake paused while tab was hidden — re-enable wake here, or Open Workspace'
+      : 'Ready');
   }
 
   function schedule() {
     clearRestart();
-    if (authenticated && toolEnabled && wake && !busy && !speaking && !document.hidden) {
+    if (authenticated && toolEnabled && wake && !busy && !document.hidden) {
+      // While TTS plays, keep a wake listener for barge-in; otherwise normal wake restart.
       restartTimer = setTimeout(() => start('wake'), 400);
     }
   }
@@ -195,13 +206,16 @@ export function createVoiceAssistant({ send, toast, onState, onReplies, onTransc
     wake = false;
     armedUntil = 0;
     clearTimeout(armTimer);
+    clearPauseHints();
     stopRecognition();
     onState('');
     update(reason || 'Wake listening off');
   }
 
   function start(kind) {
-    if (!authenticated || !toolEnabled || busy || speaking || document.hidden) return;
+    if (!authenticated || !toolEnabled || busy || document.hidden) return;
+    // Dictation must not start over TTS; wake may start during speech for barge-in.
+    if (speaking && kind !== 'wake') return;
     if (!Speech) {
       toast('Voice recognition is unavailable in this browser.');
       return;
@@ -216,13 +230,16 @@ export function createVoiceAssistant({ send, toast, onState, onReplies, onTransc
     current.onstart = () => {
       if (rec !== current) return;
       listening = true;
-      onState('listening');
+      if (kind === 'wake') clearPauseHints();
+      onState(speaking ? 'speaking' : 'listening');
       if (kind === 'dictation') update('Dictating…');
+      else if (speaking) update('Speaking… (say “Jarvis” to interrupt)');
       else idle();
     };
     current.onresult = event => {
-      if (rec !== current || busy || speaking) return;
+      if (rec !== current || busy) return;
       if (mode === 'dictation') {
+        if (speaking) return;
         onTranscript(Array.from(event.results).map(r => r[0].transcript).join(' '));
         return;
       }
@@ -232,6 +249,16 @@ export function createVoiceAssistant({ send, toast, onState, onReplies, onTransc
         const heard = wakeCommand(result[0].transcript, armedUntil > Date.now());
         if (!heard.wake) continue;
         if (!heard.command) {
+          if (speaking) {
+            // Barge-in: wake word alone stops TTS and arms for the follow-up command.
+            stopSpeech();
+            armedUntil = Date.now() + 8000;
+            clearTimeout(armTimer);
+            armTimer = setTimeout(() => { armedUntil = 0; idle(); }, 8000);
+            update('Listening for command…');
+            schedule();
+            continue;
+          }
           armedUntil = Date.now() + 8000;
           clearTimeout(armTimer);
           armTimer = setTimeout(() => { armedUntil = 0; idle(); }, 8000);
@@ -273,9 +300,11 @@ export function createVoiceAssistant({ send, toast, onState, onReplies, onTransc
   function speak(text, force = false) {
     if (!synth || !authenticated || !toolEnabled) return;
     if (!force && !prefs.replies) return;
-    stopRecognition();
+    // Stop any prior utterance, but keep/restart wake recognition so “Jarvis …” can barge in.
     stopSpeech();
     speaking = true;
+    if (wake && !document.hidden) schedule();
+    else stopRecognition();
     const generation = speechGeneration;
     const clean = String(text)
       .replace(/```[\s\S]*?```/g, ' Code block shown in chat. ')
@@ -372,6 +401,8 @@ export function createVoiceAssistant({ send, toast, onState, onReplies, onTransc
       onState('');
       idle();
     } else {
+      // Tab visible again: if wake stayed on, drop stale “re-enable” hints as mic restarts.
+      if (wake) clearPauseHints();
       idle();
       schedule();
     }
