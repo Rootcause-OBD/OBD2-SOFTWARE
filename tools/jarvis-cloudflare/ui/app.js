@@ -11,13 +11,19 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({
 function formatStripeCheck(r) {
   if (!r || r.provider !== 'stripe') return 'Connected to Stripe test mode.';
   const lines = [];
+  const sampleSize = Number.isFinite(Number(r.sampleSize)) ? Number(r.sampleSize) : null;
+  const sampleLabel = sampleSize === null
+    ? 'Subscription sample'
+    : `Subscription sample (${sampleSize}${r.more ? '+; more exist' : ''} shown)`;
+  lines.push(sampleLabel + '.');
   const statuses = r.statuses && typeof r.statuses === 'object' ? Object.entries(r.statuses) : [];
   if (statuses.length) lines.push('Statuses: ' + statuses.map(([k, n]) => `${k}×${n}`).join(', '));
   else lines.push('No subscriptions in sample.');
   const currencies = r.currencies && typeof r.currencies === 'object' ? Object.entries(r.currencies) : [];
   if (currencies.length) lines.push('Currencies: ' + currencies.map(([k, n]) => `${k.toUpperCase()}×${n}`).join(', '));
   if (Array.isArray(r.products) && r.products.length) {
-    lines.push('Products: ' + r.products.map(p => `${p.name || p.id}${p.active === false ? ' (inactive)' : ''}`).join(', '));
+    const productCap = Number.isFinite(Number(r.productSampleSize)) ? Number(r.productSampleSize) : r.products.length;
+    lines.push(`Products (${productCap}${r.productsMore ? '+' : ''} shown): ` + r.products.map(p => `${p.name || p.id}${p.active === false ? ' (inactive)' : ''}`).join(', '));
   } else if (r.productsUnavailable) {
     lines.push('Products: unavailable for this credential (subscription sample still OK).');
   }
