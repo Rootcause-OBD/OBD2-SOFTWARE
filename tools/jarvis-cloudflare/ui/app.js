@@ -1844,6 +1844,7 @@ async function runnerAction(btn) {
       toast('Queued job cancelled.');
     }
     data.runner = await api('runner');
+    data.runnerPollError = null;
     if (page === 'runner') renderRunnerHub($('#view'));
     renderSidebar();
   } finally {
@@ -1865,6 +1866,7 @@ async function brainAction(btn) {
       toast(action === 'enable' ? 'Autonomous brain enabled.' : 'Autonomous brain paused.');
     }
     data.brain = await api('brain');
+    data.brainPollError = null;
     if (page === 'runner') renderRunnerHub($('#view'));
     renderInspector();
   } finally {
@@ -2456,13 +2458,37 @@ setInterval(() => {
       if (page === 'runner' && runnerTab === 'brain') renderRunnerHub($('#view'));
     });
   } else if (runnerTab === 'queue') {
+    const runnerFormFocused = () => !!$('#runner-code-form textarea')?.matches(':focus');
+    const showRunnerPollBanner = (msg) => {
+      const body = $('#view .ws-body');
+      if (!body) return;
+      let banner = body.querySelector('.form-error[role="alert"]');
+      if (!msg) {
+        banner?.remove();
+        return;
+      }
+      if (!banner) {
+        banner = document.createElement('p');
+        banner.className = 'form-error';
+        banner.setAttribute('role', 'alert');
+        const tabs = body.querySelector('.pill-tabs');
+        if (tabs?.nextSibling) body.insertBefore(banner, tabs.nextSibling);
+        else body.prepend(banner);
+      }
+      banner.textContent = `Status refresh failed: ${msg}. Showing the last known state — tap Refresh to retry.`;
+    };
     api('runner').then(r => {
       data.runner = r;
       data.runnerPollError = null;
-      if (page === 'runner' && runnerTab === 'queue' && !$('#runner-code-form textarea')?.matches(':focus')) renderRunnerHub($('#view'));
+      if (page !== 'runner' || runnerTab !== 'queue') return;
+      if (runnerFormFocused()) showRunnerPollBanner(null);
+      else renderRunnerHub($('#view'));
     }).catch(e => {
       data.runnerPollError = e.message || 'Runner status refresh failed.';
-      if (page === 'runner' && runnerTab === 'queue') renderRunnerHub($('#view'));
+      if (page !== 'runner' || runnerTab !== 'queue') return;
+      // Same focus guard as success: full re-render rebuilds the textarea and drops the draft.
+      if (runnerFormFocused()) showRunnerPollBanner(data.runnerPollError);
+      else renderRunnerHub($('#view'));
     });
   }
 }, 10000);
