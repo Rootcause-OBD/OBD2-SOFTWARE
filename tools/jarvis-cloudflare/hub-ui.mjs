@@ -251,7 +251,7 @@ export function renderSettingsHubHTML(data, {
       `<label class="field"><span>Max daily code jobs (1–100)</span><input type="number" name="maxDailyCodeJobs" min="1" max="100" required value="${Number(ex.maxDailyCodeJobs || 8)}"></label>` +
       `<label class="field"><span>Max daily gstack runs (1–50)</span><input type="number" name="maxDailyGstackRuns" min="1" max="50" required value="${Number(ex.maxDailyGstackRuns || 5)}"></label>` +
       `</div>` +
-      `<h4 class="subhead">Autonomous Missions v1 Default Budgets</h4>` +
+      `<h4 class="subhead">Mission draft default budgets</h4>` +
       `<div class="form-grid-3">` +
       `<label class="field"><span>Deadline hours (1–24)</span><input type="number" name="missionDefaultHours" min="1" max="24" required value="${Number(ms.defaultHours || 12)}"></label>` +
       `<label class="field"><span>Max slices (1–48)</span><input type="number" name="missionDefaultMaxSlices" min="1" max="48" required value="${Number(ms.defaultMaxSlices || 24)}"></label>` +

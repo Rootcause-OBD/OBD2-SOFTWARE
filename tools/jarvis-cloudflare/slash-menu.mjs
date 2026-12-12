@@ -31,6 +31,8 @@ export function menuEntries(skills = [], integrations = [], disabledIds = []) {
   const patchOn = !disabled.has('tool:code-patch');
   const shellOn = !disabled.has('tool:project-shell');
 
+  // Merge/deploy are intentionally omitted: the server always declines them and
+  // Jack merges/deploys in GitHub. Do not list hollow executable tools.
   const rawTools = [
     ['agent', 'Coding agent', 'Find files, plan, edit and test a multi-step project task', '/agent ', gstackOn],
     ['fix', 'Fix or implement code', 'Prepare and execute a repository change', 'Fix ', patchOn],
@@ -40,12 +42,10 @@ export function menuEntries(skills = [], integrations = [], disabledIds = []) {
     ['mobile-tests', 'Run Android checks', 'Types, tests and JavaScript bundle', 'Run Android tests', shellOn],
     ['rust-tests', 'Run Rust checks', 'Rust workspace tests', 'Run Rust tests', shellOn],
     ['full-tests', 'Run all checks', 'All project checks', 'Run full tests', shellOn],
-    ['merge', 'Merge a pull request', 'Choose the PR number before sending', 'merge PR #', shellOn],
-    ['deploy', 'Run deployment workflow', 'Choose a configured workflow before sending', 'run workflow ', shellOn],
   ];
   const tools = rawTools
     .filter(([, , , , enabled]) => enabled)
-    .map(([id, title, description, prefix]) => ({id: 'tool-' + id, title, description, prefix, kind: 'tool', group: 'Tools'}));
+    .map(([id, title, description, prefix]) => ({id: 'tool-' + id, title, description, prefix, kind: 'tool', group: 'Tools', runnable: true}));
 
   const workspaces = [
     ['settings', 'Settings'], ['skills', 'Skills & Plugins'], ['missions', 'Missions'],
@@ -71,17 +71,28 @@ export function menuEntries(skills = [], integrations = [], disabledIds = []) {
 
   return [
     ...tools,
-    ...ordered.map(skill => ({
-      id: 'skill-' + skill.id,
-      skill: skill.id,
-      title: skill.title,
-      command: skill.command,
-      ...(skill.origin==='gstack' ? {prefix: '/' + skill.command + ' '} : {}),
-      description: skill.origin==='gstack' ? (skill.requires ? 'Requires: ' + skill.requires : skill.description) : (skill.category || 'Custom skill'),
-      kind: 'skill',
-      group: skill.origin==='gstack' ? 'gstack' : 'Skills',
-    })),
-    ...workspaces,
+    ...ordered.map(skill => {
+      const requires = skill.requires ? String(skill.requires) : '';
+      // HQ runner cannot satisfy device/provider extras (iPhone, Xcode, image gen,
+      // Codex CLI, extra model providers). List them as unavailable — selectable
+      // only to show the requirement, never to arm a runnable skill.
+      const unmet = Boolean(requires);
+      return {
+        id: 'skill-' + skill.id,
+        skill: skill.id,
+        title: skill.title,
+        command: skill.command,
+        ...(skill.origin === 'gstack' && !unmet ? { prefix: '/' + skill.command + ' ' } : {}),
+        description: unmet
+          ? 'Unavailable here — requires: ' + requires
+          : (skill.origin === 'gstack' ? skill.description : (skill.category || 'Custom skill')),
+        kind: 'skill',
+        group: skill.origin === 'gstack' ? 'gstack' : 'Skills',
+        runnable: !unmet,
+        requires: requires || null,
+      };
+    }),
+    ...workspaces.map(w => ({ ...w, runnable: true })),
     ...activeConnections.map(i => ({
       id: 'connection-' + i.id,
       connection: i.id,
@@ -90,6 +101,7 @@ export function menuEntries(skills = [], integrations = [], disabledIds = []) {
       prefix: CONNECTOR_TASKS[i.id][1],
       kind: 'connection',
       group: 'Connections',
+      runnable: true,
     })),
   ];
 }
@@ -133,6 +145,14 @@ export function attachSlashMenu({input, menu, trigger, getEntries, onSelect}) {
   function select(index) {
     const entry = entries[index];
     if (!entry || !query) return;
+    if (entry.runnable === false) {
+      // Clear the slash token; do not arm a skill/tool that cannot run here.
+      input.setRangeText('', query.start, query.end, 'end');
+      close();
+      onSelect(entry);
+      input.focus();
+      return;
+    }
     input.setRangeText(entry.prefix || '', query.start, query.end, 'end');
     close();
     onSelect(entry);

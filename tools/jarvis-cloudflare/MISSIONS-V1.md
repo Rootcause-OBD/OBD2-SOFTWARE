@@ -2,6 +2,8 @@
 
 This module is an orchestration foundation, not an activated agent. It does not run model calls, schedule jobs, publish code, or deploy infrastructure.
 
+**UI honesty (P0 2026-12-12):** the workstation page is labelled **Mission drafts** (“Executor not armed”). Create/list/pause/resume/cancel only mutate the draft state machine. Do not restore “Autonomous Missions” copy until the isolated executor in `MISSION-COMPLETION.md` is live.
+
 ## Integration contract
 - Derive owner and workspace from a verified server-side session; never accept these from model output or request payload.
 - Use only the RootCause database; initialize the new mission table through a reviewed additive migration.

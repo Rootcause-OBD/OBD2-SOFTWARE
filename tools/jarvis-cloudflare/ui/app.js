@@ -88,13 +88,6 @@ const CONNECTOR_UI = [
   ['brave-search', 'Brave Web Research', 'Fixed RootCause research topic', 'Search API key. Runs scoped AU vehicle diagnostics searches as untrusted data.', 'https://api.search.brave.com/'],
 ];
 
-const PLANNED_UI = [
-  ['Direct bank feeds', 'Use authorized accounting provider; separate banking API not implemented.'],
-  ['Automatic OAuth renewal', 'Register provider applications and encrypted refresh-token flow; temporary tokens renew manually.'],
-  ['Self-hosted n8n', 'Requires an approved fixed endpoint and separately scoped signed workflow execution.'],
-  ['External write actions', 'Approval policy, account authorization, staging tests, and action-specific controls required.'],
-];
-
 // ── State ────────────────────────────────────────────────────────────────────
 let data = null;
 let page = 'chat';
@@ -204,7 +197,8 @@ function isVoiceToolEnabled() {
 }
 
 function enabledSkills() {
-  return (data?.skills || []).filter(s => s.enabled !== false);
+  // Exclude gstack skills that need device/provider extras HQ cannot satisfy.
+  return (data?.skills || []).filter(s => s.enabled !== false && !s.requires);
 }
 
 function iconSvg(id) {
@@ -761,6 +755,17 @@ function renderChat(v) {
       getEntries: () => menuEntries(data.skills, data.integrations, data.registry?.disabledIds || []),
       onSelect: entry => {
         slashConnection = null;
+        if (entry.runnable === false) {
+          selectedSkill = '';
+          const sel = $('#chat-skill');
+          if (sel) sel.value = '';
+          toast(entry.requires
+            ? `“${entry.title}” needs: ${entry.requires}. Not available in this HQ workspace.`
+            : `“${entry.title}” is not available to run here.`);
+          const chips = $('#composer-chips');
+          if (chips) chips.innerHTML = composerChipsHTML();
+          return;
+        }
         if (entry.kind === 'skill') {
           selectedSkill = entry.skill;
           const sel = $('#chat-skill');
@@ -997,7 +1002,11 @@ function renderRunnerHub(v) {
       `</section>`;
   }
 
-  v.innerHTML = `<div class="ws-page"><div class="ws-head"><div><h1>Code Runner &amp; Brain</h1><p class="ws-sub">CI execution queue, verification checks, and scheduled repository observer.</p></div></div><div class="ws-body">${tabs}${body}</div></div>`;
+  const pollErr = runnerTab === 'queue' ? data.runnerPollError : data.brainPollError;
+  const errBanner = pollErr
+    ? `<p class="form-error" role="alert">Status refresh failed: ${esc(pollErr)}. Showing the last known state — tap Refresh to retry.</p>`
+    : '';
+  v.innerHTML = `<div class="ws-page"><div class="ws-head"><div><h1>Code Runner &amp; Brain</h1><p class="ws-sub">CI execution queue, verification checks, and scheduled repository observer.</p></div></div><div class="ws-body">${tabs}${errBanner}${body}</div></div>`;
   const ta = $('#runner-code-form textarea');
   if (ta) ta.value = draft;
   const prof = $('#runner-profile');
@@ -1054,33 +1063,35 @@ function missionStepRowHTML(kind) {
 function renderMissions(v) {
   if (data.missions === undefined) {
     if (!missionsLoading) loadMissions();
-    v.innerHTML = `<div class="ws-page"><div class="ws-head"><div><h1>Autonomous Missions</h1><p class="ws-sub">Owner-controlled bounded workstreams.</p></div></div><div class="ws-body"><p class="card-meta">Loading missions…</p></div></div>`;
+    v.innerHTML = `<div class="ws-page"><div class="ws-head"><div><h1>Mission drafts</h1><p class="ws-sub">Orchestration records only — the unattended executor is not armed.</p></div></div><div class="ws-body"><p class="card-meta">Loading missions…</p></div></div>`;
     return;
   }
   const list = data.missions || [];
   const ms = data.settings?.missions || { defaultHours: 12, defaultMaxSlices: 24, defaultMaxRepairs: 2 };
+  // Honesty choice (P0): keep create/list/pause/resume/cancel for durable drafts,
+  // but do not imply an armed autonomous executor. Full executor remains MISSION-COMPLETION.md.
   const form =
-    `<details class="mission-create"><summary>＋ Create new mission</summary>` +
+    `<details class="mission-create"><summary>＋ Draft a mission plan</summary>` +
       `<form id="mission-form" class="ws-stack">` +
-        `<label class="field"><span>Objective</span><textarea name="objective" rows="2" maxlength="2000" required placeholder="What should this mission accomplish?"></textarea></label>` +
-        `<div id="mission-steps"><p class="card-meta">Ordered steps (a patch step requires a later test and review step).</p>${missionStepRowHTML('inspect')}${missionStepRowHTML('plan')}</div>` +
+        `<label class="field"><span>Objective</span><textarea name="objective" rows="2" maxlength="2000" required placeholder="What should this mission plan track?"></textarea></label>` +
+        `<div id="mission-steps"><p class="card-meta">Ordered steps for the draft plan (a patch step requires a later test and review step).</p>${missionStepRowHTML('inspect')}${missionStepRowHTML('plan')}</div>` +
         `<div class="btn-row"><button type="button" class="btn secondary sm" data-mission-step="add">＋ Add step</button></div>` +
         `<details class="ws-details"><summary>Budget overrides (optional)</summary><div class="form-grid-3">` +
           `<label class="field"><span>Hours (1–24)</span><input name="hours" type="number" min="1" max="24" placeholder="${ms.defaultHours}"></label>` +
           `<label class="field"><span>Max slices (1–48)</span><input name="maxSlices" type="number" min="1" max="48" placeholder="${ms.defaultMaxSlices}"></label>` +
           `<label class="field"><span>Max repairs (0–3)</span><input name="maxRepairs" type="number" min="0" max="3" placeholder="${ms.defaultMaxRepairs}"></label>` +
         `</div><label class="field"><span>Pinned base SHA (40 hex, optional)</span><input name="baseSha" type="text" maxlength="40" placeholder="Leave blank for latest"></label></details>` +
-        `<div class="card-foot"><button class="btn primary" type="submit">Create mission</button></div>` +
+        `<div class="card-foot"><button class="btn primary" type="submit">Save draft plan</button></div>` +
       `</form></details>`;
 
   const cards = list.length
     ? list.map(missionCardHTML).join('')
-    : `<div class="empty-state"><strong>No missions yet</strong><p>Create a bounded mission above to plan and track multi-step work.</p></div>`;
+    : `<div class="empty-state"><strong>No mission drafts yet</strong><p>Save a bounded plan above. Nothing runs until an isolated executor is armed in a later release.</p></div>`;
 
   v.innerHTML =
-    `<div class="ws-page"><div class="ws-head"><div><h1>Autonomous Missions</h1><p class="ws-sub">Bounded, owner-controlled plans scoped strictly to RootCause.</p></div>` +
+    `<div class="ws-page"><div class="ws-head"><div><h1>Mission drafts</h1><p class="ws-sub">Owner-scoped orchestration records for RootCause — not an activated autonomous agent.</p></div>` +
     `<button type="button" class="btn secondary sm" data-mission-refresh="1">↻ Refresh</button></div>` +
-    `<div class="ws-body"><div class="callout">Missions record state and bounded plans only. Creating or controlling a mission never runs code, calls a model, publishes, or deploys automatically.</div>${form}<div class="mission-list">${cards}</div></div></div>`;
+    `<div class="ws-body"><div class="callout"><strong>Executor not armed.</strong> Creating or controlling a mission never runs models, schedules slices, publishes code, or deploys. Pause/resume/cancel only update the stored draft state machine.</div>${form}<div class="mission-list">${cards}</div></div></div>`;
 }
 
 async function loadMissions() {
@@ -1467,10 +1478,7 @@ function connectionsPanelHTML() {
             `<pre class="output-pre" id="connection-${id}" hidden></pre>` +
           `</article>`;
         }).join('') +
-      `</div></section>` +
-    `<details class="ws-details"><summary>Planned integrations (not implemented)</summary><div class="card-grid">` +
-      PLANNED_UI.map(([t, h]) => `<article class="card"><span class="badge">Planned</span><h4 class="card-title">${esc(t)}</h4><p class="card-meta">${esc(h)}</p></article>`).join('') +
-    `</div></details>`;
+      `</div></section>`;
 }
 
 // ── Concise Overview & Department Playbooks ──────────────────────────────────
@@ -2439,9 +2447,23 @@ setInterval(updateClock, 60000);
 setInterval(() => {
   if (!data || page !== 'runner') return;
   if (runnerTab === 'brain' && data.brain?.running) {
-    api('brain').then(b => { data.brain = b; if (page === 'runner' && runnerTab === 'brain') renderRunnerHub($('#view')); }).catch(() => {});
+    api('brain').then(b => {
+      data.brain = b;
+      data.brainPollError = null;
+      if (page === 'runner' && runnerTab === 'brain') renderRunnerHub($('#view'));
+    }).catch(e => {
+      data.brainPollError = e.message || 'Brain status refresh failed.';
+      if (page === 'runner' && runnerTab === 'brain') renderRunnerHub($('#view'));
+    });
   } else if (runnerTab === 'queue') {
-    api('runner').then(r => { data.runner = r; if (page === 'runner' && runnerTab === 'queue' && !$('#runner-code-form textarea')?.matches(':focus')) renderRunnerHub($('#view')); }).catch(() => {});
+    api('runner').then(r => {
+      data.runner = r;
+      data.runnerPollError = null;
+      if (page === 'runner' && runnerTab === 'queue' && !$('#runner-code-form textarea')?.matches(':focus')) renderRunnerHub($('#view'));
+    }).catch(e => {
+      data.runnerPollError = e.message || 'Runner status refresh failed.';
+      if (page === 'runner' && runnerTab === 'queue') renderRunnerHub($('#view'));
+    });
   }
 }, 10000);
 
