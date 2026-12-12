@@ -13,7 +13,7 @@ import {IDS,configFor,inspectConnection} from './connections.mjs';
 import {chatConnector} from './slash-menu.mjs';
 import {threadPreferences,changeThreadPreferences,ensureThreadPreferences,personalPreferences,savePersonalPreferences,personalGuidance} from './chat-preferences.mjs';
 import {externalProvider,verifyExternalModel,externalReply,hasExternalSecret} from './external-models.mjs';
-import {businessReportProviders} from './business-connections.mjs';
+import {businessReportProviders,readStripeTestSnapshot} from './business-connections.mjs';
 import {dedicatedSmokeClaims,workstationEnabled,WORKSTATION_ORIGIN,DEDICATED_CHECKS} from './dedicated-policy.mjs';
 import {runnerState,queueJob,claimJob,finishJob,verifyRunnerToken,patchPrompt,validateEdits} from './runner.mjs';
 import {parseTask,taskList} from './runner-tasks.mjs';
@@ -274,7 +274,7 @@ export async function route(req,env,ctx){const url=new URL(req.url),path=url.pat
  if(path==='/api/connections/disconnect'&&method==='POST'){const b=await body(req);if(!IDS.includes(b.id)&&!['github','stripe'].includes(b.id))fail(400,'Unsupported connection.');await run(env,"UPDATE integrations SET secret='',updated_at=? WHERE id=?",now(),b.id);await audit(env,'integration','Removed saved '+b.id+' credential. Revoke at provider separately.');return json({ok:true});}
  if(path==='/api/integrations'&&method==='POST'){const b=await body(req);if(!['github','stripe'].includes(b.id))fail(400,'Unsupported integration.');let config={};if(b.id==='github'){const repo=text(b.repo,150);if(!/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(repo))fail(400,'Use owner/repository.');if(repo!==REPO)fail(400,'This workspace is dedicated to '+REPO+'.');config={repo};}if(b.id==='stripe'&&b.secret&&!/^(sk|rk)_test_/.test(b.secret))fail(400,'Only Stripe test-mode keys are supported.');if(b.secret&&(!env.ENCRYPTION_KEY||b.secret.length>1000))fail(400,'Secret cannot be saved.');const old=await first(env,'SELECT secret FROM integrations WHERE id=?',b.id);const secret=b.secret?await seal(b.secret,env.ENCRYPTION_KEY):old?.secret||'';await run(env,'INSERT INTO integrations VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET config=excluded.config,secret=excluded.secret,updated_at=excluded.updated_at',b.id,JSON.stringify(config),secret,now());await audit(env,'integration','Updated '+b.id+' configuration.');return json({ok:true});}
  if(path==='/api/integrations/github'&&method==='GET'){await checkConnectorRead(env,'github');await quota(env,'github',30,3600);const row=await first(env,"SELECT * FROM integrations WHERE id='github'");const repo=REPO;const headers={'User-Agent':'RootCause-Jarvis','Accept':'application/vnd.github+json'};if(row?.secret)headers.Authorization='Bearer '+await unseal(row.secret,env.ENCRYPTION_KEY);const r=await fetch('https://api.github.com/repos/'+repo+'/pulls?state=open&per_page=8',{headers,signal:AbortSignal.timeout(15000)});if(!r.ok)fail(502,'GitHub could not be read. Check the repository and token permissions.');const data=await r.json();return json({repo,pulls:data.map(p=>({number:p.number,title:p.title,url:p.html_url,state:p.state})),fetchedAt:now()});}
- if(path==='/api/integrations/stripe'&&method==='GET'){await checkConnectorRead(env,'stripe');const row=await first(env,"SELECT * FROM integrations WHERE id='stripe'");if(!row?.secret)fail(409,'Connect a Stripe test-mode key first.');await quota(env,'stripe',30,3600);const key=await unseal(row.secret,env.ENCRYPTION_KEY);if(!/^(sk|rk)_test_/.test(key))fail(409,'Only Stripe test-mode credentials are allowed.');const r=await fetch('https://api.stripe.com/v1/subscriptions?limit=10',{headers:{Authorization:'Bearer '+key},signal:AbortSignal.timeout(15000)});if(!r.ok)fail(502,'Stripe could not be read. Check test-mode key permissions.');const d=await r.json();if(!Array.isArray(d.data)||d.data.some(x=>x.livemode!==false))fail(502,'Stripe did not confirm this is test data.');return json({testMode:true,subscriptions:d.data.map(x=>({id:x.id,status:x.status,currency:x.currency})),fetchedAt:now()});}
+ if(path==='/api/integrations/stripe'&&method==='GET'){await checkConnectorRead(env,'stripe');const row=await first(env,"SELECT * FROM integrations WHERE id='stripe'");if(!row?.secret)fail(409,'Connect a Stripe test-mode key first.');await quota(env,'stripe',30,3600);const key=await unseal(row.secret,env.ENCRYPTION_KEY);return json(await readStripeTestSnapshot(key));}
  if(path==='/api/chat'&&method==='POST'){
   const b=await body(req,150000),content=text(b.message,4000);const thread=await threadId(env,b.thread);
   const attachments=validateAttachments(b.attachments??[]);
@@ -558,15 +558,7 @@ async function readConnection(env,id){
   if(!Array.isArray(result))fail(502,'GitHub returned an invalid PR list.');
   return {provider:id,repository:REPO,scope:'read-only first 8 open pull requests',fetchedAt:now(),pulls:result.slice(0,8).map(p=>({number:p.number,title:String(p.title||'').slice(0,200),draft:!!p.draft}))};
  }
- if(id==='stripe'){
-  if(!/^(sk|rk)_test_/.test(key))fail(409,'Stripe chat only accepts a test-mode credential.');
-  let response;try{response=await fetch('https://api.stripe.com/v1/subscriptions?limit=10',{headers:{Authorization:'Bearer '+key},redirect:'manual',signal:AbortSignal.timeout(12000)});}catch{fail(502,'Stripe test mode could not be reached.');}
-  if(!response.ok)fail(response.status===429?429:502,'Stripe test mode could not be read. Check the saved test credential.');
-  let result;try{result=await response.json();}catch{fail(502,'Stripe returned an invalid test subscription response.');}
-  if(!Array.isArray(result.data)||result.data.some(x=>x.livemode!==false))fail(502,'Stripe did not confirm this is test data.');
-  const statuses={};for(const x of result.data.slice(0,10)){const status=['trialing','active','past_due','unpaid','canceled','incomplete','incomplete_expired','paused'].includes(x.status)?x.status:'unknown';statuses[status]=(statuses[status]||0)+1;}
-  return {provider:id,testMode:true,scope:'read-only subscription status sample, not revenue',sampleSize:Math.min(result.data.length,10),more:!!result.has_more,statuses,fetchedAt:now()};
- }
+ if(id==='stripe')return readStripeTestSnapshot(key);
  return inspectConnection(id,JSON.parse(row.config),key);
 }
 async function brainToken(env){const integration=await first(env,"SELECT secret FROM integrations WHERE id='github'");return integration?.secret?unseal(integration.secret,env.ENCRYPTION_KEY):'';}

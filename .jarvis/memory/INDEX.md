@@ -20,7 +20,7 @@
 - [[protocolo-edge-ws]] — Edge WebSocket protocol v1.2.0 — edit schema not docs · #protocol #websocket #codegen #edge #swarm · 2026-12-11
 - [[rol-jarvis-rootcause]] — Jarvis role & standing orders for RootCause · #jarvis #role #swarm #instructions #producto · 2026-12-10
 
-## Producto & Roadmap (9)
+## Producto & Roadmap (10)
 - [[arquitectura-rootcause]] — Architecture map — edge, web, cloud, Jarvis HQ · #architecture #edge #web #cloud #jarvis #producto · 2026-12-11
 - [[cloud-api-rls-billing]] — Cloud API — RLS, sync, Stripe, residency · #cloud-api #rls #stripe #australia #saas #producto · 2026-12-11
 - [[data-residency-au]] — Australian data residency and workshop compliance · #australia #residency #aasra #compliance #producto · 2026-12-11
@@ -29,4 +29,5 @@
 - [[module-discovery]] — Module discovery — sweep finds modules, catalogue names them · #modules #discovery #can #uds #producto · 2026-12-11
 - [[monorepo-layout]] — Monorepo paths — what lives where · #layout #monorepo #apps #services #producto · 2026-12-11
 - [[plan-rule-1-orden]] — PLAN Rule 1 — task order is law · #plan #roadmap #gates #producto · 2026-12-11
+- [[saas-business-connectors]] — SaaS business side — Jarvis HQ connectors (read-only) · #saas #stripe #xero #billing #connectors #jarvis #producto · 2026-12-12
 - [[stack-y-comandos]] — RootCause stack and how to run it · #stack #just #bootstrap #monorepo #producto · 2026-12-11

@@ -90,6 +90,10 @@ No-Docker path: `docs/dev/no-docker.md`.
 | Seeded in-repo; agents must read INDEX first | Enable `brainEnabled` in HQ Settings |
 | Updated by swarm as lessons | Indexes GitHub tree on a schedule |
 
+## SaaS / business side (HQ only)
+
+Local Workspace does **not** run Stripe/Xero/ads. Connect those in **Jarvis HQ → Settings → Connections**. Chat about subscriptions, MRR, churn, or billing auto-attaches the **Stripe test-mode** sample; money/books also pulls Xero when connected. Playbooks: `/saas-ops`, `/billing`, `/unit-economics`, `/workshop-funnel`. Never treat test-mode samples as live MRR. See `.jarvis/memory/saas-business-connectors.md`.
+
 ---
 
 ## Out of scope unless explicitly ordered
