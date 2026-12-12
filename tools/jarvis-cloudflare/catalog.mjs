@@ -40,6 +40,8 @@ const definitions = [
 ["api-contract","API and database contract testing","Engineering","Test schema, tenant isolation and idempotency on staging; verify restore and rollback."],
 ["access-review","Account permissions and secret hygiene","Operations","Review least privilege, expiry, revocation and audit; no secrets in chat, logs or repository."],
 ["subscription-qa","Web and Android billing parity","Product","Compare actual tier definitions, server enforcement and lifecycle. Test all plans in staging."],
+["saas-ops","SaaS operations brief","Finance","Use connected Stripe test-mode samples (subscription status mix, products) plus repo billing/webhook code. Separate test samples from production claims. List entitlement risks, AASRA/gateway dependencies, and next owner actions. Never claim live MRR, refunds, or ledger totals from test data."],
+["workshop-funnel","Workshop acquisition funnel","Growth","Map signup → lease/pairing → first scan → paid tier using analytics connectors when connected (GA4, Search Console, ads) and verified product claims. Label every metric source and sample size. No spend or campaign publish."],
 ["diagnostic-qa","Vehicle diagnostics evidence","Product","Distinguish protocol support from vehicle-specific capabilities; use authorized bench tests and safety gates."]
 ];
 export const CATALOG=definitions.map(([id,title,category,content])=>({id,title,category,content}));

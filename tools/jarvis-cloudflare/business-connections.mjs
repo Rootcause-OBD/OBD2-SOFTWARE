@@ -1,5 +1,53 @@
 export const EXTRA_IDS=['xero','google-ads','meta-ads','ga4','search-console','gmail','calendar','slack','hubspot','sentry','n8n','brave-search'];
 const err=(status,message)=>{throw Object.assign(new Error(message),{status})};
+const STRIPE_SUB_STATUSES=new Set(['trialing','active','past_due','unpaid','canceled','incomplete','incomplete_expired','paused']);
+
+/** Read-only Stripe *test-mode* SaaS snapshot for chat / Settings. Never claims live MRR. */
+export async function readStripeTestSnapshot(secret,request=fetch){
+ const key=String(secret||'').trim();
+ if(!/^(sk|rk)_test_/.test(key))err(409,'Only Stripe test-mode credentials are allowed.');
+ const headers={Authorization:'Bearer '+key,Accept:'application/json'};
+ const get=async(path)=>{
+  let r;try{r=await request('https://api.stripe.com'+path,{headers,redirect:'manual',signal:AbortSignal.timeout(12000)});}catch{err(502,'Stripe test mode could not be reached.');}
+  if(!r.ok)err(r.status===429?429:502,'Stripe test mode could not be read. Check the saved test credential.');
+  let d;try{d=await r.json();}catch{err(502,'Stripe returned an invalid response.');}
+  return d;
+ };
+ // Subscriptions are required; products are best-effort (restricted rk_test_ keys may lack product read).
+ const subs=await get('/v1/subscriptions?limit=10&expand[]=data.items.data.price');
+ if(!Array.isArray(subs.data)||subs.data.some(x=>x.livemode!==false))err(502,'Stripe did not confirm this is test data.');
+ let products={data:[],has_more:false};let productsUnavailable=false;
+ try{
+  const p=await get('/v1/products?limit=10&active=true');
+  if(!Array.isArray(p.data)||p.data.some(x=>x.livemode!==false))productsUnavailable=true;
+  else products=p;
+ }catch{productsUnavailable=true;}
+ const statuses={};const currencies={};
+ for(const x of subs.data.slice(0,10)){
+  const status=STRIPE_SUB_STATUSES.has(x.status)?x.status:'unknown';
+  statuses[status]=(statuses[status]||0)+1;
+  const cur=String(x.currency||x.items?.data?.[0]?.price?.currency||'').toLowerCase();
+  if(/^[a-z]{3}$/.test(cur))currencies[cur]=(currencies[cur]||0)+1;
+ }
+ const productRows=productsUnavailable?[]:products.data.slice(0,10).map(p=>({id:String(p.id||'').slice(0,64),name:String(p.name||'').slice(0,120),active:!!p.active}));
+ return {
+  provider:'stripe',
+  testMode:true,
+  scope:productsUnavailable
+   ?'read-only SaaS subscription status sample (test mode), not live MRR or ledger totals'
+   :'read-only SaaS subscription + product sample (test mode), not live MRR or ledger totals',
+  sampleSize:Math.min(subs.data.length,10),
+  more:!!subs.has_more,
+  statuses,
+  currencies,
+  products:productRows,
+  productSampleSize:productRows.length,
+  productsMore:productsUnavailable?false:!!products.has_more,
+  productsUnavailable:productsUnavailable||undefined,
+  note:'Test-mode samples only. Do not report these counts as production MRR, ARR, or customer totals.',
+  fetchedAt:new Date().toISOString(),
+ };
+};
 const clean=x=>String(x??'').replace(/[\u0000-\u001f\u007f]/g,' ').slice(0,240);
 const finite=x=>x!==null&&x!==undefined&&x!==''&&Number.isFinite(Number(x))?Number(x):null;
 const days=(n)=>new Date(Date.now()+n*86400000).toISOString().slice(0,10);
@@ -34,17 +82,25 @@ if(id==='brave-search'){const d=await call('https://api.search.brave.com/res/v1/
 return {provider:id,scope:cfg,fetchedAt:new Date().toISOString(),result};}
 
 // Select existing read-only integrations for actual business reporting, not hypothetical plans or actions.
+// RootCause is a SaaS product: subscription / MRR / billing questions prefer Stripe (test-mode)
+// before Xero (bookkeeping). Never invent live revenue from samples.
 export function businessReportProviders(query){
  const q=String(query||'').trim().toLowerCase();
  if(!q||/\b(?:send|publish|delete|refund|transfer|pay|launch|change|create|update|implement|fix|write|deploy|purchase|increase|cancel|book|schedule|draft|could|should|hypothetical|forecast|projected|estimate|plan|strategy|how to)\b/.test(q))return [];
  if(!/\b(?:check|show|report|review|analyse|analyze|summari[sz]e|how much|how many|what|current|actual|status|performance|how (?:is|are)|where)\b/.test(q))return [];
  const ids=[];const add=(rx,providers)=>{if(rx.test(q))for(const id of providers)if(!ids.includes(id))ids.push(id);};
- add(/\b(?:revenue|profit|cash ?flow|expenses?|accounts?|accounting|invoices?|bookkeeping|money|financial|finances?|spending)\b/,['xero']);
+ // SaaS / entitlement first — Stripe test-mode subscription sample (not live MRR).
+ add(/\b(?:subscriptions?|mrr|arr|churn|saas|billing|entitlements?|tier|tiers|paying customers?|checkout|stripe)\b/,['stripe']);
+ // Money / books: Stripe for product revenue signal, Xero for ledger/invoices.
+ add(/\b(?:revenue|profit|cash ?flow|expenses?|accounts?|accounting|invoices?|bookkeeping|money|financial|finances?|spending)\b/,['stripe','xero']);
  add(/\b(?:sales|crm|leads?|deals?|pipeline|customers?)\b/,['hubspot']);
  add(/\b(?:ads?|advertising|marketing|campaigns?|ad spend)\b/,['google-ads','meta-ads']);
  add(/\b(?:seo|search performance|search console|organic traffic)\b/,['search-console']);
  add(/\b(?:analytics|website traffic|visitors?|page views?|sessions?|marketing)\b/,['ga4']);
- add(/\b(?:mailbox|emails?|inbox)\b/,['gmail']);
+ add(/\b(?:transactional email|email domain|deliverability|resend)\b/,['resend']);
+ // Mailbox only via mailbox/inbox, or bare “email(s)” when not a Resend/deliverability topic.
+ add(/\b(?:mailbox|inbox)\b/,['gmail']);
+ if(!/\b(?:transactional email|email domain|deliverability|resend)\b/.test(q))add(/\bemails?\b/,['gmail']);
  add(/\b(?:calendar|appointments?|meetings?)\b/,['calendar']);
  add(/\b(?:support tickets?|incidents?|error monitoring)\b/,['sentry','linear']);
  return ids.slice(0,3);

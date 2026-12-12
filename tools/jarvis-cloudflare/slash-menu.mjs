@@ -1,7 +1,7 @@
 // Ollama configures the model; it is not a chat data connector.
 const CONNECTOR_TASKS = {
   github: ['GitHub', 'Summarise the open RootCause pull requests.'],
-  stripe: ['Stripe (test mode)', 'Summarise the test-mode subscription status sample.'],
+  stripe: ['Stripe SaaS (test mode)', 'Summarise the test-mode subscription + product sample (not live MRR).'],
   cloudflare: ['Cloudflare', 'Summarise recent Workspace 001 JARVIS Worker deployments.'],
   neon: ['Neon', 'Check the authorised project and region.'],
   linear: ['Linear', 'Summarise issue statuses for the authorised team.'],

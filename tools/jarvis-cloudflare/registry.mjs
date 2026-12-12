@@ -73,7 +73,7 @@ export const BUILTIN_TOOLS = [
 
 const CONNECTOR_META = {
   github: ['GitHub Repository', 'Engineering', 'Source reads, open PR inspection, and runner wakeups for Rootcause-OBD/OBD2-SOFTWARE.'],
-  stripe: ['Stripe (Test Mode)', 'Finance', 'Read-only inspection of test-mode subscriptions; never charges or refunds.'],
+  stripe: ['Stripe SaaS (Test Mode)', 'Finance', 'Read-only test-mode subscription + product sample for SaaS ops; never charges, refunds, or reports live MRR.'],
   cloudflare: ['Cloudflare Workers', 'Engineering', 'Read-only recent deployments for the Workspace 001 JARVIS Worker.'],
   neon: ['Neon Postgres', 'Engineering', 'Read-only project metadata check.'],
   linear: ['Linear Issues', 'Engineering', 'Read-only team issue status snapshot.'],
