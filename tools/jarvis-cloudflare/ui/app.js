@@ -7,6 +7,24 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
 }[c]));
 
+/** Format Stripe Settings “Check test subs” from readStripeTestSnapshot (no per-sub id list). */
+function formatStripeCheck(r) {
+  if (!r || r.provider !== 'stripe') return 'Connected to Stripe test mode.';
+  const lines = [];
+  const statuses = r.statuses && typeof r.statuses === 'object' ? Object.entries(r.statuses) : [];
+  if (statuses.length) lines.push('Statuses: ' + statuses.map(([k, n]) => `${k}×${n}`).join(', '));
+  else lines.push('No subscriptions in sample.');
+  const currencies = r.currencies && typeof r.currencies === 'object' ? Object.entries(r.currencies) : [];
+  if (currencies.length) lines.push('Currencies: ' + currencies.map(([k, n]) => `${k.toUpperCase()}×${n}`).join(', '));
+  if (Array.isArray(r.products) && r.products.length) {
+    lines.push('Products: ' + r.products.map(p => `${p.name || p.id}${p.active === false ? ' (inactive)' : ''}`).join(', '));
+  } else if (r.productsUnavailable) {
+    lines.push('Products: unavailable for this credential (subscription sample still OK).');
+  }
+  lines.push('Test mode only — not live MRR.');
+  return lines.join('\n');
+}
+
 const REPO_URL = 'https://github.com/Rootcause-OBD/OBD2-SOFTWARE';
 
 const PAGES = [
@@ -2176,7 +2194,7 @@ document.addEventListener('click', async e => {
           el.hidden = false;
           el.textContent = target.dataset.check === 'github'
             ? (r.pulls.length ? r.pulls.map(p => `#${p.number} · ${p.title}`).join('\n') : 'Connected. No open pull requests.')
-            : (r.subscriptions.length ? r.subscriptions.map(x => `${x.id} · ${x.status}`).join('\n') : 'Connected to Stripe test mode. No subscriptions found.');
+            : formatStripeCheck(r);
         }
       } finally {
         target.disabled = false;

@@ -13,12 +13,15 @@ export async function readStripeTestSnapshot(secret,request=fetch){
   let d;try{d=await r.json();}catch{err(502,'Stripe returned an invalid response.');}
   return d;
  };
- const [subs,products]=await Promise.all([
-  get('/v1/subscriptions?limit=10&expand[]=data.items.data.price'),
-  get('/v1/products?limit=10&active=true'),
- ]);
+ // Subscriptions are required; products are best-effort (restricted rk_test_ keys may lack product read).
+ const subs=await get('/v1/subscriptions?limit=10&expand[]=data.items.data.price');
  if(!Array.isArray(subs.data)||subs.data.some(x=>x.livemode!==false))err(502,'Stripe did not confirm this is test data.');
- if(!Array.isArray(products.data)||products.data.some(x=>x.livemode!==false))err(502,'Stripe did not confirm product list is test data.');
+ let products={data:[],has_more:false};let productsUnavailable=false;
+ try{
+  const p=await get('/v1/products?limit=10&active=true');
+  if(!Array.isArray(p.data)||p.data.some(x=>x.livemode!==false))productsUnavailable=true;
+  else products=p;
+ }catch{productsUnavailable=true;}
  const statuses={};const currencies={};
  for(const x of subs.data.slice(0,10)){
   const status=STRIPE_SUB_STATUSES.has(x.status)?x.status:'unknown';
@@ -26,17 +29,21 @@ export async function readStripeTestSnapshot(secret,request=fetch){
   const cur=String(x.currency||x.items?.data?.[0]?.price?.currency||'').toLowerCase();
   if(/^[a-z]{3}$/.test(cur))currencies[cur]=(currencies[cur]||0)+1;
  }
+ const productRows=productsUnavailable?[]:products.data.slice(0,10).map(p=>({id:String(p.id||'').slice(0,64),name:String(p.name||'').slice(0,120),active:!!p.active}));
  return {
   provider:'stripe',
   testMode:true,
-  scope:'read-only SaaS subscription + product sample (test mode), not live MRR or ledger totals',
+  scope:productsUnavailable
+   ?'read-only SaaS subscription status sample (test mode), not live MRR or ledger totals'
+   :'read-only SaaS subscription + product sample (test mode), not live MRR or ledger totals',
   sampleSize:Math.min(subs.data.length,10),
   more:!!subs.has_more,
   statuses,
   currencies,
-  products:products.data.slice(0,10).map(p=>({id:String(p.id||'').slice(0,64),name:String(p.name||'').slice(0,120),active:!!p.active})),
-  productSampleSize:Math.min(products.data.length,10),
-  productsMore:!!products.has_more,
+  products:productRows,
+  productSampleSize:productRows.length,
+  productsMore:productsUnavailable?false:!!products.has_more,
+  productsUnavailable:productsUnavailable||undefined,
   note:'Test-mode samples only. Do not report these counts as production MRR, ARR, or customer totals.',
   fetchedAt:new Date().toISOString(),
  };
@@ -91,8 +98,9 @@ export function businessReportProviders(query){
  add(/\b(?:seo|search performance|search console|organic traffic)\b/,['search-console']);
  add(/\b(?:analytics|website traffic|visitors?|page views?|sessions?|marketing)\b/,['ga4']);
  add(/\b(?:transactional email|email domain|deliverability|resend)\b/,['resend']);
- // Gmail after Resend so “email domain” / deliverability does not also pull the mailbox connector.
- add(/\b(?:mailbox|inbox)\b|\bemails?\b(?!\s+domain)/,['gmail']);
+ // Mailbox only via mailbox/inbox, or bare “email(s)” when not a Resend/deliverability topic.
+ add(/\b(?:mailbox|inbox)\b/,['gmail']);
+ if(!/\b(?:transactional email|email domain|deliverability|resend)\b/.test(q))add(/\bemails?\b/,['gmail']);
  add(/\b(?:calendar|appointments?|meetings?)\b/,['calendar']);
  add(/\b(?:support tickets?|incidents?|error monitoring)\b/,['sentry','linear']);
  return ids.slice(0,3);

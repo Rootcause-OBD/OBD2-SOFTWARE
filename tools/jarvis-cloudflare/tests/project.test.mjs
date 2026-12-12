@@ -1,4 +1,4 @@
-import {businessReportProviders} from '../business-connections.mjs';
+import {businessReportProviders,readStripeTestSnapshot} from '../business-connections.mjs';
 import stagingPilot from '../pilot.mjs';
 import {oneCheck, sandboxArguments, sourceStream, config as dedicatedConfig} from '../dedicated-smoke.mjs';
 import {execFile as execFileCb, spawn as spawnChild} from 'node:child_process';
@@ -1024,10 +1024,25 @@ test('business reporting selects only existing scoped read-only connectors and a
   assert.deepEqual(businessReportProviders('Show current marketing performance'),['google-ads','meta-ads','ga4']);
   assert.deepEqual(businessReportProviders('Show our current sales pipeline'),['hubspot']);
   assert.deepEqual(businessReportProviders('Check Resend email domain status'),['resend']);
+  assert.deepEqual(businessReportProviders('Check transactional email deliverability'),['resend']);
   assert.deepEqual(businessReportProviders('How many emails are in the mailbox?'),['gmail']);
   assert.deepEqual(businessReportProviders('Send emails to our sales leads'),[]);
   assert.deepEqual(businessReportProviders('How to plan a marketing campaign'),[]);
   assert.deepEqual(businessReportProviders('Forecast revenue for next year'),[]);
+});
+
+test('Stripe test snapshot keeps subscriptions when products are unauthorized',async()=>{
+  const snap=await readStripeTestSnapshot('sk_test_fixture',async(url)=>{
+    if(String(url).includes('/v1/subscriptions'))return Response.json({data:[{id:'sub_1',status:'active',livemode:false,currency:'aud'}],has_more:false});
+    if(String(url).includes('/v1/products'))return new Response('{}',{status:403});
+    throw Error('unexpected '+url);
+  });
+  assert.equal(snap.testMode,true);
+  assert.equal(snap.statuses.active,1);
+  assert.equal(snap.currencies.aud,1);
+  assert.equal(snap.productsUnavailable,true);
+  assert.deepEqual(snap.products,[]);
+  assert.match(snap.scope,/subscription status sample/);
 });
 
 test('natural language business report retrieves scoped Xero sample and prevents claims of full ledger',async t=>{
