@@ -338,11 +338,17 @@ test('slash menu includes every saved skill, custom skills and supported tools',
   const entries=menuEntries([{id:'custom-check',title:'My custom check',category:'Engineering'}],[{id:'cloudflare',has_secret:1},{id:'sentry',has_secret:0}]);
   assert.equal(entries.find(e=>e.skill==='custom-check').title,'My custom check');
   assert.equal(entries.find(e=>e.id==='tool-command').prefix,'run task: ');
-  assert.ok(entries.some(e=>e.id==='tool-merge'));
+  assert.ok(!entries.some(e=>e.id==='tool-merge'), 'merge is never executable in HQ');
+  assert.ok(!entries.some(e=>e.id==='tool-deploy'), 'deploy is never executable in HQ');
   assert.ok(entries.some(e=>e.connection==='cloudflare'));
   assert.ok(!entries.some(e=>e.connection==='sentry'));
   assert.deepEqual(filterEntries(entries,'custom-check').map(e=>e.skill),['custom-check']);
   assert.equal(filterEntries(entries,'no-such-tool').length,0);
+  const blocked=menuEntries([{id:'gstack-design-shotgun',title:'Design shotgun',command:'design-shotgun',origin:'gstack',requires:'An image-generation provider',description:'x'}],[]);
+  const blockedEntry=blocked.find(e=>e.skill==='gstack-design-shotgun');
+  assert.equal(blockedEntry.runnable,false);
+  assert.match(blockedEntry.description,/Unavailable here/);
+  assert.equal(blockedEntry.prefix,undefined);
 });
 
 test('slash query detects typing at a word boundary without mistaking repository paths', () => {
@@ -395,7 +401,8 @@ test('gstack imports the complete pinned skill catalog with canonical slash comm
   assert.equal(menu[0].command,'review');
   assert.equal(menu[0].prefix,'/review ');
   assert.match(ASSETS['/gstack-catalog.mjs'].body,/12bd33b648db98b981b480572bec1ac9eae34177/);
-  assert.match(ASSETS['/slash-menu.mjs'].body,/skill.origin==='gstack'/);
+  assert.match(ASSETS['/slash-menu.mjs'].body,/skill\.origin\s*===\s*'gstack'/);
+  assert.equal(menuEntries(GSTACK.skills).find(e=>e.command==='ios-qa')?.runnable,false);
 });
 
 test('gstack requests preserve real slash invocation and owner question continuation',()=>{

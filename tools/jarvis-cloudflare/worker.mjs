@@ -394,6 +394,7 @@ async function chatTurn(env,b,thread,content,attachments,hooks={},userMessage=nu
   if(b.skill){
    if(!isCapabilityEnabled(disabled,'skill:'+b.skill,skillOrigin))fail(409,'The selected skill is disabled in Skills & Plugins.');
    skill=await first(env,'SELECT * FROM skills WHERE id=?',b.skill)||definedSkill;
+   if(skill?.requires)fail(409,'Skill /'+(skill.command||b.skill)+' is unavailable here — requires: '+skill.requires+'. Nothing was queued.');
    if(!skill)fail(400,'The selected skill is unavailable. Choose an enabled skill or General assistant.');
    if(attachments.length)fail(400,'Clear the selected skill to review attached files; attachments use a separate review mode.');
   }
@@ -436,6 +437,7 @@ async function chatTurn(env,b,thread,content,attachments,hooks={},userMessage=nu
   if(requested){
    const gstackSkillObj=GSTACK.skills.find(s=>s.command===requested.skill||s.id===requested.skill);
    if(!isCapabilityEnabled(disabled,'skill:'+(gstackSkillObj?.id||requested.skill),'gstack'))fail(409,'Skill /'+requested.skill+' is disabled. Enable it in Skills & Plugins to run it.');
+   if(gstackSkillObj?.requires)return {reply:'Skill /'+requested.skill+' is unavailable here — requires: '+gstackSkillObj.requires+'. Nothing was queued.',job:null,source:null};
    if(requested.resume)return {reply:'The saved /'+requested.skill+' checkpoint is from the runner. This direct-chat build cannot resume it. Nothing was queued or changed.',job:null,source:null};
    // No runner: a gstack request is handled directly in chat. A review reads and
    // reviews the live source now; a change prepares exact edits and opens a pull
