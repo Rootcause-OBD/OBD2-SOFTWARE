@@ -249,16 +249,9 @@ export function createVoiceAssistant({ send, toast, onState, onReplies, onTransc
         const heard = wakeCommand(result[0].transcript, armedUntil > Date.now());
         if (!heard.wake) continue;
         if (!heard.command) {
-          if (speaking) {
-            // Barge-in: wake word alone stops TTS and arms for the follow-up command.
-            stopSpeech();
-            armedUntil = Date.now() + 8000;
-            clearTimeout(armTimer);
-            armTimer = setTimeout(() => { armedUntil = 0; idle(); }, 8000);
-            update('Listening for command…');
-            schedule();
-            continue;
-          }
+          // Wake word alone: stop TTS if needed, arm for the follow-up, keep THIS
+          // recognition session (do not schedule()/restart — that aborts listening).
+          if (speaking) stopSpeech();
           armedUntil = Date.now() + 8000;
           clearTimeout(armTimer);
           armTimer = setTimeout(() => { armedUntil = 0; idle(); }, 8000);
