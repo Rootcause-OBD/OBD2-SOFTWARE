@@ -1511,8 +1511,10 @@ function connectionsPanelHTML() {
   if (pulse && !pulse.skipped) pulseResultView = pulse;
   const pulseAt = pulse?.fetchedAt || ex.businessPulseLastAt;
   const pulseDetail = formatPulseResult(pulse);
-  const skipNote = pulseSkipNote;
-  pulseSkipNote = null; // one-shot — do not permanently hide the last successful detail
+  // Only consume when Connections is the active tab — Settings always receives this
+  // panel string, and a hidden rebuild must not wipe the one-shot skip message.
+  const skipNote = settingsTab === 'connections' ? pulseSkipNote : null;
+  if (settingsTab === 'connections') pulseSkipNote = null;
   const ghOff = disabled.has('connector:github');
   const ghOn = Boolean(gh?.has_secret) && !ghOff;
   const ghBadge = ghOff
@@ -1704,7 +1706,7 @@ function renderView() {
       capabilitiesPanelHTML: capabilitiesPanelHTML(),
       voiceSettingsHTML: voice.settingsHTML(),
       modelsPanelHTML: modelsCardHTML(),
-      connectionsPanelHTML: connectionsPanelHTML(),
+      connectionsPanelHTML: settingsTab === 'connections' ? connectionsPanelHTML() : '',
     })}</div>`;
     return;
   }
