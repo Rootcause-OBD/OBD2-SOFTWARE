@@ -1,5 +1,6 @@
 import { attachSlashMenu, menuEntries } from '/slash-menu.mjs';
-import { renderSkillsHubHTML, renderSettingsHubHTML } from '/hub-ui.mjs';
+import { renderSkillsHubHTML, renderSettingsHubHTML, renderAwarenessHubHTML, buildAttentionItems, attentionBadgeCount } from '/hub-ui.mjs';
+import { DEFAULT_WORKSPACE_VOICE_URL } from '/voice.js';
 import { createVoiceAssistant } from '/voice.js';
 
 const $ = s => document.querySelector(s);
@@ -38,6 +39,8 @@ const PAGES = [
   ['tasks', 'Tasks & Approvals'],
   ['approvals', 'Tasks & Approvals'],
   ['activity', 'Tasks & Approvals'],
+  ['attention', 'Awareness'],
+  ['capabilities', 'Awareness'],
   ['runner', 'Code Runner'],
   ['brain', 'Code Runner'],
   ['missions', 'Missions'],
@@ -113,6 +116,7 @@ let pluginQuery = '';
 let workTab = 'tasks';
 let runnerTab = 'queue';
 let knowledgeTab = 'library';
+let awarenessTab = 'inbox';
 let connQuery = '';
 let missionsLoading = false;
 let toastTimer;
@@ -210,6 +214,7 @@ function iconSvg(id) {
     knowledge: 'M4 5a2 2 0 0 1 2-2h12v18H6a2 2 0 0 1-2-2V5z M8 7h6 M8 11h6',
     skills: 'M12 2l2.4 7.4H22l-6.2 4.5 2.4 7.4L12 16.8l-6.2 4.5 2.4-7.4L2 9.4h7.6L12 2z',
     overview: 'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
+    attention: 'M12 3a6 6 0 0 1 6 6c0 4-6 10-6 10S6 13 6 9a6 6 0 0 1 6-6z M12 11a2 2 0 1 0 0-4 2 2 0 0 0 0 4z',
     brain: 'M12 4v16 M7 5a4 4 0 0 0-3 6.5A4 4 0 0 0 8 19h4 M17 5a4 4 0 0 1 3 6.5A4 4 0 0 1 16 19h-4',
     code: 'M8 7l-5 5 5 5 M16 7l5 5-5 5 M13.5 4l-3 16',
     finance: 'M4 3h16v18H4z M8 8h8 M8 12h2 M14 12h2 M8 16h2 M14 16h2',
@@ -238,6 +243,8 @@ function applyCanonicalRoute(id) {
   if (id === 'models') { page = 'settings'; settingsTab = 'models'; return; }
   if (id === 'plugins') { page = 'settings'; settingsTab = 'connections'; return; }
   if (id === 'command' || id === 'more') { page = 'overview'; return; }
+  if (id === 'capabilities') { page = 'attention'; awarenessTab = 'capabilities'; return; }
+  if (id === 'attention') { page = 'attention'; return; }
   page = id;
 }
 
@@ -254,6 +261,7 @@ function urlFor(targetId) {
   if (targetId === 'knowledge' && knowledgeTab === 'memory') return '/dashboard/memory';
   if (targetId === 'settings' && settingsTab === 'models') return '/dashboard/models';
   if (targetId === 'settings' && settingsTab === 'connections') return '/dashboard/plugins';
+  if (targetId === 'attention' && awarenessTab === 'capabilities') return '/dashboard/capabilities';
   return '/dashboard/' + targetId;
 }
 
@@ -461,6 +469,14 @@ function renderSidebar() {
   const pendingApprovals = (data?.approvals || []).filter(a => a.status === 'pending').length;
   const workBadge = openTasks + pendingApprovals;
   const activeJobs = (data?.runner?.jobs || []).filter(j => ['queued', 'running'].includes(j.status)).length;
+  const attentionCount = attentionBadgeCount(buildAttentionItems({
+    approvals: data?.approvals || [],
+    upgradeProposals: data?.upgradeProposals || [],
+    tasks: data?.tasks || [],
+    runner: data?.runner || {},
+    brain: data?.brain || {},
+    mutedIds: data?.attentionMutedIds || [],
+  }));
 
   const navBtn = (id, label, icon, count = 0, warn = false) =>
     `<button type="button" class="nav-item ${page === id ? 'is-active' : ''}" data-page="${id}" ${page === id ? 'aria-current="page"' : ''}>` +
@@ -474,6 +490,7 @@ function renderSidebar() {
   navEl.innerHTML =
     `<div class="nav-section">` +
       `<span class="nav-section-label">Workspace</span>` +
+      navBtn('attention', 'Awareness', 'attention', attentionCount, attentionCount > 0) +
       navBtn('tasks', 'Tasks & Approvals', 'tasks', workBadge, pendingApprovals > 0) +
       navBtn('runner', 'Code Runner', 'runner', activeJobs, activeJobs > 0) +
       navBtn('missions', 'Missions', 'missions') +
@@ -1495,10 +1512,10 @@ function renderOverview(v) {
       `<button type="button" class="btn primary sm" data-page="chat">Back to Chat</button></div>` +
       `<div class="ws-body">` +
         `<div class="stat-grid">` +
+          `<button type="button" class="stat-card" data-page="attention"><span>Attention Inbox</span><strong>${attentionBadgeCount(buildAttentionItems({ approvals: data.approvals || [], upgradeProposals: data.upgradeProposals || [], tasks: data.tasks || [], runner: r, brain: b, mutedIds: data.attentionMutedIds || [] }))}</strong><small>Go / Mute</small></button>` +
           `<button type="button" class="stat-card" data-page="tasks"><span>Open Tasks</span><strong>${openTasks.length}</strong><small>Work in progress</small></button>` +
           `<button type="button" class="stat-card" data-page="approvals"><span>Pending Approvals</span><strong>${pending}</strong><small>Owner sign-off</small></button>` +
-          `<button type="button" class="stat-card" data-page="skills"><span>Active Skills</span><strong>${activeSkillsCount}</strong><small>Playbooks &amp; gstack</small></button>` +
-          `<button type="button" class="stat-card" data-page="plugins"><span>Saved Credentials</span><strong>${credentialCount()} / 18</strong><small>${r.connected ? 'Runner connected' : 'Runner standby'}</small></button>` +
+          `<button type="button" class="stat-card" data-page="capabilities"><span>Capabilities</span><strong>${activeSkillsCount}</strong><small>Live HQ readiness</small></button>` +
         `</div>` +
         `<section class="ws-section"><div class="ws-section-head"><h3>Business Department Playbooks</h3></div>` +
           `<div class="card-grid">` +
@@ -1547,6 +1564,11 @@ function renderView() {
   v.className = 'canvas';
   if (page === 'chat') { renderChat(v); return; }
   if (page === 'tasks') { renderTasksHub(v); return; }
+  if (page === 'attention') {
+    const workspaceUrl = voice?.workspaceUrl || DEFAULT_WORKSPACE_VOICE_URL;
+    v.innerHTML = `<div class="ws-page">${renderAwarenessHubHTML(data, { awarenessTab, workspaceUrl })}</div>`;
+    return;
+  }
   if (page === 'runner') { renderRunnerHub(v); return; }
   if (page === 'missions') { renderMissions(v); return; }
   if (page === 'knowledge') { renderKnowledgeHub(v); return; }
@@ -2122,6 +2144,21 @@ document.addEventListener('click', async e => {
     if (target.dataset.workTab) { workTab = target.dataset.workTab; history.replaceState({}, '', urlFor('tasks')); renderView(); return; }
     if (target.dataset.runnerTab) { runnerTab = target.dataset.runnerTab; history.replaceState({}, '', urlFor('runner')); renderView(); return; }
     if (target.dataset.knowledgeTab) { knowledgeTab = target.dataset.knowledgeTab; history.replaceState({}, '', urlFor('knowledge')); renderView(); return; }
+    if (target.dataset.awarenessTab) {
+      awarenessTab = target.dataset.awarenessTab === 'capabilities' ? 'capabilities' : 'inbox';
+      history.replaceState({}, '', urlFor('attention'));
+      renderView();
+      return;
+    }
+    if (target.dataset.attentionMute) {
+      target.disabled = true;
+      try {
+        await post('attention/mute', { id: target.dataset.attentionMute });
+        await refresh();
+        toast('Attention item muted.');
+      } finally { target.disabled = false; }
+      return;
+    }
     if (target.dataset.settingsTab) { settingsTab = target.dataset.settingsTab; history.replaceState({}, '', urlFor('settings')); renderView(); return; }
     if (target.dataset.pluginTab) { pluginTab = target.dataset.pluginTab; renderView(); return; }
     if (target.dataset.pluginToggle) {
