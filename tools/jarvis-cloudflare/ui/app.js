@@ -1,5 +1,5 @@
 import { attachSlashMenu, menuEntries } from '/slash-menu.mjs';
-import { renderSkillsHubHTML, renderSettingsHubHTML, renderAwarenessHubHTML, buildAttentionItems, attentionBadgeCount } from '/hub-ui.mjs';
+import { renderSkillsHubHTML, renderSettingsHubHTML, renderAwarenessHubHTML, buildAttentionItems, attentionBadgeCount, buildCapabilityDashboard } from '/hub-ui.mjs';
 import { DEFAULT_WORKSPACE_VOICE_URL } from '/voice.js';
 import { createVoiceAssistant } from '/voice.js';
 
@@ -244,7 +244,7 @@ function applyCanonicalRoute(id) {
   if (id === 'plugins') { page = 'settings'; settingsTab = 'connections'; return; }
   if (id === 'command' || id === 'more') { page = 'overview'; return; }
   if (id === 'capabilities') { page = 'attention'; awarenessTab = 'capabilities'; return; }
-  if (id === 'attention') { page = 'attention'; return; }
+  if (id === 'attention') { page = 'attention'; awarenessTab = 'inbox'; return; }
   page = id;
 }
 
@@ -1504,7 +1504,22 @@ function renderOverview(v) {
   const pending = (data.approvals || []).filter(a => a.status === 'pending').length;
   const r = data.runner || {};
   const b = data.brain || {};
-  const activeSkillsCount = data.registry?.counts?.skillsEnabled ?? (data.skills || []).length;
+  const inboxCount = attentionBadgeCount(buildAttentionItems({
+    approvals: data.approvals || [],
+    upgradeProposals: data.upgradeProposals || [],
+    tasks: data.tasks || [],
+    runner: r,
+    brain: b,
+    mutedIds: data.attentionMutedIds || [],
+  }));
+  const capsReady = buildCapabilityDashboard({
+    registry: data.registry || {},
+    runner: r,
+    brain: b,
+    ai: Boolean(data.ai),
+    upgrade: data.upgrade || {},
+    workspaceUrl: voice?.workspaceUrl || DEFAULT_WORKSPACE_VOICE_URL,
+  }).summary.ready;
 
   v.innerHTML =
     `<div class="ws-page">` +
@@ -1512,10 +1527,10 @@ function renderOverview(v) {
       `<button type="button" class="btn primary sm" data-page="chat">Back to Chat</button></div>` +
       `<div class="ws-body">` +
         `<div class="stat-grid">` +
-          `<button type="button" class="stat-card" data-page="attention"><span>Attention Inbox</span><strong>${attentionBadgeCount(buildAttentionItems({ approvals: data.approvals || [], upgradeProposals: data.upgradeProposals || [], tasks: data.tasks || [], runner: r, brain: b, mutedIds: data.attentionMutedIds || [] }))}</strong><small>Go / Mute</small></button>` +
+          `<button type="button" class="stat-card" data-page="attention"><span>Attention Inbox</span><strong>${inboxCount}</strong><small>Go / Mute</small></button>` +
           `<button type="button" class="stat-card" data-page="tasks"><span>Open Tasks</span><strong>${openTasks.length}</strong><small>Work in progress</small></button>` +
           `<button type="button" class="stat-card" data-page="approvals"><span>Pending Approvals</span><strong>${pending}</strong><small>Owner sign-off</small></button>` +
-          `<button type="button" class="stat-card" data-page="capabilities"><span>Capabilities</span><strong>${activeSkillsCount}</strong><small>Live HQ readiness</small></button>` +
+          `<button type="button" class="stat-card" data-page="capabilities"><span>Capabilities</span><strong>${capsReady}</strong><small>Ready on HQ now</small></button>` +
         `</div>` +
         `<section class="ws-section"><div class="ws-section-head"><h3>Business Department Playbooks</h3></div>` +
           `<div class="card-grid">` +

@@ -120,25 +120,20 @@ export function buildAttentionItems({
   }
 
   const lastBrainRun = Array.isArray(brain?.runs) ? brain.runs[0] : null;
-  const brainFailed = brain?.last_status === 'error'
-    || brain?.lastStatus === 'error'
-    || lastBrainRun?.status === 'error'
-    || lastBrainRun?.status === 'failed';
+  const brainFailed = lastBrainRun
+    && (lastBrainRun.status === 'error' || lastBrainRun.status === 'failed');
   if (brainFailed) {
+    // Per-run id so muting one failure does not hide a later failed run.
+    const runKey = String(lastBrainRun.id || lastBrainRun.finished_at || lastBrainRun.started_at || 'unknown')
+      .replace(/[^a-zA-Z0-9_.:-]/g, '')
+      .slice(0, 80) || 'unknown';
     items.push({
-      id: attentionId('brain', 'last-error'),
+      id: attentionId('brain', runKey),
       source: 'brain',
       title: 'Autonomous brain review failed',
-      detail: String(
-        lastBrainRun?.summary
-        || lastBrainRun?.error
-        || brain.last_summary
-        || brain.lastSummary
-        || brain.error
-        || 'Last scheduled review ended in error.'
-      ).slice(0, 280),
+      detail: String(lastBrainRun.summary || lastBrainRun.error || 'Last scheduled review ended in error.').slice(0, 280),
       severity: 'danger',
-      createdAt: lastBrainRun?.finished_at || lastBrainRun?.started_at || brain.last_run_at || brain.lastChecked || null,
+      createdAt: lastBrainRun.finished_at || lastBrainRun.started_at || null,
       go: { page: 'brain' },
     });
   }

@@ -42,9 +42,17 @@ test('buildAttentionItems aggregates pending HQ signals and respects mutes', () 
   assert.ok(ids.includes('task:t1'));
   assert.ok(!ids.includes('task:t2'), 'normal tasks excluded');
   assert.ok(ids.includes('runner:j1'));
-  assert.ok(ids.includes('brain:last-error'));
-  assert.equal(items[0].id, 'brain:last-error', 'newest first');
+  assert.ok(ids.includes('brain:br1'), 'brain mute key is per-run');
+  assert.equal(items[0].id, 'brain:br1', 'newest first');
   assert.equal(attentionBadgeCount(items), items.length);
+
+  const mutedLater = buildAttentionItems({
+    brain: {
+      runs: [{ id: 'br2', status: 'error', summary: 'New failure', finished_at: '2026-12-13T05:00:00Z' }],
+    },
+    mutedIds: ['brain:br1'],
+  });
+  assert.ok(mutedLater.some(i => i.id === 'brain:br2'), 'later brain failure still surfaces');
 });
 
 test('buildCapabilityDashboard labels Workspace-only surfaces honestly', () => {
