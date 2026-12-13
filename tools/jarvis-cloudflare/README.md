@@ -169,6 +169,25 @@ Cloudflare and other provider credentials belong in the deployment workflow's
 secrets. Existing encrypted read-only business integrations remain read-only.
 Local uncommitted changes are not available to a cloud runner until published.
 
+## Business connectors & pulse automation
+
+Settings → Connections lists GitHub, Stripe (test mode only), and 16 other
+read-only SaaS connectors. Cards show **Connected** or **Disconnected** only —
+Check / Review stay disabled until a scoped credential is verified and saved to
+D1 (AES-GCM via `ENCRYPTION_KEY`). Slash-menu connection entries appear only for
+connected providers.
+
+**Business pulse** (opt-in in Settings → Execution) samples up to five already
+connected connectors on the Worker cron (~6 hour cooldown), writes a bounded
+memory + activity row, and never emails, charges, refunds, or triggers n8n.
+Owner can also `POST /api/connections/pulse`. Status inventory:
+`GET /api/connections/status`.
+
+Jack pastes credentials in the HQ UI (not Worker `wrangler secret` for per-
+provider SaaS keys). Short-lived OAuth tokens (Xero / Google / Meta) must be
+re-pasted when Check fails — there is no automatic OAuth renewal.
+Product `STRIPE_SECRET_KEY` / live Resend send keys are **not** reused here.
+
 ## Checks
 
 Run `node --test tools/jarvis-cloudflare/tests/project.test.mjs` from the repository

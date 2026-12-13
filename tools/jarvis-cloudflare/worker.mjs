@@ -14,6 +14,7 @@ import {chatConnector} from './slash-menu.mjs';
 import {threadPreferences,changeThreadPreferences,ensureThreadPreferences,personalPreferences,savePersonalPreferences,personalGuidance} from './chat-preferences.mjs';
 import {externalProvider,verifyExternalModel,externalReply,hasExternalSecret} from './external-models.mjs';
 import {businessReportProviders,readStripeTestSnapshot} from './business-connections.mjs';
+import {connectorInventory,runBusinessPulse,businessPulseState,MANUAL_OAUTH_IDS} from './business-automations.mjs';
 import {dedicatedSmokeClaims,workstationEnabled,WORKSTATION_ORIGIN,DEDICATED_CHECKS} from './dedicated-policy.mjs';
 import {runnerState,queueJob,claimJob,finishJob,verifyRunnerToken,patchPrompt,validateEdits} from './runner.mjs';
 import {parseTask,taskList} from './runner-tasks.mjs';
@@ -256,6 +257,21 @@ export async function route(req,env,ctx){const url=new URL(req.url),path=url.pat
  if(path.match(/^\/api\/approvals\/[a-f0-9-]+$/)&&method==='PATCH'){const b=await body(req);if(!['approved','rejected'].includes(b.status))fail(400,'Invalid decision.');const r=await run(env,"UPDATE approvals SET status=? WHERE id=? AND status='pending'",b.status,path.split('/').pop());if(!r.meta.changes)fail(409,'Proposal is missing or already reviewed.');await audit(env,'decision','Proposal '+b.status+'; no external action executed.');return json({ok:true,executed:false});}
  if(path==='/api/connections'&&method==='POST'){const b=await body(req);if(!IDS.includes(b.id))fail(400,'Unsupported connection.');await checkConnectorRead(env,b.id);if(!env.ENCRYPTION_KEY)fail(503,'Secure storage unavailable.');const cfg=configFor(b.id,b.id==='ollama'?b.model:b.resource);await quota(env,'connector-save:'+b.id,8,3600);const facts=await inspectConnection(b.id,cfg,b.secret);const secret=await seal(b.secret,env.ENCRYPTION_KEY);await run(env,'INSERT INTO integrations VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET config=excluded.config,secret=excluded.secret,updated_at=excluded.updated_at',b.id,JSON.stringify(cfg),secret,now());await audit(env,'integration','Verified and saved '+b.id+(b.id==='ollama'?' model connection.':' read connector.'));return json(facts);}
  if(path==='/api/connections/check'&&method==='POST'){const b=await body(req);return json(await readConnection(env,b.id));}
+ if(path==='/api/connections/status'&&method==='GET'){
+  const disabled=await loadDisabledSet(env);
+  const integrations=await rows(env,'SELECT id,config,updated_at,length(secret)>0 AS has_secret FROM integrations');
+  const inventory=connectorInventory(integrations,disabled);
+  const pulse=await businessPulseState(env);
+  return json({...inventory,oauthManualIds:[...MANUAL_OAUTH_IDS],pulse,readOnly:true});
+ }
+ if(path==='/api/connections/pulse'&&method==='POST'){
+  await quota(env,'business-pulse',6,3600);
+  const result=await runBusinessPulse(env,{force:true,trigger:'owner',readConnection});
+  await audit(env,'business_pulse',result.skipped
+   ?('Business pulse skipped ('+result.reason+').')
+   :('Owner ran business pulse: '+(result.samples||[]).filter(s=>s.ok).length+' ok / '+(result.samples||[]).length+' sampled.'));
+  return json(result);
+ }
  if(path==='/api/model-providers'&&method==='POST'){
   const b=await body(req,8000);
   if(!externalProvider(b.id))fail(400,'Choose OpenAI or Anthropic.');
@@ -567,4 +583,11 @@ async function readConnection(env,id){
  return inspectConnection(id,JSON.parse(row.config),key);
 }
 async function brainToken(env){const integration=await first(env,"SELECT secret FROM integrations WHERE id='github'");return integration?.secret?unseal(integration.secret,env.ENCRYPTION_KEY):'';}
-export default {async scheduled(controller,env,ctx){const task=(async()=>{if((await control(env)).paused)return;return runBrain(env,{trigger:'cron',getToken:()=>brainToken(env)});})();ctx.waitUntil(task);await task;},async fetch(req,env,ctx){let response;try{response=await route(req,env,ctx);}catch(e){const status=e.status||500;if(status===500)console.error(JSON.stringify({event:'request_error',path:new URL(req.url).pathname}));response=json({error:status===500?'Something went wrong. Please try again.':e.message},status);}const h=new Headers(response.headers);h.set('X-Content-Type-Options','nosniff');h.set('Referrer-Policy','no-referrer');h.set('X-Frame-Options','DENY');h.set('Permissions-Policy','microphone=(self), camera=(), geolocation=()');h.set('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");h.set('Strict-Transport-Security','max-age=31536000');if(new URL(req.url).pathname.startsWith('/api/'))h.set('Cache-Control','no-store');return new Response(response.body,{status:response.status,headers:h});}};
+export default {async scheduled(controller,env,ctx){const task=(async()=>{
+  if((await control(env)).paused)return;
+  // Brain and pulse are independent — a brain failure must not skip an enabled pulse.
+  let brain=null,pulse=null;
+  try{brain=await runBrain(env,{trigger:'cron',getToken:()=>brainToken(env)});}catch(e){console.error(JSON.stringify({event:'brain_cron_error',message:String(e?.message||e).slice(0,200)}));}
+  try{pulse=await runBusinessPulse(env,{trigger:'cron',readConnection});}catch(e){console.error(JSON.stringify({event:'business_pulse_error',message:String(e?.message||e).slice(0,200)}));}
+  return {brain,pulse};
+ })();ctx.waitUntil(task);await task;},async fetch(req,env,ctx){let response;try{response=await route(req,env,ctx);}catch(e){const status=e.status||500;if(status===500)console.error(JSON.stringify({event:'request_error',path:new URL(req.url).pathname}));response=json({error:status===500?'Something went wrong. Please try again.':e.message},status);}const h=new Headers(response.headers);h.set('X-Content-Type-Options','nosniff');h.set('Referrer-Policy','no-referrer');h.set('X-Frame-Options','DENY');h.set('Permissions-Policy','microphone=(self), camera=(), geolocation=()');h.set('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");h.set('Strict-Transport-Security','max-age=31536000');if(new URL(req.url).pathname.startsWith('/api/'))h.set('Cache-Control','no-store');return new Response(response.body,{status:response.status,headers:h});}};

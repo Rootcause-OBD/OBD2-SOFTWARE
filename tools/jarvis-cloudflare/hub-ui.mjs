@@ -260,6 +260,7 @@ export function renderSettingsHubHTML(data, {
       `<div class="check-stack">` +
       `<label class="check-row"><input type="checkbox" name="runnerEnabled" ${ex.runnerEnabled ? 'checked' : ''}><span>Enable Code &amp; gstack Runner queue</span></label>` +
       `<label class="check-row"><input type="checkbox" name="brainEnabled" ${ex.brainEnabled ? 'checked' : ''}><span>Enable 5-minute scheduled Autonomous Brain observer</span></label>` +
+      `<label class="check-row"><input type="checkbox" name="businessPulseEnabled" ${ex.businessPulseEnabled ? 'checked' : ''}><span>Enable business connector pulse (read-only sample of connected providers every ~6 hours)</span></label>` +
       `<label class="check-row"><input type="checkbox" name="limitsEnabled" ${ex.limitsEnabled ? 'checked' : ''}><span>Enforce concurrent &amp; daily job rate limits</span></label>` +
       `</div>` +
       `<div class="form-grid-3">` +
@@ -289,7 +290,7 @@ export function renderSettingsHubHTML(data, {
         `<div class="card-grid">` +
         conns.map(cn =>
           `<article class="card"><div class="card-top"><strong>${escHtml(cn.title)}</strong>` +
-          `<span class="badge ${cn.connected ? 'ok' : ''}">${cn.connected ? 'Secret saved' : 'Unconnected'}</span></div>` +
+          `<span class="badge ${cn.connected ? 'ok' : 'warn'}">${cn.connected ? 'Connected' : 'Disconnected'}</span></div>` +
           `<p class="card-desc">${escHtml(cn.description)}</p>` +
           `<div class="card-foot">${toggleButton(cn.pluginId, cn.enabled, cn.title)}` +
           `<button type="button" class="btn secondary sm" data-page="plugins">Configure</button></div></article>`
