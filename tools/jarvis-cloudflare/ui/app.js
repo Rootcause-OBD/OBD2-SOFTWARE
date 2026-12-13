@@ -1490,13 +1490,14 @@ function connectionsPanelHTML() {
   const pulseDetail = formatPulseResult(pulseResultView || pulse);
 
   return `<div class="callout">Secrets are AES-GCM encrypted in D1 and never returned to the browser or exposed to untrusted sandboxes. All business connectors are strictly <strong>read-only</strong>. Disconnected cards cannot Check or Review until you verify &amp; save a scoped credential. Short-lived OAuth tokens (Xero, Google, Meta) must be re-pasted when Check fails — there is no automatic OAuth renewal.</div>` +
-    `<div class="stat-grid" style="margin-bottom:1rem">` +
+    `<div class="ws-stack">` +
+    `<div class="stat-grid">` +
       `<div class="stat-card"><span>Connected</span><strong>${connectedN}</strong><small>Encrypted secrets in D1</small></div>` +
       `<div class="stat-card"><span>Disconnected</span><strong>${discHonest}</strong><small>Honest empty — not wired</small></div>` +
       `<div class="stat-card"><span>Disabled plugins</span><strong>${disabledN}</strong><small>Credential may still be saved</small></div>` +
       `<div class="stat-card"><span>Business pulse</span><strong>${ex.businessPulseEnabled ? 'On' : 'Off'}</strong><small>${pulseAt ? 'Last ' + esc(safeDate(pulseAt)) : 'No run yet'} · ${pulse ? ((pulse.okCount || 0) + '/' + ((pulse.okCount || 0) + (pulse.failCount || 0))) : '—'}</small></div>` +
     `</div>` +
-    `<article class="card" style="margin-bottom:1rem">` +
+    `<article class="card">` +
       `<div class="card-top"><h3 class="card-title">Business pulse automation</h3><span class="badge ${ex.businessPulseEnabled ? 'ok' : 'warn'}">${ex.businessPulseEnabled ? 'Scheduled' : 'Disabled'}</span></div>` +
       `<p class="card-desc">Opt-in cron samples up to 5 <em>already connected</em> read-only connectors every ~6 hours (alongside the brain tick). Keeps one rolling memory slot + activity row. Never sends email, charges, or triggers n8n. Paused execution blocks both cron and Run pulse now.</p>` +
       `<div class="card-foot">` +
@@ -1505,6 +1506,7 @@ function connectionsPanelHTML() {
       `</div>` +
       `<pre class="output-pre" id="business-pulse-result"${pulseDetail ? '' : ' hidden'}>${pulseDetail ? esc(pulseDetail) : ''}</pre>` +
     `</article>` +
+    `</div>` +
     `<div class="hub-toolbar"><input id="conn-search-input" class="search-field" type="search" value="${esc(connQuery)}" placeholder="Filter integrations (GitHub, Stripe, Xero, Cloudflare, GA4…)" aria-label="Filter integrations"></div>` +
     `<div class="card-grid">` +
       `<article class="card">` +
