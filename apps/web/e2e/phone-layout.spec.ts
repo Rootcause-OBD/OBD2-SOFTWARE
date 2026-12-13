@@ -32,3 +32,30 @@ test("the job's scan and clear buttons are on screen on a phone", async ({ page,
     expect(box && box.x + box.width).toBeLessThanOrEqual(412);
   }
 });
+
+test("the phone menu covers the screen and shows what the top bar hides", async ({ page, context }) => {
+  await useStandIns(context);
+  await connectDemoCar(page);
+  await page.goto("/jobs/j1");
+  await page.getByRole("button", { name: "Open menu" }).click();
+  const menu = page.getByRole("dialog", { name: "Menu" });
+  // Rendered inside the blurred sticky header, the drawer was clipped to the
+  // header's height and the links drew over the page.
+  const box = await menu.boundingBox();
+  expect(box?.height).toBe(915);
+  for (const name of [/Vehicles & jobs/, /plan.*AI \d+\/\d+/i, /Lease:/]) {
+    await expect(menu.getByRole("link", { name })).toBeVisible();
+  }
+});
+
+test("on a small phone the top bar fits and the DEMO badge doesn't cover the safety badge", async ({ page, context }) => {
+  await page.setViewportSize({ width: 360, height: 740 });
+  await useStandIns(context);
+  await connectDemoCar(page);
+  await page.goto("/jobs/j1");
+  await expect(page.getByRole("status", { name: /Safety mode/ })).toBeVisible();
+  const demo = await page.locator("header").getByText("DEMO", { exact: true }).first().boundingBox();
+  const safety = await page.getByRole("status", { name: /Safety mode/ }).boundingBox();
+  expect(demo && safety && demo.x + demo.width).toBeLessThanOrEqual(safety!.x);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
+});
