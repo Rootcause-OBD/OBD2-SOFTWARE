@@ -419,6 +419,7 @@ export function createVoiceAssistant({ send, toast, onState, onReplies, onTransc
     speakNow(text) { speak(text, true); },
     get speaking() { return speaking; },
     get enabled() { return toolEnabled; },
+    get workspaceUrl() { return workspaceVoiceUrl(prefs.workspaceUrl); },
     setEnabled(value) {
       toolEnabled = Boolean(value);
       if (!toolEnabled) {
