@@ -139,3 +139,30 @@ test('business pulse records failed OAuth sample without inventing success', asy
   assert.match(result.samples[0].error, /401/);
   assert.equal(DEFAULT_SETTINGS.businessPulseEnabled, false);
 });
+
+test('business pulse keeps a single rolling memory and respects pause even when forced', async t => {
+  const { env, db } = fixtureEnv(t);
+  db.prepare('INSERT INTO jarvis_settings VALUES(?,?,?)').run(
+    'businessPulseEnabled', JSON.stringify(true), new Date().toISOString()
+  );
+  db.prepare('INSERT INTO integrations VALUES(?,?,?,?)').run(
+    'stripe', '{}', 'sealed', new Date().toISOString()
+  );
+
+  const read = async () => ({ provider: 'stripe', testMode: true, sampleSize: 1, statuses: { active: 1 } });
+  await runBusinessPulse(env, { force: true, trigger: 'owner', readConnection: read });
+  await runBusinessPulse(env, { force: true, trigger: 'owner', readConnection: read });
+  const memories = db.prepare('SELECT id, title FROM memories').all();
+  assert.equal(memories.length, 1);
+  assert.equal(memories[0].id, 'business-pulse-latest');
+  assert.equal(memories[0].title, 'Business pulse (latest)');
+
+  db.prepare('UPDATE upgrade_control SET paused = 1 WHERE id = 1').run();
+  const paused = await runBusinessPulse(env, {
+    force: true,
+    trigger: 'owner',
+    readConnection: async () => { throw new Error('must not call providers while paused'); },
+  });
+  assert.equal(paused.skipped, true);
+  assert.equal(paused.reason, 'paused');
+});

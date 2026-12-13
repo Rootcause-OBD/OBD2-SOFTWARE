@@ -128,7 +128,8 @@ export async function runBusinessPulse(env, {
   }
   try {
     const policy = await control(env);
-    if (policy.paused && !force) {
+    // Pause always wins — even owner "Run pulse now" (force) must not call providers while paused.
+    if (policy.paused) {
       return { skipped: true, reason: 'paused', enabled: Boolean(cfg.businessPulseEnabled), trigger };
     }
   } catch {
@@ -200,9 +201,10 @@ export async function runBusinessPulse(env, {
     note: result.note,
   });
 
-  // Persist a bounded memory for daily-brief / tool-health playbooks (no secrets).
+  // Single rolling memory slot — never pile pulse JSON on top of owner notes.
   try {
-    const title = 'Business pulse ' + result.fetchedAt.slice(0, 10);
+    const memoryId = 'business-pulse-latest';
+    const title = 'Business pulse (latest)';
     const content = JSON.stringify({
       fetchedAt: result.fetchedAt,
       ok: samples.filter(s => s.ok).map(s => s.summary),
@@ -210,9 +212,11 @@ export async function runBusinessPulse(env, {
       disconnectedCount: result.inventory.disconnected,
       note: result.note,
     }).slice(0, 5500);
+    await env.DB.prepare('DELETE FROM memories WHERE id = ? OR title LIKE ?')
+      .bind(memoryId, 'Business pulse%').run();
     await env.DB.prepare(
       'INSERT INTO memories (id, title, content, created_at) VALUES (?, ?, ?, ?)'
-    ).bind(crypto.randomUUID(), title, content, result.fetchedAt).run();
+    ).bind(memoryId, title, content, result.fetchedAt).run();
   } catch {
     // memories table may be absent in narrow fixtures
   }

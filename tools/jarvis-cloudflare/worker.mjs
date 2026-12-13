@@ -585,9 +585,9 @@ async function readConnection(env,id){
 async function brainToken(env){const integration=await first(env,"SELECT secret FROM integrations WHERE id='github'");return integration?.secret?unseal(integration.secret,env.ENCRYPTION_KEY):'';}
 export default {async scheduled(controller,env,ctx){const task=(async()=>{
   if((await control(env)).paused)return;
-  const brain=await runBrain(env,{trigger:'cron',getToken:()=>brainToken(env)});
-  // Opt-in read-only business connector pulse (6h cooldown; skipped when disabled).
-  let pulse=null;
+  // Brain and pulse are independent — a brain failure must not skip an enabled pulse.
+  let brain=null,pulse=null;
+  try{brain=await runBrain(env,{trigger:'cron',getToken:()=>brainToken(env)});}catch(e){console.error(JSON.stringify({event:'brain_cron_error',message:String(e?.message||e).slice(0,200)}));}
   try{pulse=await runBusinessPulse(env,{trigger:'cron',readConnection});}catch(e){console.error(JSON.stringify({event:'business_pulse_error',message:String(e?.message||e).slice(0,200)}));}
   return {brain,pulse};
  })();ctx.waitUntil(task);await task;},async fetch(req,env,ctx){let response;try{response=await route(req,env,ctx);}catch(e){const status=e.status||500;if(status===500)console.error(JSON.stringify({event:'request_error',path:new URL(req.url).pathname}));response=json({error:status===500?'Something went wrong. Please try again.':e.message},status);}const h=new Headers(response.headers);h.set('X-Content-Type-Options','nosniff');h.set('Referrer-Policy','no-referrer');h.set('X-Frame-Options','DENY');h.set('Permissions-Policy','microphone=(self), camera=(), geolocation=()');h.set('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");h.set('Strict-Transport-Security','max-age=31536000');if(new URL(req.url).pathname.startsWith('/api/'))h.set('Cache-Control','no-store');return new Response(response.body,{status:response.status,headers:h});}};

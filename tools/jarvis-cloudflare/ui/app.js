@@ -118,6 +118,8 @@ let runnerTab = 'queue';
 let knowledgeTab = 'library';
 let awarenessTab = 'inbox';
 let connQuery = '';
+/** Last pulse payload to keep visible across refresh() rebuilds. */
+let pulseResultView = null;
 let missionsLoading = false;
 let toastTimer;
 
@@ -1448,6 +1450,24 @@ function capabilitiesPanelHTML() {
 
 const OAUTH_MANUAL_IDS = new Set(['xero', 'google-ads', 'meta-ads', 'ga4', 'search-console', 'gmail', 'calendar']);
 
+function formatPulseResult(pulse) {
+  if (!pulse || typeof pulse !== 'object') return '';
+  if (pulse.skipped) return `Skipped (${pulse.reason || 'unknown'}).`;
+  if (!Array.isArray(pulse.samples) && pulse.okCount === undefined) return '';
+  return JSON.stringify({
+    fetchedAt: pulse.fetchedAt || null,
+    inventory: pulse.inventory || null,
+    samples: Array.isArray(pulse.samples)
+      ? pulse.samples.map(s => s.ok
+        ? { id: s.id, ok: true, summary: s.summary }
+        : { id: s.id, ok: false, error: s.error, needsReauth: s.needsReauth })
+      : undefined,
+    okCount: pulse.okCount,
+    failCount: pulse.failCount,
+    note: pulse.note || null,
+  }, null, 2);
+}
+
 function connectionsPanelHTML() {
   const gh = (data?.integrations || []).find(i => i.id === 'github');
   const stripe = (data?.integrations || []).find(i => i.id === 'stripe');
@@ -1457,6 +1477,7 @@ function connectionsPanelHTML() {
   const secretIds = new Set((data?.integrations || []).filter(i => i.has_secret && i.id !== 'ollama').map(i => i.id));
   const catalogIds = ['github', 'stripe', ...CONNECTOR_UI.map(([id]) => id)];
   const connectedN = catalogIds.filter(id => secretIds.has(id) && !disabled.has('connector:' + id)).length;
+  const disabledN = catalogIds.filter(id => disabled.has('connector:' + id)).length;
   // GitHub without a token is still usable (public) — not counted as disconnected.
   const discHonest = catalogIds.filter(id => {
     if (disabled.has('connector:' + id)) return false;
@@ -1466,22 +1487,23 @@ function connectionsPanelHTML() {
   const ex = data?.settings?.execution || {};
   const pulse = ex.businessPulseLastResult;
   const pulseAt = ex.businessPulseLastAt;
+  const pulseDetail = formatPulseResult(pulseResultView || pulse);
 
   return `<div class="callout">Secrets are AES-GCM encrypted in D1 and never returned to the browser or exposed to untrusted sandboxes. All business connectors are strictly <strong>read-only</strong>. Disconnected cards cannot Check or Review until you verify &amp; save a scoped credential. Short-lived OAuth tokens (Xero, Google, Meta) must be re-pasted when Check fails — there is no automatic OAuth renewal.</div>` +
     `<div class="stat-grid" style="margin-bottom:1rem">` +
       `<div class="stat-card"><span>Connected</span><strong>${connectedN}</strong><small>Encrypted secrets in D1</small></div>` +
       `<div class="stat-card"><span>Disconnected</span><strong>${discHonest}</strong><small>Honest empty — not wired</small></div>` +
-      `<div class="stat-card"><span>Business pulse</span><strong>${ex.businessPulseEnabled ? 'On' : 'Off'}</strong><small>${pulseAt ? 'Last ' + esc(safeDate(pulseAt)) : 'No run yet'}</small></div>` +
-      `<div class="stat-card"><span>Last pulse</span><strong>${pulse ? ((pulse.okCount || 0) + '/' + ((pulse.okCount || 0) + (pulse.failCount || 0))) : '—'}</strong><small>${pulse?.trigger ? esc(pulse.trigger) : 'Enable in Execution'}</small></div>` +
+      `<div class="stat-card"><span>Disabled plugins</span><strong>${disabledN}</strong><small>Credential may still be saved</small></div>` +
+      `<div class="stat-card"><span>Business pulse</span><strong>${ex.businessPulseEnabled ? 'On' : 'Off'}</strong><small>${pulseAt ? 'Last ' + esc(safeDate(pulseAt)) : 'No run yet'} · ${pulse ? ((pulse.okCount || 0) + '/' + ((pulse.okCount || 0) + (pulse.failCount || 0))) : '—'}</small></div>` +
     `</div>` +
     `<article class="card" style="margin-bottom:1rem">` +
       `<div class="card-top"><h3 class="card-title">Business pulse automation</h3><span class="badge ${ex.businessPulseEnabled ? 'ok' : 'warn'}">${ex.businessPulseEnabled ? 'Scheduled' : 'Disabled'}</span></div>` +
-      `<p class="card-desc">Opt-in cron samples up to 5 <em>already connected</em> read-only connectors every ~6 hours (alongside the brain tick). Writes a bounded memory + activity row. Never sends email, charges, or triggers n8n.</p>` +
+      `<p class="card-desc">Opt-in cron samples up to 5 <em>already connected</em> read-only connectors every ~6 hours (alongside the brain tick). Keeps one rolling memory slot + activity row. Never sends email, charges, or triggers n8n. Paused execution blocks both cron and Run pulse now.</p>` +
       `<div class="card-foot">` +
         `<button type="button" class="btn secondary sm" data-page="settings" data-open-settings-tab="execution">Open Execution settings</button>` +
         `<button type="button" class="btn primary sm" data-business-pulse="1" ${busy ? 'disabled' : ''}>Run pulse now</button>` +
       `</div>` +
-      `<pre class="output-pre" id="business-pulse-result" hidden></pre>` +
+      `<pre class="output-pre" id="business-pulse-result"${pulseDetail ? '' : ' hidden'}>${pulseDetail ? esc(pulseDetail) : ''}</pre>` +
     `</article>` +
     `<div class="hub-toolbar"><input id="conn-search-input" class="search-field" type="search" value="${esc(connQuery)}" placeholder="Filter integrations (GitHub, Stripe, Xero, Cloudflare, GA4…)" aria-label="Filter integrations"></div>` +
     `<div class="card-grid">` +
@@ -1507,12 +1529,25 @@ function connectionsPanelHTML() {
       `<div class="card-grid">` +
         filtered.map(([id, title, scope, help, url]) => {
           const c = (data?.integrations || []).find(x => x.id === id);
-          const on = Boolean(c?.has_secret) && !disabled.has('connector:' + id);
+          const hasSecret = Boolean(c?.has_secret);
+          const pluginOff = disabled.has('connector:' + id);
+          const on = hasSecret && !pluginOff;
           const oauth = OAUTH_MANUAL_IDS.has(id);
+          const badge = pluginOff
+            ? (hasSecret ? 'Disabled · credential saved' : 'Disabled')
+            : (on ? 'Connected' : 'Disconnected');
+          const badgeClass = on ? 'ok' : 'warn';
+          const meta = pluginOff
+            ? (hasSecret
+              ? 'Plugin disabled in Skills &amp; Plugins — credential remains saved until removed.'
+              : 'Plugin disabled — enable it in Skills &amp; Plugins before connecting.')
+            : (on
+              ? `Last saved ${esc(safeDate(c?.updated_at))}`
+              : 'Disconnected — paste a scoped credential below to verify &amp; save.');
           return `<article class="card ${on ? '' : 'is-disabled'}">` +
-            `<div class="card-top"><h4 class="card-title">${esc(title)}</h4><span class="badge ${on ? 'ok' : 'warn'}">${on ? 'Connected' : 'Disconnected'}</span></div>` +
+            `<div class="card-top"><h4 class="card-title">${esc(title)}</h4><span class="badge ${badgeClass}">${badge}</span></div>` +
             `<p class="card-desc">${esc(help)}${oauth ? ' Re-verify when the token expires.' : ''}</p>` +
-            (on ? `<p class="card-meta">Last saved ${esc(safeDate(c?.updated_at))}</p>` : `<p class="card-meta">Disconnected — paste a scoped credential below to verify &amp; save.</p>`) +
+            `<p class="card-meta">${meta}</p>` +
             `<form data-connection="${id}" class="ws-stack">` +
               (id === 'cloudflare' ? `<p class="card-meta">Fixed RootCause669 account</p>`
                 : id === 'brave-search' ? `<p class="card-meta">Fixed RootCause AU research scope</p>`
@@ -1523,7 +1558,7 @@ function connectionsPanelHTML() {
             `<div class="card-foot">` +
               `<button type="button" class="btn secondary sm" data-connection-action="check" data-id="${id}" ${on ? '' : 'disabled'}>Check</button>` +
               `<button type="button" class="btn secondary sm" data-connection-action="review" data-id="${id}" ${on ? '' : 'disabled'}>Review in chat</button>` +
-              `<button type="button" class="btn ghost sm" data-connection-action="disconnect" data-id="${id}" ${on ? '' : 'disabled'}>Remove</button>` +
+              `<button type="button" class="btn ghost sm" data-connection-action="disconnect" data-id="${id}" ${hasSecret ? '' : 'disabled'}>Remove</button>` +
             `</div>` +
             `<pre class="output-pre" id="connection-${id}" hidden></pre>` +
           `</article>`;
@@ -2245,20 +2280,7 @@ document.addEventListener('click', async e => {
       target.disabled = true;
       try {
         const r = await post('connections/pulse', {});
-        const el = $('#business-pulse-result');
-        if (el) {
-          el.hidden = false;
-          el.textContent = r.skipped
-            ? `Skipped (${r.reason}).`
-            : JSON.stringify({
-              fetchedAt: r.fetchedAt,
-              inventory: r.inventory,
-              samples: (r.samples || []).map(s => s.ok
-                ? { id: s.id, ok: true, summary: s.summary }
-                : { id: s.id, ok: false, error: s.error, needsReauth: s.needsReauth }),
-              note: r.note,
-            }, null, 2);
-        }
+        pulseResultView = r;
         await refresh();
         toast(r.skipped ? 'Pulse skipped: ' + r.reason : 'Business pulse finished.');
       } finally {
