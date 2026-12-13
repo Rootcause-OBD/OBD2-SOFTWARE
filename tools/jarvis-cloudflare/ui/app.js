@@ -118,8 +118,10 @@ let runnerTab = 'queue';
 let knowledgeTab = 'library';
 let awarenessTab = 'inbox';
 let connQuery = '';
-/** Last pulse payload to keep visible across refresh() rebuilds. */
+/** Last successful local pulse payload (never a skipped run — those are toast-only). */
 let pulseResultView = null;
+/** One-shot skip reason shown above the last successful detail, then cleared. */
+let pulseSkipNote = null;
 let missionsLoading = false;
 let toastTimer;
 
@@ -1468,6 +1470,25 @@ function formatPulseResult(pulse) {
   }, null, 2);
 }
 
+/** Prefer the newest successful sample set; never let a skipped local run hide server results. */
+function resolvePulseDetail(local, server) {
+  const localTs = local?.fetchedAt ? Date.parse(local.fetchedAt) : NaN;
+  const serverTs = server?.fetchedAt ? Date.parse(server.fetchedAt) : NaN;
+  if (local && !local.skipped) {
+    if (!server || !Number.isFinite(serverTs) || (Number.isFinite(localTs) && localTs >= serverTs)) return local;
+  }
+  return server || null;
+}
+
+function pulseRatioLabel(pulse) {
+  if (!pulse || pulse.skipped) return '—';
+  const samples = Array.isArray(pulse.samples) ? pulse.samples : null;
+  const ok = Number.isFinite(pulse.okCount) ? pulse.okCount : (samples ? samples.filter(s => s.ok).length : null);
+  const fail = Number.isFinite(pulse.failCount) ? pulse.failCount : (samples ? samples.filter(s => !s.ok).length : null);
+  if (ok === null || fail === null) return '—';
+  return ok + '/' + (ok + fail);
+}
+
 function connectionsPanelHTML() {
   const gh = (data?.integrations || []).find(i => i.id === 'github');
   const stripe = (data?.integrations || []).find(i => i.id === 'stripe');
@@ -1485,9 +1506,23 @@ function connectionsPanelHTML() {
     return id !== 'github';
   }).length;
   const ex = data?.settings?.execution || {};
-  const pulse = ex.businessPulseLastResult;
-  const pulseAt = ex.businessPulseLastAt;
-  const pulseDetail = formatPulseResult(pulseResultView || pulse);
+  const pulse = resolvePulseDetail(pulseResultView, ex.businessPulseLastResult);
+  // Keep local cache aligned with whichever successful sample set we display.
+  if (pulse && !pulse.skipped) pulseResultView = pulse;
+  const pulseAt = pulse?.fetchedAt || ex.businessPulseLastAt;
+  const pulseDetail = formatPulseResult(pulse);
+  const skipNote = pulseSkipNote;
+  pulseSkipNote = null; // one-shot — do not permanently hide the last successful detail
+  const ghOff = disabled.has('connector:github');
+  const ghOn = Boolean(gh?.has_secret) && !ghOff;
+  const ghBadge = ghOff
+    ? (gh?.has_secret ? 'Disabled · credential saved' : 'Disabled')
+    : (gh?.has_secret ? 'Connected' : 'Public · rate limited');
+  const stripeOff = disabled.has('connector:stripe');
+  const stripeOn = Boolean(stripe?.has_secret) && !stripeOff;
+  const stripeBadge = stripeOff
+    ? (stripe?.has_secret ? 'Disabled · credential saved' : 'Disabled')
+    : (stripe?.has_secret ? 'Connected' : 'Disconnected');
 
   return `<div class="callout">Secrets are AES-GCM encrypted in D1 and never returned to the browser or exposed to untrusted sandboxes. All business connectors are strictly <strong>read-only</strong>. Disconnected cards cannot Check or Review until you verify &amp; save a scoped credential. Short-lived OAuth tokens (Xero, Google, Meta) must be re-pasted when Check fails — there is no automatic OAuth renewal.</div>` +
     `<div class="ws-stack">` +
@@ -1495,11 +1530,12 @@ function connectionsPanelHTML() {
       `<div class="stat-card"><span>Connected</span><strong>${connectedN}</strong><small>Encrypted secrets in D1</small></div>` +
       `<div class="stat-card"><span>Disconnected</span><strong>${discHonest}</strong><small>Honest empty — not wired</small></div>` +
       `<div class="stat-card"><span>Disabled plugins</span><strong>${disabledN}</strong><small>Credential may still be saved</small></div>` +
-      `<div class="stat-card"><span>Business pulse</span><strong>${ex.businessPulseEnabled ? 'On' : 'Off'}</strong><small>${pulseAt ? 'Last ' + esc(safeDate(pulseAt)) : 'No run yet'} · ${pulse ? ((pulse.okCount || 0) + '/' + ((pulse.okCount || 0) + (pulse.failCount || 0))) : '—'}</small></div>` +
+      `<div class="stat-card"><span>Business pulse</span><strong>${ex.businessPulseEnabled ? 'On' : 'Off'}</strong><small>${pulseAt ? 'Last ' + esc(safeDate(pulseAt)) : 'No run yet'} · ${pulseRatioLabel(pulse)}</small></div>` +
     `</div>` +
     `<article class="card">` +
       `<div class="card-top"><h3 class="card-title">Business pulse automation</h3><span class="badge ${ex.businessPulseEnabled ? 'ok' : 'warn'}">${ex.businessPulseEnabled ? 'Scheduled' : 'Disabled'}</span></div>` +
       `<p class="card-desc">Opt-in cron samples up to 5 <em>already connected</em> read-only connectors every ~6 hours (alongside the brain tick). Keeps one rolling memory slot + activity row. Never sends email, charges, or triggers n8n. Paused execution blocks both cron and Run pulse now.</p>` +
+      (skipNote ? `<p class="card-meta">Last run skipped (${esc(skipNote)}). Showing the latest successful sample below when available.</p>` : '') +
       `<div class="card-foot">` +
         `<button type="button" class="btn secondary sm" data-page="settings" data-open-settings-tab="execution">Open Execution settings</button>` +
         `<button type="button" class="btn primary sm" data-business-pulse="1" ${busy ? 'disabled' : ''}>Run pulse now</button>` +
@@ -1509,21 +1545,21 @@ function connectionsPanelHTML() {
     `</div>` +
     `<div class="hub-toolbar"><input id="conn-search-input" class="search-field" type="search" value="${esc(connQuery)}" placeholder="Filter integrations (GitHub, Stripe, Xero, Cloudflare, GA4…)" aria-label="Filter integrations"></div>` +
     `<div class="card-grid">` +
-      `<article class="card">` +
-        `<div class="card-top"><h3 class="card-title">GitHub Repository</h3><span class="badge ${gh?.has_secret ? 'ok' : 'warn'}">${gh?.has_secret ? 'Connected' : 'Public · rate limited'}</span></div>` +
+      `<article class="card ${ghOn || (!ghOff && !gh?.has_secret) ? '' : 'is-disabled'}">` +
+        `<div class="card-top"><h3 class="card-title">GitHub Repository</h3><span class="badge ${ghOn ? 'ok' : 'warn'}">${ghBadge}</span></div>` +
         `<p class="card-desc">Opens pinned repository files in chat, reads open PRs, and wakes the Actions runner immediately.</p>` +
         `<form id="github-form" class="ws-stack">` +
           `<label class="field"><span>Repository</span><input name="repo" type="text" readonly value="${esc(gh?.config?.repo || 'Rootcause-OBD/OBD2-SOFTWARE')}" required></label>` +
           `<label class="field"><span>Optional GitHub token</span><input name="secret" type="password" autocomplete="off" placeholder="Leave blank to keep existing token"></label>` +
-          `<div class="card-foot"><button class="btn primary sm" type="submit">Save</button><button type="button" class="btn secondary sm" data-check="github">Check repo</button>${gh?.has_secret ? `<button type="button" class="btn ghost sm" data-connection-action="disconnect" data-id="github">Remove</button>` : ''}</div>` +
+          `<div class="card-foot"><button class="btn primary sm" type="submit">Save</button><button type="button" class="btn secondary sm" data-check="github" ${ghOff ? 'disabled' : ''}>Check repo</button>${gh?.has_secret ? `<button type="button" class="btn ghost sm" data-connection-action="disconnect" data-id="github">Remove</button>` : ''}</div>` +
         `</form><pre class="output-pre" id="github-result" hidden></pre>` +
       `</article>` +
-      `<article class="card">` +
-        `<div class="card-top"><h3 class="card-title">Stripe (Test Mode)</h3><span class="badge ${stripe?.has_secret ? 'ok' : 'warn'}">${stripe?.has_secret ? 'Connected' : 'Disconnected'}</span></div>` +
+      `<article class="card ${stripeOn ? '' : 'is-disabled'}">` +
+        `<div class="card-top"><h3 class="card-title">Stripe (Test Mode)</h3><span class="badge ${stripeOn ? 'ok' : 'warn'}">${stripeBadge}</span></div>` +
         `<p class="card-desc">Inspects test-mode subscriptions only (<code class="inline-code">sk_test_</code> / <code class="inline-code">rk_test_</code>). Cannot charge or refund. Live product <code class="inline-code">STRIPE_SECRET_KEY</code> is not used here.</p>` +
         `<form id="stripe-form" class="ws-stack">` +
           `<label class="field"><span>Stripe test-mode key</span><input name="secret" type="password" autocomplete="off" required placeholder="sk_test_… or rk_test_…"></label>` +
-          `<div class="card-foot"><button class="btn primary sm" type="submit">Save</button><button type="button" class="btn secondary sm" data-check="stripe" ${stripe?.has_secret ? '' : 'disabled'}>Check test subs</button>${stripe?.has_secret ? `<button type="button" class="btn ghost sm" data-connection-action="disconnect" data-id="stripe">Remove</button>` : ''}</div>` +
+          `<div class="card-foot"><button class="btn primary sm" type="submit">Save</button><button type="button" class="btn secondary sm" data-check="stripe" ${stripeOn ? '' : 'disabled'}>Check test subs</button>${stripe?.has_secret ? `<button type="button" class="btn ghost sm" data-connection-action="disconnect" data-id="stripe">Remove</button>` : ''}</div>` +
         `</form><pre class="output-pre" id="stripe-result" hidden></pre>` +
       `</article>` +
     `</div>` +
@@ -2282,7 +2318,13 @@ document.addEventListener('click', async e => {
       target.disabled = true;
       try {
         const r = await post('connections/pulse', {});
-        pulseResultView = r;
+        if (r.skipped) {
+          // Do not replace the last successful detail pane with a permanent skip payload.
+          pulseSkipNote = r.reason || 'skipped';
+        } else {
+          pulseResultView = r;
+          pulseSkipNote = null;
+        }
         await refresh();
         toast(r.skipped ? 'Pulse skipped: ' + r.reason : 'Business pulse finished.');
       } finally {
