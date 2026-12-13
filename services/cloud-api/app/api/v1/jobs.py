@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import re
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, HTTPException, Query, status
@@ -457,6 +457,54 @@ def close_job(job_id: str, req: JobClose, principal: RequirePrincipal) -> dict[s
         store.flush()
         inc("jobs_closed")
         return _detail(store, row, principal)
+
+
+#: Most recorded readings returned per request (about 40 min of 8 PIDs at 1 Hz).
+TELEMETRY_PAGE = 20_000
+
+
+@router.get("/{job_id}/telemetry")
+def job_telemetry(
+    job_id: str,
+    principal: RequirePrincipal,
+    after: Annotated[datetime | None, Query(description="Only readings later than this")] = None,
+) -> dict[str, Any]:
+    """Live data recorded to this job, oldest first, for replay and CSV export.
+
+    Readings are ``[time_ms, pid, value]``; names and units are listed once per PID.
+    ``truncated`` is true when more readings follow: ask again with ``after`` set to
+    the last reading's time.
+    """
+    with tenant_session(principal.tenant_id) as store:
+        row = _get(store, principal.tenant_id, job_id)
+        if not row.edge_session_id:
+            return {"pids": [], "samples": [], "truncated": False}
+        q = store.query(
+            TelemetrySample.time,
+            TelemetrySample.pid,
+            TelemetrySample.name,
+            TelemetrySample.unit,
+            TelemetrySample.value,
+        ).filter(TelemetrySample.session_id == row.id)
+        if after is not None:
+            q = q.filter(TelemetrySample.time > after)
+        rows = q.order_by(TelemetrySample.time, TelemetrySample.pid).limit(TELEMETRY_PAGE + 1).all()
+    truncated = len(rows) > TELEMETRY_PAGE
+    if truncated:
+        # End the page on a whole timestamp, so ``after`` doesn't skip readings that share it.
+        last = rows[TELEMETRY_PAGE].time
+        whole = [r for r in rows[:TELEMETRY_PAGE] if r.time != last]
+        rows = whole or rows[:TELEMETRY_PAGE]
+    pids: dict[int, dict[str, Any]] = {}
+    samples: list[list[float | int]] = []
+    for at, pid, name, unit, value in rows:
+        pids.setdefault(pid, {"pid": pid, "name": name, "unit": unit})
+        samples.append([int(at.timestamp() * 1000), pid, float(value)])
+    return {
+        "pids": sorted(pids.values(), key=lambda p: p["pid"]),
+        "samples": samples,
+        "truncated": truncated,
+    }
 
 
 @router.get("/{job_id}/report")

@@ -215,6 +215,73 @@ def test_job_lifecycle_and_report(client: TestClient):
     assert rep["job"]["closeout"]["actual_fix"] == "Replaced split PCV hose"
 
 
+def test_recorded_live_data_comes_back_in_order_for_replay(client: TestClient):
+    _require_db()
+    _, a = _signup(client)
+    h = _auth(a["access_token"])
+    job = client.post("/api/v1/jobs", headers=h, json={}).json()
+    empty = client.get(f"/api/v1/jobs/{job['id']}/telemetry", headers=h)
+    assert empty.status_code == 200, empty.text
+    assert empty.json() == {"pids": [], "samples": [], "truncated": False}
+
+    edge = f"sess_{uuid.uuid4().hex[:12]}"
+    client.patch(f"/api/v1/jobs/{job['id']}", headers=h, json={"edge_session_id": edge})
+    rows = [
+        {
+            "time": "2026-12-14T10:00:01+00:00",
+            "pid": 12,
+            "name": "Engine RPM",
+            "unit": "rpm",
+            "value": 900,
+        },
+        {
+            "time": "2026-12-14T10:00:00+00:00",
+            "pid": 5,
+            "name": "Coolant",
+            "unit": "°C",
+            "value": 88,
+        },
+        {
+            "time": "2026-12-14T10:00:00+00:00",
+            "pid": 12,
+            "name": "Engine RPM",
+            "unit": "rpm",
+            "value": 850,
+        },
+    ]
+    synced = client.post(
+        "/api/v1/sessions/sync",
+        headers=h,
+        json={
+            "batch_id": f"b-{uuid.uuid4()}",
+            "session_id": edge,
+            "watermark_us": 1,
+            "telemetry_rows": rows,
+        },
+    )
+    assert synced.status_code == 200, synced.text
+
+    got = client.get(f"/api/v1/jobs/{job['id']}/telemetry", headers=h).json()
+    assert got["truncated"] is False
+    assert got["pids"] == [
+        {"pid": 5, "name": "Coolant", "unit": "°C"},
+        {"pid": 12, "name": "Engine RPM", "unit": "rpm"},
+    ]
+    t0 = 1_797_242_400_000  # 2026-12-14T10:00:00Z
+    assert got["samples"] == [[t0, 5, 88.0], [t0, 12, 850.0], [t0 + 1000, 12, 900.0]]
+
+    later = client.get(
+        f"/api/v1/jobs/{job['id']}/telemetry",
+        headers=h,
+        params={"after": "2026-12-14T10:00:00+00:00"},
+    ).json()
+    assert later["samples"] == [[t0 + 1000, 12, 900.0]]
+
+    _, b = _signup(client)
+    other = client.get(f"/api/v1/jobs/{job['id']}/telemetry", headers=_auth(b["access_token"]))
+    assert other.status_code == 404
+
+
 def test_jobs_are_tenant_isolated(client: TestClient):
     _require_db()
     _, a = _signup(client)
