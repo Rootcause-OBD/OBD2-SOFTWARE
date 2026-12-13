@@ -148,14 +148,20 @@ test('business pulse keeps a single rolling memory and respects pause even when 
   db.prepare('INSERT INTO integrations VALUES(?,?,?,?)').run(
     'stripe', '{}', 'sealed', new Date().toISOString()
   );
+  db.prepare('INSERT INTO memories VALUES(?,?,?,?)').run(
+    'owner-note',
+    'Business pulse planning notes',
+    'Owner context that must survive pulse runs.',
+    new Date().toISOString()
+  );
 
   const read = async () => ({ provider: 'stripe', testMode: true, sampleSize: 1, statuses: { active: 1 } });
   await runBusinessPulse(env, { force: true, trigger: 'owner', readConnection: read });
   await runBusinessPulse(env, { force: true, trigger: 'owner', readConnection: read });
-  const memories = db.prepare('SELECT id, title FROM memories').all();
-  assert.equal(memories.length, 1);
-  assert.equal(memories[0].id, 'business-pulse-latest');
-  assert.equal(memories[0].title, 'Business pulse (latest)');
+  const memories = db.prepare('SELECT id, title FROM memories ORDER BY id').all();
+  assert.equal(memories.length, 2);
+  assert.ok(memories.some(m => m.id === 'business-pulse-latest' && m.title === 'Business pulse (latest)'));
+  assert.ok(memories.some(m => m.id === 'owner-note' && m.title === 'Business pulse planning notes'));
 
   db.prepare('UPDATE upgrade_control SET paused = 1 WHERE id = 1').run();
   const paused = await runBusinessPulse(env, {
@@ -165,4 +171,13 @@ test('business pulse keeps a single rolling memory and respects pause even when 
   });
   assert.equal(paused.skipped, true);
   assert.equal(paused.reason, 'paused');
+});
+
+test('packed /app.js asset stays in sync with ui/app.js pulse UI', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const { ASSETS } = await import('../assets.mjs');
+  const src = await readFile(new URL('../ui/app.js', import.meta.url), 'utf8');
+  assert.equal(ASSETS['/app.js'].body, src);
+  assert.match(ASSETS['/app.js'].body, /pulseResultView/);
+  assert.match(ASSETS['/app.js'].body, /Disabled · credential saved/);
 });

@@ -212,8 +212,8 @@ export async function runBusinessPulse(env, {
       disconnectedCount: result.inventory.disconnected,
       note: result.note,
     }).slice(0, 5500);
-    await env.DB.prepare('DELETE FROM memories WHERE id = ? OR title LIKE ?')
-      .bind(memoryId, 'Business pulse%').run();
+    // Only the fixed pulse id — never LIKE-match titles (owners may name notes similarly).
+    await env.DB.prepare('DELETE FROM memories WHERE id = ?').bind(memoryId).run();
     await env.DB.prepare(
       'INSERT INTO memories (id, title, content, created_at) VALUES (?, ?, ?, ?)'
     ).bind(memoryId, title, content, result.fetchedAt).run();
