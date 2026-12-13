@@ -87,7 +87,7 @@ use crate::{
         addressing::CanAddressing,
         isotp::{IsoTpConfig, IsoTpLink},
         nrc_name,
-        obd::Obd,
+        obd::{decode_pid, Obd},
         DiagChannel, DiagError, DiagRequest, DiagTransport,
     },
     safety::{
@@ -1756,7 +1756,10 @@ impl Session {
             };
             let shared = match SharedBus::open(boxed, bitrate).await {
                 Ok(s) => s,
-                Err(e) => return err(rid, ErrorCode::AdapterError, &e.to_string()),
+                Err(e) => {
+                    tracing::warn!(adapter = %adapter_id, path, error = %e, "physical adapter open failed");
+                    return err(rid, ErrorCode::AdapterError, &e.to_string());
+                }
             };
             let bus = BusHandle::Physical(shared.clone());
             let bus_lock = Arc::new(tokio::sync::Mutex::new(()));
@@ -2240,7 +2243,10 @@ async fn stream_pids(
     // supported, never as a value). If the bitmap can't be read, or reads as
     // empty, ask for all: an ECU leaves out PIDs it doesn't support.
     let supported = match Obd(&mut ch).supported_pids().await {
-        Ok(s) if !s.is_empty() => Some(s),
+        Ok(s) if !s.is_empty() => {
+            tracing::info!(count = s.len(), "ECU supported PID bitmap");
+            Some(s)
+        }
         Ok(_) => {
             tracing::warn!("ECU reported no supported PIDs; polling the full live set");
             None
@@ -2257,6 +2263,8 @@ async fn stream_pids(
             .collect()
     };
     let (fast, slow) = (keep(&FAST_PIDS), keep(&SLOW_PIDS));
+    let mut warned: std::collections::HashSet<u8> = std::collections::HashSet::new();
+    let mut single_pid = false;
     loop {
         tick.tick().await;
         cycle = cycle.wrapping_add(1);
@@ -2269,9 +2277,36 @@ async fn stream_pids(
             if group.is_empty() {
                 continue;
             }
-            match Obd(&mut ch).read_pids(group).await {
-                Ok(v) => values.extend(v),
-                Err(e) => tracing::debug!("PID poll failed: {e}"),
+            if !single_pid {
+                match Obd(&mut ch).read_pids_raw(group).await {
+                    Ok(raw) if group.iter().all(|p| raw.iter().any(|(r, _)| r == p)) => {
+                        values.extend(raw.iter().filter_map(|(p, d)| decode_pid(*p, d)));
+                        continue;
+                    }
+                    // Multi-PID requests are CAN-only (SAE J1979). J1850 and
+                    // K-line answer one PID per request, so poll one at a time.
+                    Ok(_) | Err(_) if group.len() > 1 => {
+                        tracing::info!(
+                            "multi-PID request not fully answered; polling one PID per request"
+                        );
+                        single_pid = true;
+                    }
+                    Ok(_) => continue,
+                    Err(e) => {
+                        tracing::debug!("PID poll failed: {e}");
+                        continue;
+                    }
+                }
+            }
+            for &pid in group.iter() {
+                match Obd(&mut ch).read_pids(&[pid]).await {
+                    Ok(v) => values.extend(v),
+                    Err(e) => {
+                        if warned.insert(pid) {
+                            tracing::warn!(pid, error = %e, "PID poll failed");
+                        }
+                    }
+                }
             }
         }
         if values.is_empty() {

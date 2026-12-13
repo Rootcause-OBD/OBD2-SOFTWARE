@@ -116,7 +116,9 @@ async fn run_actor(
             frame = adapter.recv_frame(RECV_SLICE) => {
                 match frame {
                     Ok(frame) => fanout(&subs, frame),
-                    Err(HalError::Timeout(_)) => {}
+                    Err(HalError::Timeout(_)) => {
+                        tokio::time::sleep(RECV_SLICE).await;
+                    }
                     Err(_) => return,
                 }
             }

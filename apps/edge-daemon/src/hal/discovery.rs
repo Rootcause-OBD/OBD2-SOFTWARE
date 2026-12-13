@@ -140,9 +140,33 @@ pub fn discover() -> Vec<DiscoveredAdapter> {
         );
     }
     out.extend(serial_adapters(Path::new("/sys/class/tty")));
+    out.extend(extra_serial_from_env());
     #[cfg(windows)]
     out.extend(super::j2534_win::discover());
     out
+}
+
+/// `EDGE_EXTRA_SERIAL`: comma-separated device paths the OS discovery misses
+/// (WSL Bluetooth COM bridges, a PTY). Each path becomes an STN/ELM adapter.
+fn extra_serial_from_env() -> Vec<DiscoveredAdapter> {
+    let Ok(raw) = std::env::var("EDGE_EXTRA_SERIAL") else {
+        return Vec::new();
+    };
+    raw.split(',')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(|path| {
+            let base = Path::new(path)
+                .file_name()
+                .map_or_else(|| path.to_owned(), |n| n.to_string_lossy().into_owned());
+            DiscoveredAdapter {
+                adapter_id: format!("serial-{base}"),
+                kind: AdapterKind::StnElm,
+                display_name: format!("Serial ({path})"),
+                path: Some(path.to_owned()),
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]

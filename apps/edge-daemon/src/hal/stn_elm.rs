@@ -95,6 +95,21 @@ impl StnProtocol {
     fn is_j1850(self) -> bool {
         matches!(self, Self::J1850Pwm | Self::J1850Vpw)
     }
+
+    fn from_atsp_digit(digit: char) -> Option<Self> {
+        Some(match digit {
+            '1' => Self::J1850Pwm,
+            '2' => Self::J1850Vpw,
+            '3' => Self::Iso9141,
+            '4' => Self::Kwp5Baud,
+            '5' => Self::KwpFast,
+            '6' => Self::Can11_500,
+            '7' => Self::Can29_500,
+            '8' => Self::Can11_250,
+            '9' => Self::Can29_250,
+            _ => return None,
+        })
+    }
 }
 
 /// What `ATZ` and `STI` reported.
@@ -145,6 +160,49 @@ pub fn j1850_crc(bytes: &[u8]) -> u8 {
         }
     }
     !crc
+}
+
+/// Wraps an OBD payload as a single-frame ISO-TP CAN reply on `id` (usually 0x7E8).
+fn wrap_obd_sf(id: u32, payload: &[u8]) -> Option<CanFrame> {
+    if payload.is_empty() || payload.len() > 7 {
+        return None;
+    }
+    let mut data = vec![payload.len() as u8];
+    data.extend_from_slice(payload);
+    CanFrame::new(id, false, &data).ok()
+}
+
+/// Turns one ELM reply line into an ISO-TP frame. CAN replies (headers on)
+/// keep their own id; J1850 and K-line replies are reported on 0x7E8.
+fn obd_reply_to_can(line: &str, can: bool, extended: bool) -> Option<CanFrame> {
+    if line.is_empty()
+        || line == "NO DATA"
+        || line == "?"
+        || ERROR_LINES.iter().any(|e| line.starts_with(e))
+        || line.starts_with("BUS INIT")
+    {
+        return None;
+    }
+    if can {
+        // Only single frames: this mode cannot send ISO-TP flow control.
+        let frame = parse_can_line(line, extended).ok()?;
+        return frame
+            .data()
+            .first()
+            .is_some_and(|b| *b >> 4 == 0)
+            .then_some(frame);
+    }
+    if let Ok(msg) = parse_j1850_line(line) {
+        if msg.data.first().is_some_and(|b| *b & 0x40 != 0) {
+            return wrap_obd_sf(0x7E8, &msg.data);
+        }
+    }
+    // A line that fails its checksum is noise, not data: drop it.
+    let msg = parse_kline_line(line).ok()?;
+    if msg.data.first().is_some_and(|b| *b & 0x40 != 0) {
+        return wrap_obd_sf(0x7E8, &msg.data);
+    }
+    None
 }
 
 /// Parses a raw CAN line (`ATH1`, `ATCAF0`), e.g. `7E8 03 41 0D 00` or `18 DA F1 10 03 41 0D 00`.
@@ -216,6 +274,8 @@ pub struct StnElmAdapter<L: SerialLink> {
     queue: VecDeque<CanFrame>,
     filters: Vec<CanFilter>,
     open: bool,
+    /// Plain ELM327 clones (and J1850/K-line) speak OBD ASCII (`0100`), not raw CAN.
+    obd_ascii: bool,
 }
 
 impl<L: SerialLink> StnElmAdapter<L> {
@@ -228,6 +288,7 @@ impl<L: SerialLink> StnElmAdapter<L> {
             queue: VecDeque::new(),
             filters: Vec::new(),
             open: false,
+            obd_ascii: false,
         }
     }
 
@@ -289,6 +350,83 @@ impl<L: SerialLink> StnElmAdapter<L> {
         }
     }
 
+    fn elm_banner_in(text: &str) -> Option<String> {
+        for line in text.split(['\r', '\n']) {
+            let trimmed = line.trim().trim_start_matches('\0');
+            if let Some(i) = trimmed.to_ascii_uppercase().find("ELM327") {
+                return Some(trimmed[i..].to_owned());
+            }
+        }
+        None
+    }
+
+    async fn read_raw(&mut self, timeout: Duration) -> Result<Vec<u8>> {
+        let deadline = Instant::now() + timeout;
+        let mut raw = Vec::new();
+        let mut chunk = [0u8; 256];
+        let mut prompt_at: Option<Instant> = None;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            match self
+                .link
+                .read(&mut chunk, left.min(Duration::from_millis(200)))
+                .await
+            {
+                Ok(n) => {
+                    raw.extend_from_slice(&chunk[..n]);
+                    let text = String::from_utf8_lossy(&raw);
+                    if Self::elm_banner_in(&text).is_some() {
+                        break;
+                    }
+                    if raw.contains(&b'>') {
+                        prompt_at = Some(Instant::now());
+                    }
+                }
+                Err(HalError::Timeout(_)) => {
+                    if Self::elm_banner_in(&String::from_utf8_lossy(&raw)).is_some() {
+                        break;
+                    }
+                    // A leftover `>` is a complete prompt; wait a bit for the
+                    // real ATZ banner before giving up.
+                    if prompt_at.is_some_and(|t| t.elapsed() >= Duration::from_millis(1500)) {
+                        break;
+                    }
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(raw)
+    }
+
+    /// Reset, then `ATI` if the clone reprints no banner (bare `>` after ATZ).
+    async fn atz_banner(&mut self) -> Result<String> {
+        let _ = self.link.clear_input().await;
+        self.link.write_all(b"ATZ\r").await?;
+        let raw = self.read_raw(COMMAND_TIMEOUT).await?;
+        let text = String::from_utf8_lossy(&raw);
+        if let Some(banner) = Self::elm_banner_in(&text) {
+            return Ok(banner);
+        }
+        tracing::warn!(
+            raw = %text.replace('\r', "\\r").replace('\n', "\\n"),
+            "ATZ had no ELM327 banner; trying ATI"
+        );
+        let _ = self.link.clear_input().await;
+        self.link.write_all(b"ATI\r").await?;
+        let raw = self.read_raw(Duration::from_secs(2)).await?;
+        let text = String::from_utf8_lossy(&raw);
+        if let Some(banner) = Self::elm_banner_in(&text) {
+            return Ok(banner);
+        }
+        Err(HalError::Protocol(format!(
+            "no ELM327 banner after ATZ ({})",
+            text.replace('\r', "\\r").replace('\n', "\\n")
+        )))
+    }
+
     /// Resets and configures the chip for the chosen protocol. Called by `open`
     /// for CAN; call it directly before `request_message` on K-line or J1850.
     pub async fn init(&mut self) -> Result<DeviceInfo> {
@@ -298,12 +436,7 @@ impl<L: SerialLink> StnElmAdapter<L> {
         } else {
             Some(self.protocol.atsp()?)
         };
-        let elm_version = self
-            .command("ATZ")
-            .await?
-            .into_iter()
-            .find(|l| l.starts_with("ELM327"))
-            .ok_or_else(|| HalError::Protocol("no ELM327 banner after ATZ".into()))?;
+        let elm_version = self.atz_banner().await?;
         for cmd in ["ATE0", "ATL0", "ATS1", "ATH1"] {
             self.expect_ok(cmd).await?;
         }
@@ -319,17 +452,144 @@ impl<L: SerialLink> StnElmAdapter<L> {
                 ));
             }
             self.expect_ok(stp).await?;
+        } else if self.protocol == StnProtocol::Auto {
+            self.probe_obd_protocol().await?;
         } else if let Some(code) = atsp {
             self.expect_ok(&format!("ATSP{code}")).await?;
         }
-        if self.protocol.can_bitrate().is_some() {
+        // STN on CAN: raw frames for ISO-TP. Plain ELM327 clones (VLink) and
+        // J1850/K-line speak OBD ASCII (`0100`) with the chip doing the bus work.
+        self.obd_ascii = stn.is_none() || self.protocol.can_bitrate().is_none();
+        if self.protocol.can_bitrate().is_some() && !self.obd_ascii {
             self.expect_ok("ATCAF0").await?;
         }
         self.header = None;
         let info = DeviceInfo { elm_version, stn };
-        tracing::info!(?info, protocol = ?self.protocol, "STN/ELM adapter ready");
+        tracing::info!(?info, protocol = ?self.protocol, ascii = self.obd_ascii, "STN/ELM adapter ready");
         self.device = Some(info.clone());
         Ok(info)
+    }
+
+    async fn command_allow_errors(&mut self, cmd: &str) -> Result<Vec<String>> {
+        self.command_allow_errors_for(cmd, COMMAND_TIMEOUT).await
+    }
+
+    async fn command_allow_errors_for(
+        &mut self,
+        cmd: &str,
+        timeout: Duration,
+    ) -> Result<Vec<String>> {
+        self.link.write_all(format!("{cmd}\r").as_bytes()).await?;
+        let deadline = Instant::now() + timeout;
+        let mut raw = Vec::new();
+        let mut chunk = [0u8; 256];
+        while !raw.contains(&b'>') {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                let _ = self.link.write_all(b"\r").await;
+                let _ = self.link.clear_input().await;
+                return Err(HalError::Timeout(timeout));
+            }
+            let n = self.link.read(&mut chunk, left).await?;
+            raw.extend_from_slice(&chunk[..n]);
+        }
+        let text = String::from_utf8_lossy(
+            &raw[..raw.iter().position(|&b| b == b'>').unwrap_or(raw.len())],
+        )
+        .into_owned();
+        Ok(text
+            .split(['\r', '\n'])
+            .map(str::trim)
+            .filter(|line| {
+                !line.is_empty()
+                    && *line != cmd
+                    && !line.starts_with("SEARCHING")
+                    && *line != "BUS INIT: ...OK"
+            })
+            .map(str::to_owned)
+            .collect())
+    }
+
+    async fn probe_obd_protocol(&mut self) -> Result<()> {
+        // Skip ATSP0: cheap clones sit on SEARCHING until timeout and never
+        // pick J1850. Try each bus in order, J1850 first (GM/Holden VPW).
+        for digit in ['2', '1', '6', '8', '7', '9', '3', '4', '5'] {
+            match self.expect_ok(&format!("ATSP{digit}")).await {
+                Ok(()) => {}
+                Err(HalError::Protocol(_)) => continue,
+                Err(e) => return Err(e),
+            }
+            let lines = match self
+                .command_allow_errors_for("0100", Duration::from_secs(8))
+                .await
+            {
+                Ok(lines) => lines,
+                Err(HalError::Protocol(_)) | Err(HalError::Timeout(_)) => continue,
+                Err(e) => return Err(e),
+            };
+            let Some(found) = StnProtocol::from_atsp_digit(digit) else {
+                continue;
+            };
+            let can = found.can_bitrate();
+            let ext = can.is_some_and(|(_, ext)| ext);
+            if !lines
+                .iter()
+                .any(|l| obd_reply_to_can(l, can.is_some(), ext).is_some())
+            {
+                continue;
+            }
+            self.protocol = found;
+            tracing::info!(protocol = ?self.protocol, "ELM found an OBD bus");
+            return Ok(());
+        }
+        Err(HalError::Protocol(
+            "no OBD reply on any protocol (ignition ON, adapter seated in the DLC)".into(),
+        ))
+    }
+
+    async fn send_obd_ascii(&mut self, frame: &CanFrame) -> Result<()> {
+        let data = frame.data();
+        let pci = *data
+            .first()
+            .ok_or_else(|| HalError::InvalidFrame("empty CAN frame for ELM OBD ASCII".into()))?;
+        if pci >> 4 != 0 {
+            return Err(HalError::Unsupported(
+                "this ELM clone only supports single-frame OBD requests".into(),
+            ));
+        }
+        let n = usize::from(pci & 0x0F);
+        let payload = data.get(1..1 + n).ok_or_else(|| {
+            HalError::InvalidFrame("ISO-TP PCI length longer than the frame".into())
+        })?;
+        // The request must reach the ECU it is addressed to: never let a
+        // physical request go out on the chip's default (functional) header.
+        let can = self.protocol.can_bitrate();
+        if let Some((_, extended)) = can {
+            if frame.is_extended() != extended {
+                return Err(HalError::InvalidFrame(format!(
+                    "{:?} expects {}-bit ids",
+                    self.protocol,
+                    if extended { 29 } else { 11 }
+                )));
+            }
+            self.set_header(frame.id(), extended).await?;
+        } else if frame.is_extended() || frame.id() != 0x7DF {
+            return Err(HalError::Unsupported(format!(
+                "{:?} has no mapping for CAN id {:#X}; only functional OBD (0x7DF) requests",
+                self.protocol,
+                frame.id()
+            )));
+        }
+        let extended = can.is_some_and(|(_, ext)| ext);
+        let lines = self.command_allow_errors(&to_hex(payload)).await?;
+        for line in lines {
+            if let Some(rx) = obd_reply_to_can(&line, can.is_some(), extended) {
+                if passes(&self.filters, &rx) {
+                    self.queue.push_back(rx);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// K-line or J1850 request with an explicit header (e.g. `[0x80, 0x12, 0xF1]`
@@ -402,19 +662,17 @@ impl<L: SerialLink> StnElmAdapter<L> {
 #[async_trait]
 impl<L: SerialLink> VehicleBusAdapter for StnElmAdapter<L> {
     async fn open(&mut self, bitrate: u32) -> Result<()> {
-        let Some((rate, _)) = self.protocol.can_bitrate() else {
-            return Err(HalError::Unsupported(format!(
-                "{:?} is not a CAN protocol; use init() and request_message()",
-                self.protocol
-            )));
-        };
-        if rate != bitrate {
-            return Err(HalError::Unsupported(format!(
-                "{:?} runs at {rate} bit/s, not {bitrate}",
-                self.protocol
-            )));
+        if let Some((rate, _)) = self.protocol.can_bitrate() {
+            if rate != bitrate {
+                return Err(HalError::Unsupported(format!(
+                    "{:?} runs at {rate} bit/s, not {bitrate}",
+                    self.protocol
+                )));
+            }
         }
-        self.init().await?;
+        if self.device.is_none() {
+            self.init().await?;
+        }
         self.open = true;
         Ok(())
     }
@@ -427,6 +685,9 @@ impl<L: SerialLink> VehicleBusAdapter for StnElmAdapter<L> {
     async fn send_frame(&mut self, frame: &CanFrame) -> Result<()> {
         if !self.open {
             return Err(HalError::NotOpen);
+        }
+        if self.obd_ascii {
+            return self.send_obd_ascii(frame).await;
         }
         let extended = self.protocol.can_bitrate().is_some_and(|(_, ext)| ext);
         if frame.is_extended() != extended {
@@ -458,6 +719,8 @@ impl<L: SerialLink> VehicleBusAdapter for StnElmAdapter<L> {
     async fn close(&mut self) -> Result<()> {
         self.open = false;
         self.queue.clear();
+        // The next open resets and re-probes the chip.
+        self.device = None;
         Ok(())
     }
 }
@@ -605,10 +868,7 @@ mod tests {
             a.request_message(&[0x68, 0x6A, 0xF1], &[0x04]).await,
             Err(HalError::Unsupported(_))
         ));
-        assert!(matches!(
-            a.open(500_000).await,
-            Err(HalError::Unsupported(_))
-        ));
+        a.open(500_000).await.unwrap();
 
         // Intended MS-CAN behaviour: probe the chip first (STI), then refuse
         // STP 53 on a plain ELM327. An empty serial link is the wrong fixture
@@ -622,5 +882,154 @@ mod tests {
             matches!(ms.init().await, Err(HalError::Unsupported(_))),
             "plain ELM327 must not be given STP 53"
         );
+    }
+
+    fn elm_after_atz() -> &'static str {
+        "> ATE0\\r\n< OK\\r\\r>\n> ATL0\\r\n< OK\\r\\r>\n\
+         > ATS1\\r\n< OK\\r\\r>\n> ATH1\\r\n< OK\\r\\r>\n> STI\\r\n< ?\\r\\r>\n\
+         > ATSP6\\r\n< OK\\r\\r>\n> ATCAF0\\r\n< OK\\r\\r>\n"
+    }
+
+    fn elm_init_script(atz_reply: &str) -> String {
+        format!("> ATZ\\r\n< {atz_reply}\n{}", elm_after_atz())
+    }
+
+    #[tokio::test]
+    async fn atz_keeps_reading_past_a_leftover_prompt() {
+        let script = format!("> ATZ\\r\n< >\n< ELM327 v2.3\\r\\r>\n{}", elm_after_atz());
+        let mut a = StnElmAdapter::new(
+            ReplaySerial::from_script(&script).unwrap(),
+            StnProtocol::Can11_500,
+        );
+        a.open(500_000).await.unwrap();
+        assert_eq!(a.device().unwrap().elm_version, "ELM327 v2.3");
+    }
+
+    #[tokio::test]
+    async fn atz_falls_back_to_ati() {
+        let script = format!(
+            "> ATZ\\r\n< ATZ\\r\\r>\n> ATI\\r\n< ELM327 v2.3\\r\\r>\n{}",
+            elm_after_atz()
+        );
+        let mut a = StnElmAdapter::new(
+            ReplaySerial::from_script(&script).unwrap(),
+            StnProtocol::Can11_500,
+        );
+        a.open(500_000).await.unwrap();
+        assert_eq!(a.device().unwrap().elm_version, "ELM327 v2.3");
+    }
+
+    #[tokio::test]
+    async fn atz_accepts_lowercase_banner() {
+        let mut a = StnElmAdapter::new(
+            ReplaySerial::from_script(&elm_init_script("elm327 v2.3\\r\\r>")).unwrap(),
+            StnProtocol::Can11_500,
+        );
+        a.open(500_000).await.unwrap();
+        assert_eq!(a.device().unwrap().elm_version, "elm327 v2.3");
+    }
+
+    #[test]
+    fn j1850_line_becomes_isotp_on_7e8() {
+        let f = obd_reply_to_can("48 6B 10 41 00 BF BF F9 90 B5", false, false).unwrap();
+        assert_eq!(f.id(), 0x7E8);
+        assert_eq!(f.data(), &[0x06, 0x41, 0x00, 0xBF, 0xBF, 0xF9, 0x90]);
+    }
+
+    #[tokio::test]
+    async fn j1850_ascii_0100_via_can_frame() {
+        let script = "> ATZ\\r\n< ELM327 v2.3\\r\\r>\n> ATE0\\r\n< OK\\r\\r>\n> ATL0\\r\n< OK\\r\\r>\n\
+                      > ATS1\\r\n< OK\\r\\r>\n> ATH1\\r\n< OK\\r\\r>\n> STI\\r\n< ?\\r\\r>\n> ATSP2\\r\n< OK\\r\\r>\n\
+                      > 0100\\r\n< 48 6B 10 41 00 BF BF F9 90 B5\\r\\r>\n";
+        let mut a = StnElmAdapter::new(
+            ReplaySerial::from_script(script).unwrap(),
+            StnProtocol::J1850Vpw,
+        );
+        a.open(500_000).await.unwrap();
+        a.send_frame(&CanFrame::std(
+            0x7DF,
+            &[0x02, 0x01, 0x00, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA],
+        ))
+        .await
+        .unwrap();
+        let rx = a.recv_frame(T).await.unwrap();
+        assert_eq!(rx.id(), 0x7E8);
+        assert_eq!(&rx.data()[..3], &[0x06, 0x41, 0x00]);
+    }
+
+    #[tokio::test]
+    async fn auto_skips_dead_can_and_finds_j1850() {
+        let script =
+            "> ATZ\\r\n< ELM327 v2.3\\r\\r>\n> ATE0\\r\n< OK\\r\\r>\n> ATL0\\r\n< OK\\r\\r>\n\
+                      > ATS1\\r\n< OK\\r\\r>\n> ATH1\\r\n< OK\\r\\r>\n> STI\\r\n< ?\\r\\r>\n\
+                      > ATSP2\\r\n< OK\\r\\r>\n> 0100\\r\n< 48 6B 10 41 00 BF BF F9 90 B5\\r\\r>\n";
+        let mut a = StnElmAdapter::new(
+            ReplaySerial::from_script(script).unwrap(),
+            StnProtocol::Auto,
+        );
+        a.open(500_000).await.unwrap();
+        assert_eq!(a.protocol, StnProtocol::J1850Vpw);
+        assert!(a.obd_ascii);
+    }
+
+    #[tokio::test]
+    async fn ascii_mode_refuses_physical_ids_off_can() {
+        let script = "> ATZ\\r\n< ELM327 v2.3\\r\\r>\n> ATE0\\r\n< OK\\r\\r>\n> ATL0\\r\n< OK\\r\\r>\n\
+                      > ATS1\\r\n< OK\\r\\r>\n> ATH1\\r\n< OK\\r\\r>\n> STI\\r\n< ?\\r\\r>\n> ATSP2\\r\n< OK\\r\\r>\n";
+        let mut a = StnElmAdapter::new(
+            ReplaySerial::from_script(script).unwrap(),
+            StnProtocol::J1850Vpw,
+        );
+        a.open(500_000).await.unwrap();
+        // A physical UDS write must never be broadcast on the default header.
+        assert!(matches!(
+            a.send_frame(&CanFrame::std(0x7E0, &[0x03, 0x2E, 0xF1, 0x90]))
+                .await,
+            Err(HalError::Unsupported(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn ascii_mode_on_can_addresses_the_frame_id() {
+        // Plain ELM (STI fails) on CAN: OBD ASCII with the header set per frame.
+        let script = "> ATZ\\r\n< ELM327 v1.5\\r\\r>\n> ATE0\\r\n< OK\\r\\r>\n> ATL0\\r\n< OK\\r\\r>\n\
+                      > ATS1\\r\n< OK\\r\\r>\n> ATH1\\r\n< OK\\r\\r>\n> STI\\r\n< ?\\r\\r>\n> ATSP6\\r\n< OK\\r\\r>\n\
+                      > ATSH7E0\\r\n< OK\\r\\r>\n> 22F190\\r\n< 7E8 03 7F 22 31\\r\\r>\n";
+        let mut a = StnElmAdapter::new(
+            ReplaySerial::from_script(script).unwrap(),
+            StnProtocol::Can11_500,
+        );
+        a.open(500_000).await.unwrap();
+        assert!(a.obd_ascii);
+        a.send_frame(&CanFrame::std(0x7E0, &[0x03, 0x22, 0xF1, 0x90]))
+            .await
+            .unwrap();
+        let rx = a.recv_frame(T).await.unwrap();
+        assert_eq!(
+            (rx.id(), rx.data()),
+            (0x7E8, &[0x03u8, 0x7F, 0x22, 0x31][..])
+        );
+    }
+
+    #[test]
+    fn reply_with_a_bad_checksum_is_dropped() {
+        assert!(obd_reply_to_can("48 6B 10 41 00 BF BF F9 90 00", false, false).is_none());
+    }
+
+    #[test]
+    fn extended_can_reply_keeps_its_29_bit_id() {
+        let f = obd_reply_to_can("18 DA F1 10 03 41 0D 00", true, true).unwrap();
+        assert_eq!((f.id(), f.is_extended()), (0x18DA_F110, true));
+        assert!(obd_reply_to_can("7E8 10 14 49 02 01 31 47", true, false).is_none());
+    }
+
+    #[tokio::test]
+    async fn atz_finds_banner_glued_to_echo() {
+        let mut a = StnElmAdapter::new(
+            ReplaySerial::from_script(&elm_init_script("ATZELM327 v2.3\\r\\r>")).unwrap(),
+            StnProtocol::Can11_500,
+        );
+        a.open(500_000).await.unwrap();
+        assert_eq!(a.device().unwrap().elm_version, "ELM327 v2.3");
     }
 }
