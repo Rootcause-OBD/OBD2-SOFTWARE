@@ -1,0 +1,96 @@
+import {DurableObject,WorkerEntrypoint} from "cloudflare:workers";
+const REPO="https://github.com/Rootcause-OBD/OBD2-SOFTWARE.git", ROOT="/workspace/OBD2-SOFTWARE";
+const HOSTS=["github.com","deb.debian.org","security.debian.org","registry.npmjs.org","pypi.org","files.pythonhosted.org","index.crates.io","static.crates.io","crates.io","static.rust-lang.org"];
+const opts={main:"workspace-001",idle:300000};
+export class JarvisLinux extends DurableObject {}
+export class BootstrapEgress extends WorkerEntrypoint {
+ async fetch(req){
+  const u=new URL(req.url), read=["GET","HEAD"].includes(req.method);
+  const allowed=HOSTS.includes(u.hostname)&&(u.hostname==="github.com"?u.pathname.startsWith("/Rootcause-OBD/OBD2-SOFTWARE.git/")&&(read||req.method==="POST"&&u.pathname.endsWith("/git-upload-pack")):read);
+  if(!allowed)return new Response("Outbound destination or method not allowed",{status:403});
+  const headers=new Headers(req.headers);headers.delete("authorization");headers.delete("cookie");
+  return fetch(new Request(req,{headers,redirect:"manual"}));
+ }
+}
+const decode=(x)=>new TextDecoder().decode(x);
+export class JarvisTerminal extends DurableObject {
+ busy=false;
+ async start(){
+  const c=this.ctx.container;if(!c)throw Error("Missing container configuration");
+  if(c.running){await c.setInactivityTimeout(opts.idle);return !(await this.ctx.storage.get("checkpoint"))}
+  for(const host of HOSTS){await c.interceptOutboundHttp(host,this.ctx.exports.BootstrapEgress);await c.interceptOutboundHttps(host,this.ctx.exports.BootstrapEgress)}
+  const snapshot=await this.ctx.storage.get("checkpoint");
+  const base=snapshot?{containerSnapshot:{id:snapshot.id},instance:"standard-2"}:{image:"cloudflare/debian-trixie",instance:"standard-2"};
+  c.start({...base,entrypoint:["/bin/sh","-lc","if command -v update-ca-certificates >/dev/null && test -r /etc/cloudflare/certs/cloudflare-containers-ca.crt; then cp /etc/cloudflare/certs/cloudflare-containers-ca.crt /usr/local/share/ca-certificates/cloudflare-containers.crt && update-ca-certificates >/dev/null; fi; exec sleep infinity"],enableInternet:false});
+  await c.setInactivityTimeout(opts.idle);
+  return !snapshot;
+ }
+ async collect(p){
+  const o=await p.output();return {exitCode:o.exitCode,stdout:decode(o.stdout).slice(-20000),stderr:decode(o.stderr).slice(-12000)};
+ }
+ async save(){
+  const snap=await this.ctx.container.snapshotContainer({name:"jarvis-rootcause-workspace"});
+  const checkpoint={id:snap.id,size:snap.size,savedAt:new Date().toISOString()};
+  await this.ctx.storage.put("checkpoint",checkpoint);
+  return {saved:true,savedAt:checkpoint.savedAt,size:checkpoint.size};
+ }
+ async init(){
+  const fresh=await this.start();
+  if(fresh){
+   const script="set -eu; export DEBIAN_FRONTEND=noninteractive; apt-get update -qq >/tmp/apt-init.log 2>&1; apt-get install -y -qq --no-install-recommends git ca-certificates ripgrep python3 python3-venv build-essential >/tmp/apt-install.log 2>&1; id jarvis >/dev/null 2>&1 || useradd -m -u 10000 -s /bin/bash jarvis; install -d -o jarvis -g jarvis /workspace; if test -f /etc/cloudflare/certs/cloudflare-containers-ca.crt; then cp /etc/cloudflare/certs/cloudflare-containers-ca.crt /usr/local/share/ca-certificates/cloudflare-containers.crt; update-ca-certificates >/dev/null; fi; git --version; node --version; python3 --version";
+   const r=await this.collect(await this.ctx.container.exec(["timeout","240","bash","-lc",script]));
+   if(r.exitCode!==0)throw Error("Tool installation failed: "+r.stderr.slice(-500));
+   const clone=await this.collect(await this.ctx.container.exec(["timeout","180","git","clone","--no-tags",REPO,ROOT],{user:"10000:10000",cwd:"/workspace",env:{HOME:"/home/jarvis",GIT_TERMINAL_PROMPT:"0"}}));
+   if(clone.exitCode!==0)throw Error("Clone failed: "+clone.stderr.slice(-500));
+   const config=await this.collect(await this.ctx.container.exec(["bash","-lc","set -eu; git config user.name 'JARVIS'; git config user.email 'jarvis@local.invalid'; git switch -c jarvis/workspace-001; git rev-parse HEAD; git ls-files | wc -l"],{user:"10000:10000",cwd:ROOT,env:{HOME:"/home/jarvis"}}));
+   if(config.exitCode!==0)throw Error("Git workspace init failed: "+config.stderr.slice(-500));
+   await this.save();
+   return {initialized:true,...config};
+  }
+  return {initialized:true,restored:true};
+ }
+ async status(){const cp=await this.ctx.storage.get("checkpoint");return {running:this.ctx.container?.running??false,checkpoint:cp?{savedAt:cp.savedAt,size:cp.size}:null,repo:REPO,root:ROOT,busy:this.busy}}
+ async execute(input){
+  if(!input||typeof input.command!=="string"||!input.command.trim()||input.command.length>16000||!/^[-a-zA-Z0-9_]{8,80}$/.test(input.requestId||""))return {ok:false,error:"Invalid command or request id"};
+  if(this.busy)return {ok:false,error:"Workspace busy; do not enqueue"};
+  this.busy=true;
+  try{
+   const key="command:"+input.requestId,previous=await this.ctx.storage.get(key);
+   if(previous)return previous;
+   await this.ctx.storage.put(key,{ok:false,state:"outcome_unknown",message:"Do not retry this request ID blindly"});
+   await this.init();
+   const p=await this.ctx.container.exec(["timeout","--kill-after=5s","180s","/bin/bash","-lc",input.command],{user:"10000:10000",cwd:ROOT,env:{HOME:"/home/jarvis",GIT_TERMINAL_PROMPT:"0",TERM:"dumb",PATH:"/home/jarvis/.local/bin:/home/jarvis/.bun/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",NODE_EXTRA_CA_CERTS:"/etc/cloudflare/certs/cloudflare-containers-ca.crt",npm_config_cafile:"/etc/cloudflare/certs/cloudflare-containers-ca.crt",SSL_CERT_FILE:"/etc/cloudflare/certs/cloudflare-containers-ca.crt",GIT_SSL_CAINFO:"/etc/cloudflare/certs/cloudflare-containers-ca.crt"}});
+   const r=await this.collect(p);
+   let checkpoint;try{checkpoint=await this.save()}catch(e){checkpoint={saved:false,error:String(e).slice(0,300)}}
+   const result={ok:r.exitCode===0&&checkpoint.saved,...r,checkpoint};
+   await this.ctx.storage.put(key,result);
+   return result;
+  }catch(e){return {ok:false,error:String(e).slice(0,1000),state:"execution_or_checkpoint_unconfirmed"}}finally{this.busy=false}
+ }
+ async smoke(){
+  if(this.busy)return {ok:false,error:"Busy"};
+  const prior=await this.ctx.storage.get("validation-v2");if(prior)return prior;
+  this.busy=true;
+  try{
+   await this.init();
+   const c=this.ctx.container;
+   const info=await this.collect(await c.exec(["bash","-lc","set -eu; uname -s; node -v; git --version; python3 --version; git rev-parse HEAD; git ls-files | wc -l; printf 'jarvis-snapshot-proof' >/workspace/.terminal-proof"],{cwd:ROOT,user:"10000:10000",env:{HOME:"/home/jarvis"}}));
+   if(info.exitCode!==0)throw Error("Workspace check failed: "+info.stderr.slice(-300));
+   const saved=await this.save();
+   await c.destroy();
+   await this.start();
+   const restored=await this.collect(await c.exec(["bash","-lc","set -eu; test \"$(cat /workspace/.terminal-proof)\" = jarvis-snapshot-proof; git status --porcelain; rm /workspace/.terminal-proof; printf 'snapshot restored'"],{cwd:ROOT,user:"10000:10000",env:{HOME:"/home/jarvis"}}));
+   if(restored.exitCode!==0)throw Error("Restore check failed: "+restored.stderr.slice(-300));
+   const finalCheckpoint=await this.save();
+   const result={ok:true,stage:"linux-repo-snapshot",evidence:info.stdout,restored:restored.stdout,checkpoint:finalCheckpoint};
+   await this.ctx.storage.put("validation-v2",result);
+   await c.destroy();
+   return result;
+  }catch(e){const result={ok:false,stage:"linux-repo-snapshot",error:String(e).slice(0,750)};await this.ctx.storage.put("validation-v2",result);if(this.ctx.container?.running)await this.ctx.container.destroy();return result}finally{this.busy=false}
+ }
+}
+export class TerminalService extends WorkerEntrypoint {
+ status(){return this.ctx.exports.JarvisTerminal.getByName(opts.main).status()}
+ execute(input){return this.ctx.exports.JarvisTerminal.getByName(opts.main).execute(input)}
+}
+export default {fetch(){return new Response("Not found",{status:404})}};
