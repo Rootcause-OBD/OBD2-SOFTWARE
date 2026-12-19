@@ -1894,3 +1894,20 @@ test('authenticated RootCause chat with Linux binding runs tasks immediately, ne
  const failed=await worker.fetch(request('/terminal git status'),env);assert.equal(failed.status,500);
  assert.equal(db.prepare('SELECT count(*) AS n FROM code_jobs').get().n,0);
 });
+
+
+test('terminal publication remains held until approval and uses direct GitHub publishing',async t=>{
+ const {env,db}=await environment(t);env.ENCRYPTION_KEY='12'.repeat(32);
+ db.prepare('INSERT INTO integrations VALUES(?,?,?,?)').run('github','{}',await seal('test-repository-token',env.ENCRYPTION_KEY),new Date().toISOString());
+ github(t);
+ env.LINUX_TERMINAL={execute:async()=>({exitCode:0,stdout:JSON.stringify({baseSha:SHA,edits:[{path:'docs/example.md',find:'Original text',replace:'Corrected text'}]}),checkpoint:{saved:true}})};
+ const held=await(await route(request('/terminal publish'),env)).json();
+ assert.match(held.reply,/Nothing has been pushed yet/);
+ const proposal=db.prepare('SELECT * FROM upgrade_proposals').get();assert.equal(proposal.status,'pending');
+ assert.equal(JSON.parse(proposal.payload).profile,'full');
+ assert.equal(db.prepare('SELECT count(*) n FROM code_jobs').get().n,0);
+ const decision=new Request(base+'/api/upgrade/decision',{method:'POST',headers:{'Content-Type':'application/json',Origin:base,'X-Jarvis-Request':'1',Cookie:'__Host-jarvis=owner-session'},body:JSON.stringify({id:proposal.id,action:'approve',confirm:true})});
+ const approved=await(await route(decision,env)).json();
+ assert.equal(approved.status,'published');assert.match(approved.pr_url,/\/pull\/777$/);
+ assert.equal(db.prepare('SELECT status FROM code_jobs').get().status,'published');
+});
