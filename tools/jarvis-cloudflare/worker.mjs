@@ -445,7 +445,7 @@ async function chatTurn(env,b,thread,content,attachments,hooks={},userMessage=nu
    const statusOnly=linuxStatusRequest(content),publish=linuxPublishRequest(content),backup=linuxBackupRequest(content);
    const directTask=env.LINUX_TERMINAL&&content.match(/^run\s+(?:this\s+)?(?:command|task)\s*:\s*([\s\S]+)$/i);
    const directCheck=env.LINUX_TERMINAL&&!auditOnly&&/\b(run|execute)\b.{0,80}\b(tests?|checks|typecheck|build)\b/i.test(content)&&!/\b(fix|implement|change|add|remove|refactor)\b/i.test(content);
-   const directAgent=env.LINUX_TERMINAL&&!b.skill&&!auditOnly&&!bareAck(content)&&(b.execute===true||wantsChatPatch(content));
+   const directAgent=env.LINUX_TERMINAL&&!b.skill&&!auditOnly&&!bareAck(content)&&(b.execute===true||(!holdChatPatch(content)&&!!codingRequest(content,chatAuditHistory)&&wantsChatPatch(content)));
    if(statusOnly||publish||backup||explicitAgent||explicitShell||directTask||directCheck||directAgent){
     if(disabled.has('tool:project-shell'))fail(409,'Project tools are disabled in Skills & Plugins.');
     if((publish||explicitAgent||directAgent)&&disabled.has('tool:code-patch'))fail(409,'Code changes are disabled in Skills & Plugins.');
