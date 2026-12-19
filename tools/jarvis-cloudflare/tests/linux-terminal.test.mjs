@@ -30,3 +30,20 @@ test('publish creates a held exact edit proposal and optional private backup',as
 test('invalid export cannot reach the publisher',async()=>{
  const {env}=service([{exitCode:0,stdout:JSON.stringify({baseSha:'a'.repeat(40),edits:[{path:'.env',find:'old',replace:'new'}]}),checkpoint:{saved:true}}]);await assert.rejects(linuxChat(env,{kind:'publish',policy,propose:()=>{throw Error('Unexpected publication');}}),/unsupported path/);
 });
+
+
+test('fixed export program captures real changed and new UTF-8 files',async t=>{
+ const {mkdtempSync,writeFileSync,mkdirSync,rmSync}=await import('node:fs');
+ const {tmpdir}=await import('node:os');const {join}=await import('node:path');const {execFileSync}=await import('node:child_process');
+ const dir=mkdtempSync(join(tmpdir(),'jarvis-export-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ const git=(...a)=>execFileSync('git',a,{cwd:dir,encoding:'utf8'}).trim();
+ git('init','-b','main');git('config','user.name','Fixture');git('config','user.email','fixture@example.invalid');
+ mkdirSync(join(dir,'docs'));writeFileSync(join(dir,'docs','example.md'),'old\r\n');
+ git('add','docs/example.md');git('commit','-m','fixture');const baseSha=git('rev-parse','HEAD');
+ git('update-ref','refs/remotes/origin/main',baseSha);
+ writeFileSync(join(dir,'docs','example.md'),'new\r\n');writeFileSync(join(dir,'docs','new.md'),'new file\n');
+ let payload;const env={LINUX_TERMINAL:{execute:async({command})=>({exitCode:0,stdout:execFileSync('bash',['-lc',command],{cwd:dir,encoding:'utf8'}),checkpoint:{saved:true}})}};
+ await linuxChat(env,{kind:'publish',policy,propose:async p=>{payload=p;return{id:'draft',job:null}}});
+ assert.equal(payload.base_sha,baseSha);assert.equal(payload.profile,'full');
+ assert.deepEqual(payload.edits,[{path:'docs/example.md',find:'old\r\n',replace:'new\r\n'},{path:'docs/new.md',find:'',replace:'new file\n',create:true}]);
+});
