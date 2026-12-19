@@ -1877,3 +1877,20 @@ test('an unrelated chat cannot answer or advance a paused workflow', async t=>{
  assert.match(resumed.reply,/checkpoint is from the runner.*Nothing was queued or changed/);
  assert.equal(db.prepare('SELECT count(*) AS n FROM code_jobs').get().n,1);
 });
+
+
+test('authenticated RootCause chat with Linux binding runs tasks immediately, never queues a fallback',async t=>{
+ const {env,db}=await environment(t);
+ const calls=[];env.LINUX_TERMINAL={execute:async input=>{calls.push(input);return {exitCode:0,stdout:'linux proof',checkpoint:{saved:true}}},status:async()=>({running:true,repo:'Rootcause',root:'/workspace/OBD2-SOFTWARE',checkpoint:{savedAt:'2026-12-20'}})};
+ const noAccess=await worker.fetch(request('/terminal git status',{authenticated:false}),env);assert.equal(noAccess.status,401);
+ const wrongOrigin=await worker.fetch(request('/terminal git status',{origin:'https://other.example'}),env);assert.equal(wrongOrigin.status,403);
+ assert.equal(calls.length,0);
+ const status=await(await route(request('/terminal status'),env)).json();assert.match(status.reply,/RootCause Linux workspace/);
+ const direct=await(await route(request('/terminal git status'),env)).json();assert.match(direct.reply,/linux proof/);assert.equal(calls[0].command,'git status');
+ const named=await(await route(request('run task: git-status'),env)).json();assert.match(named.reply,/Linux exit code: 0/);
+ const checks=await(await route(request('run web tests'),env)).json();assert.match(checks.reply,/Linux exit code: 0/);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM code_jobs').get().n,0);
+ env.LINUX_TERMINAL.execute=async()=>{throw Error('Linux offline')};
+ const failed=await worker.fetch(request('/terminal git status'),env);assert.equal(failed.status,500);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM code_jobs').get().n,0);
+});
