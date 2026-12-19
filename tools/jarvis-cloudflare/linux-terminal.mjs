@@ -121,7 +121,7 @@ export async function linuxChat(env,{kind,command,request,policy,model,propose,s
     if(env.LINUX_BACKUPS){await env.LINUX_BACKUPS.put('workspace-001/'+crypto.randomUUID()+'.json',JSON.stringify(data),{httpMetadata:{contentType:'application/json'}});backed=true;}
     if(kind==='backup')return reply('Exact source changes exported into durable terminal request storage. '+(backed?'Versioned private R2 backup saved.':'R2 is not configured; the filesystem snapshot is not a permanent archive.')+'\n'+data.edits.map(e=>e.path).join('\n'));
     requireMode(await getPolicy());
-    const proposal=await propose({title:'Review Linux terminal changes',profile:'project',base_sha:data.baseSha,edits:data.edits});
+    const proposal=await propose({title:'Review Linux terminal changes',profile:'full',base_sha:data.baseSha,edits:data.edits});
     return reply('Exact terminal changes saved for your approval: '+proposal.id+'.\n'+data.edits.map(e=>e.path).join('\n')+'\nReview and approve the proposal to open a GitHub pull request. Nothing has been pushed yet.',proposal.job);
   }
   if(kind!=='agent'||typeof model!=='function')throw Error('Unsupported Linux request.');
