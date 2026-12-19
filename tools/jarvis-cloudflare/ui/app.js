@@ -299,7 +299,7 @@ function toggleDrawer() {
     drawerOpen = !drawerOpen;
     document.body.classList.toggle('drawer-open', drawerOpen);
     syncDrawer();
-    if (drawerOpen) $('#desktop-nav button')?.focus();
+    if (drawerOpen) $('#desktop-nav summary')?.focus();
   } else {
     sidebarCollapsed = !sidebarCollapsed;
     document.body.classList.toggle('sidebar-collapsed', sidebarCollapsed);
@@ -491,9 +491,11 @@ function renderSidebar() {
 
   const navEl = $('#desktop-nav');
   if (!navEl) return;
+  const workspaceOpen = page !== 'chat' || !!navEl.querySelector('.workspace-nav')?.open;
   navEl.innerHTML =
-    `<div class="nav-section">` +
-      `<span class="nav-section-label">Workspace</span>` +
+    `<details class="workspace-nav"${workspaceOpen ? ' open' : ''}>` +
+      `<summary><span>Workspace tools</span>${attentionCount ? '<span class="workspace-count">' + attentionCount + '</span>' : ''}</summary>` +
+      `<div class="workspace-nav-items">` +
       navBtn('attention', 'Awareness', 'attention', attentionCount, attentionCount > 0) +
       navBtn('tasks', 'Tasks & Approvals', 'tasks', workBadge, pendingApprovals > 0) +
       navBtn('runner', 'Code Runner', 'runner', activeJobs, activeJobs > 0) +
@@ -501,9 +503,10 @@ function renderSidebar() {
       navBtn('knowledge', 'Knowledge', 'knowledge') +
       navBtn('skills', 'Skills & Plugins', 'skills') +
       navBtn('overview', 'Overview', 'overview') +
-    `</div>` +
+      `</div>` +
+    `</details>` +
     `<div class="nav-section">` +
-      `<span class="nav-section-label">Recent chats</span>` +
+      `<span class="nav-section-label">Chats</span>` +
       `<div id="thread-list">${historyRowsHTML()}</div>` +
     `</div>`;
 }
@@ -716,20 +719,15 @@ function autoResizeTextarea(el) {
 function renderChat(v) {
   v.className = 'canvas is-chat';
   const empty = !(data?.messages || []).length && !busy;
-  const mode = data?.upgrade?.mode || 'manual';
-  const modeLabel = data?.upgrade?.paused ? 'Execution paused' : mode === 'autonomous' ? 'Full project access' : mode === 'semi' ? 'Semi-autonomous' : 'Manual approval';
   const voiceOn = isVoiceToolEnabled();
 
   const welcomeHTML =
     `<div class="chat-welcome">` +
-      `<div class="welcome-badge"><span class="status-dot ${data?.ai ? 'ok' : 'warn'}"></span><span>Rootcause-OBD/OBD2-SOFTWARE · ${esc(modeLabel)}</span></div>` +
-      `<h1>${esc(greeting())}.</h1>` +
-      `<p>Ask about RootCause code, run checks, launch a <code class="inline-code">/gstack</code> workflow, or plan operations.</p>` +
+      `<h1>What are we working on?</h1>` +
       `<div class="starter-grid">` +
-        `<button type="button" class="starter-card" data-prompt="Give me a concise daily business briefing using verified workspace context and any connected read-only business connectors (Stripe test, Resend, etc.). Say which connectors are disconnected.">${iconSvg('overview')}<div><strong>Daily briefing</strong><small>Tasks, approvals, repo activity, and connected SaaS samples.</small></div></button>` +
-        `<button type="button" class="starter-card" data-prompt="Review RootCause subscription tiers across web and Android using actual repository evidence.">${iconSvg('code')}<div><strong>Review source code</strong><small>Inspect pinned repository files with exact citations.</small></div></button>` +
-        `<button type="button" class="starter-card" data-slash-fill="/review ">${iconSvg('runner')}<div><strong>Run /review workflow</strong><small>Launch an executable gstack code review in CI.</small></div></button>` +
-        `<button type="button" class="starter-card" data-page="skills">${iconSvg('skills')}<div><strong>Browse Skills &amp; Plugins</strong><small>Search 106+ skills, core tools, and 18 connectors.</small></div></button>` +
+        `<button type="button" class="starter-card" data-slash-fill="Give me a concise business briefing using verified workspace context.">${iconSvg('overview')}<strong>Plan my day</strong></button>` +
+        `<button type="button" class="starter-card" data-slash-fill="Help me review and improve the RootCause codebase.">${iconSvg('code')}<strong>Work on code</strong></button>` +
+        `<button type="button" class="starter-card" data-slash-fill="/terminal status">${iconSvg('runner')}<strong>Linux terminal</strong></button>` +
       `</div>` +
     `</div>`;
 
@@ -745,14 +743,14 @@ function renderChat(v) {
         `<div class="composer-shell">` +
           `<div id="slash-menu" class="slash-menu" hidden></div>` +
           `<div id="composer-chips" class="composer-chips">${composerChipsHTML()}</div>` +
-          `<textarea id="chat-input" aria-label="Message JARVIS" rows="1" maxlength="4000" placeholder="Message JARVIS, or type / for tools and skills…" required></textarea>` +
+          `<textarea id="chat-input" aria-label="Message JARVIS" rows="1" maxlength="4000" placeholder="Message JARVIS…" required></textarea>` +
           `<input id="chat-files" type="file" multiple accept=".txt,.md,.csv,.json,.xml,.log,.yaml,.yml,.js,.mjs,.cjs,.jsx,.ts,.tsx,.py,.rs,.go,.html,.css,.sql,.toml,.java,.kt,.c,.cpp,.h,.sh,.ini,.cfg" class="sr-only" aria-label="Attach local files">` +
           `<div class="composer-bar">` +
             `<div class="composer-left">` +
               `<label for="chat-files" class="icon-btn sm" aria-label="Attach local files" title="Attach up to 3 text/code files (24 KB total)">` +
                 `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a5 5 0 0 1-7.07-7.07l9.19-9.19a3.5 3.5 0 0 1 4.95 4.95L9.64 18.66a1.5 1.5 0 0 1-2.12-2.12l8.49-8.49"/></svg>` +
               `</label>` +
-              `<button type="button" id="slash-trigger" class="icon-btn sm" aria-label="Open slash commands" title="Tools &amp; skills (/)">/</button>` +
+              `<button type="button" id="slash-trigger" class="icon-btn sm tools-trigger" aria-label="Open tools and slash commands" title="Tools &amp; skills (/)">Tools</button>` +
               `<select id="chat-skill" class="skill-select" aria-label="Active skill">${groupedSkillOptionsHTML()}</select>` +
             `</div>` +
             `<div class="composer-right">` +
@@ -763,7 +761,7 @@ function renderChat(v) {
             `</div>` +
           `</div>` +
         `</div>` +
-        `<p class="composer-disclaimer">JARVIS can make mistakes. Verify critical changes; external actions remain owner-controlled.</p>` +
+        `<p class="composer-disclaimer">Verify important results. External actions remain owner-controlled.</p>` +
       `</form>` +
     `</div>`;
 
