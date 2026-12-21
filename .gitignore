@@ -34,3 +34,4 @@ __pycache__/
 .jarvis/LIVE.md
 .jarvis/jv
 .jarvis/jv.cmd
+**/.jarvis/signals/
