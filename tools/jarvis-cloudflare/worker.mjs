@@ -458,7 +458,7 @@ async function chatTurn(env,b,thread,content,attachments,hooks={},userMessage=nu
     if(statusOnly||publish||backup)command=undefined;
     else if(directTask&&!explicitShell&&!explicitAgent){try{command=taskCommand(directTask[1]);}catch(e){return {reply:e.message,job:null,source:null};}}
     else if(directCheck&&!explicitShell&&!explicitAgent)command=taskCommand(terminalCheckTask(content));
-    const result=await linuxChat(env,{kind,command,request:explicitAgent||content,policy,getPolicy:()=>control(env),model:input=>runModel(env,input),propose:job=>proposeChange(env,job,thread,{hold:true}),status:t=>hooks.onStatus?.(t)});
+    const result=await linuxChat(env,{kind,command,namedTask:kind==='command'&&!explicitShell,request:explicitAgent||content,policy,getPolicy:()=>control(env),model:input=>runModel(env,input),propose:job=>proposeChange(env,job,thread,{hold:true}),status:t=>hooks.onStatus?.(t)});
     await audit(env,'linux_terminal','Workspace 001 '+kind+' request completed.').catch(()=>{});
     return result;
    }

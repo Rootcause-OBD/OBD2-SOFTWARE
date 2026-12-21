@@ -65,13 +65,34 @@ test('Linux terminal starter is wired to the private workspace backend', async (
  assert.match(workspace, /\buv\b/);
  assert.match(workspace, /cargo/);
  assert.match(workspace, /nodejs\.org/);
+ assert.match(workspace, /\/home\/jarvis\/\.cargo/);
+ assert.match(workspace, /-o "\/tmp\/node-\$\{NODE_VERSION\}-linux-/);
+ assert.doesNotMatch(workspace, /\/tmp\/node\.tar\.xz/);
+ assert.match(worker, /namedTask:kind==='command'&&!explicitShell/);
 });
 
 test('named Linux tasks fail closed when required tools are missing', async () => {
  const calls=[];
  const env={LINUX_TERMINAL:{execute:async input=>{calls.push(input);return {ok:true,exitCode:0,stdout:'MISSING:pnpm\n',stderr:'',checkpoint:{saved:true}};}}};
- const r=await linuxChat(env,{kind:'command',command:taskCommand('web-test'),policy});
+ const r=await linuxChat(env,{kind:'command',namedTask:true,command:taskCommand('web-test'),policy});
  assert.match(r.reply,/missing pnpm/);
  assert.match(r.reply,/No GitHub Actions fallback/);
  assert.equal(calls.length,1);
+});
+
+test('raw terminal commands that mention a tool name are not refused by the named-task probe', async () => {
+ const {env,calls}=service();
+ const r=await linuxChat(env,{kind:'command',command:'echo node',policy});
+ assert.equal(calls.length,1);
+ assert.equal(calls[0].command,'echo node');
+ assert.match(r.reply,/Linux exit code: 0/);
+});
+
+test('named-task tool probe reports the actual Linux failure instead of a missing binary', async () => {
+ const calls=[];
+ const env={LINUX_TERMINAL:{execute:async input=>{calls.push(input);return {ok:false,error:'Workspace busy; do not enqueue'};}}};
+ const r=await linuxChat(env,{kind:'command',namedTask:true,command:taskCommand('web-test'),policy});
+ assert.equal(calls.length,1);
+ assert.match(r.reply,/did not return a confirmed exit status: Workspace busy/);
+ assert.doesNotMatch(r.reply,/missing required tools|missing pnpm/);
 });

@@ -102,7 +102,7 @@ async function exportEdits(env) {
 
 // Interface intentionally has no runner or credential argument. A failed
 // tool turn cannot silently dispatch GitHub Actions or publish source.
-export async function linuxChat(env,{kind,command,request,policy,model,propose,status=()=>{},getPolicy=async()=>policy}) {
+export async function linuxChat(env,{kind,command,namedTask=false,request,policy,model,propose,status=()=>{},getPolicy=async()=>policy}) {
   if(!env.LINUX_TERMINAL) return reply('The private Linux workspace is not connected. No runner was started.');
   if(kind==='status'){
     const s=await env.LINUX_TERMINAL.status();
@@ -111,12 +111,13 @@ export async function linuxChat(env,{kind,command,request,policy,model,propose,s
   requireMode(policy);
   if(kind==='command'){
     status('Executing in the private Linux workspace…');
-    const bins=requiredTaskBins(command);
+    const bins=namedTask?requiredTaskBins(command):[];
     if(bins.length){
       const probe=await execute(env,'for t in '+bins.join(' ')+'; do command -v "$t" >/dev/null 2>&1 || printf "MISSING:%s\\n" "$t"; done');
+      if(!Number.isInteger(probe.exitCode))return reply(report(probe));
       const missing=[...String(probe.stdout||'').matchAll(/MISSING:(\S+)/g)].map(match=>match[1]);
-      if(probe.exitCode!==0||missing.length){
-        return reply('Linux workspace is missing '+(missing.join(', ')||'required tools')+'. Named checks were not run. No GitHub Actions fallback.');
+      if(missing.length){
+        return reply('Linux workspace is missing '+missing.join(', ')+'. Named checks were not run. No GitHub Actions fallback.');
       }
     }
     return reply(report(await execute(env,command)));

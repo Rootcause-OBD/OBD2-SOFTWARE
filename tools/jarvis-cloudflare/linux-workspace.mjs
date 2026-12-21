@@ -18,9 +18,9 @@ export class BootstrapEgress extends WorkerEntrypoint {
 const decode=(x)=>new TextDecoder().decode(x);
 const TOOLCHAIN = `set -eu
 export DEBIAN_FRONTEND=noninteractive
-export PATH="/usr/local/cargo/bin:/usr/local/bin:/usr/bin:/bin"
-export CARGO_HOME=/usr/local/cargo
-export RUSTUP_HOME=/usr/local/rustup
+export PATH="/home/jarvis/.cargo/bin:/usr/local/bin:/usr/bin:/bin"
+export CARGO_HOME=/home/jarvis/.cargo
+export RUSTUP_HOME=/home/jarvis/.rustup
 apt-get update -qq >/tmp/apt-init.log 2>&1
 apt-get install -y -qq --no-install-recommends git ca-certificates curl xz-utils unzip ripgrep python3 python3-venv python3-pip just build-essential >/tmp/apt-install.log 2>&1
 id jarvis >/dev/null 2>&1 || useradd -m -u 10000 -s /bin/bash jarvis
@@ -37,9 +37,9 @@ if ! node -e 'process.exit(Number(process.versions.node.split(".")[0])>=22?0:1)'
     *) echo "Unsupported architecture: $arch" >&2; exit 1 ;;
   esac
   curl -fsSL "https://nodejs.org/dist/${NODE_VERSION}/SHASUMS256.txt" -o /tmp/SHASUMS256.txt
-  curl -fsSL "https://nodejs.org/dist/${NODE_VERSION}/node-${NODE_VERSION}-linux-\${node_arch}.tar.xz" -o /tmp/node.tar.xz
-  grep " node-${NODE_VERSION}-linux-\${node_arch}.tar.xz\$" /tmp/SHASUMS256.txt | sha256sum -c -
-  tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1
+  curl -fsSL "https://nodejs.org/dist/${NODE_VERSION}/node-${NODE_VERSION}-linux-\${node_arch}.tar.xz" -o "/tmp/node-${NODE_VERSION}-linux-\${node_arch}.tar.xz"
+  (cd /tmp && grep " node-${NODE_VERSION}-linux-\${node_arch}.tar.xz\$" SHASUMS256.txt | sha256sum -c -)
+  tar -xJf "/tmp/node-${NODE_VERSION}-linux-\${node_arch}.tar.xz" -C /usr/local --strip-components=1
 fi
 corepack enable
 corepack prepare pnpm@${PNPM_VERSION} --activate
@@ -57,6 +57,8 @@ if ! command -v rustup >/dev/null 2>&1; then
   chmod +x /tmp/rustup-init
   /tmp/rustup-init -y --default-toolchain ${RUST_VERSION} --profile minimal --component rustfmt
 fi
+install -d -o jarvis -g jarvis /home/jarvis/.cargo /home/jarvis/.rustup
+chown -R jarvis:jarvis /home/jarvis/.cargo /home/jarvis/.rustup
 if ! command -v bun >/dev/null 2>&1; then
   npm install -g bun >/tmp/bun-install.log 2>&1
 fi
@@ -91,7 +93,7 @@ export class JarvisTerminal extends DurableObject {
   return {saved:true,savedAt:checkpoint.savedAt,size:checkpoint.size};
  }
  async toolsReady(){
-  const r=await this.collect(await this.ctx.container.exec(["bash","-lc","set -eu; export PATH=/usr/local/cargo/bin:/usr/local/bin:/usr/bin:/bin; node -e 'process.exit(Number(process.versions.node.split(\".\")[0])>=22?0:1)'; for t in git python3 pnpm just uv cargo bun; do command -v \"$t\" >/dev/null; done"]));
+  const r=await this.collect(await this.ctx.container.exec(["bash","-lc","set -eu; export PATH=/home/jarvis/.cargo/bin:/usr/local/bin:/usr/bin:/bin; node -e 'process.exit(Number(process.versions.node.split(\".\")[0])>=22?0:1)'; for t in git python3 pnpm just uv cargo bun; do command -v \"$t\" >/dev/null; done; su -s /bin/sh jarvis -c 'test -w /home/jarvis/.cargo && test -w /home/jarvis/.rustup'"]));
   return r.exitCode===0;
  }
  async ensureTools(){
@@ -124,7 +126,7 @@ export class JarvisTerminal extends DurableObject {
    if(previous)return previous;
    await this.ctx.storage.put(key,{ok:false,state:"outcome_unknown",message:"Do not retry this request ID blindly"});
    await this.init();
-   const p=await this.ctx.container.exec(["timeout","--kill-after=5s","180s","/bin/bash","-lc",input.command],{user:"10000:10000",cwd:ROOT,env:{HOME:"/home/jarvis",GIT_TERMINAL_PROMPT:"0",TERM:"dumb",PATH:"/usr/local/cargo/bin:/home/jarvis/.local/bin:/home/jarvis/.bun/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",NODE_EXTRA_CA_CERTS:"/etc/cloudflare/certs/cloudflare-containers-ca.crt",npm_config_cafile:"/etc/cloudflare/certs/cloudflare-containers-ca.crt",SSL_CERT_FILE:"/etc/cloudflare/certs/cloudflare-containers-ca.crt",GIT_SSL_CAINFO:"/etc/cloudflare/certs/cloudflare-containers-ca.crt",CARGO_HOME:"/usr/local/cargo",RUSTUP_HOME:"/usr/local/rustup"}});
+   const p=await this.ctx.container.exec(["timeout","--kill-after=5s","180s","/bin/bash","-lc",input.command],{user:"10000:10000",cwd:ROOT,env:{HOME:"/home/jarvis",GIT_TERMINAL_PROMPT:"0",TERM:"dumb",PATH:"/home/jarvis/.cargo/bin:/home/jarvis/.local/bin:/home/jarvis/.bun/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",NODE_EXTRA_CA_CERTS:"/etc/cloudflare/certs/cloudflare-containers-ca.crt",npm_config_cafile:"/etc/cloudflare/certs/cloudflare-containers-ca.crt",SSL_CERT_FILE:"/etc/cloudflare/certs/cloudflare-containers-ca.crt",GIT_SSL_CAINFO:"/etc/cloudflare/certs/cloudflare-containers-ca.crt",CARGO_HOME:"/home/jarvis/.cargo",RUSTUP_HOME:"/home/jarvis/.rustup"}});
    const r=await this.collect(p);
    let checkpoint;try{checkpoint=await this.save()}catch(e){checkpoint={saved:false,error:String(e).slice(0,300)}}
    const result={ok:r.exitCode===0&&checkpoint.saved,...r,checkpoint};
