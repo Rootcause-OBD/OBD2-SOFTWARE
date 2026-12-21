@@ -48,3 +48,6 @@ jobs:
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           workingDirectory: tools/jarvis-cloudflare
           command: deploy
+
+      - name: Confirm live public assets match this tree
+        run: bash tools/jarvis-cloudflare/scripts/check-live-assets.sh

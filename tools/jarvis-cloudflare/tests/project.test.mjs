@@ -1877,3 +1877,37 @@ test('an unrelated chat cannot answer or advance a paused workflow', async t=>{
  assert.match(resumed.reply,/checkpoint is from the runner.*Nothing was queued or changed/);
  assert.equal(db.prepare('SELECT count(*) AS n FROM code_jobs').get().n,1);
 });
+
+
+test('authenticated RootCause chat with Linux binding runs tasks immediately, never queues a fallback',async t=>{
+ const {env,db}=await environment(t);
+ const calls=[];env.LINUX_TERMINAL={execute:async input=>{calls.push(input);return {exitCode:0,stdout:'linux proof',checkpoint:{saved:true}}},status:async()=>({running:true,repo:'Rootcause',root:'/workspace/OBD2-SOFTWARE',checkpoint:{savedAt:'2026-12-20'}})};
+ const noAccess=await worker.fetch(request('/terminal git status',{authenticated:false}),env);assert.equal(noAccess.status,401);
+ const wrongOrigin=await worker.fetch(request('/terminal git status',{origin:'https://other.example'}),env);assert.equal(wrongOrigin.status,403);
+ assert.equal(calls.length,0);
+ const status=await(await route(request('/terminal status'),env)).json();assert.match(status.reply,/RootCause Linux workspace/);
+ const direct=await(await route(request('/terminal git status'),env)).json();assert.match(direct.reply,/linux proof/);assert.equal(calls[0].command,'git status');
+ const named=await(await route(request('run task: git-status'),env)).json();assert.match(named.reply,/Linux exit code: 0/);
+ const checks=await(await route(request('run web tests'),env)).json();assert.match(checks.reply,/Linux exit code: 0/);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM code_jobs').get().n,0);
+ env.LINUX_TERMINAL.execute=async()=>{throw Error('Linux offline')};
+ const failed=await worker.fetch(request('/terminal git status'),env);assert.equal(failed.status,500);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM code_jobs').get().n,0);
+});
+
+
+test('terminal publication remains held until approval and uses direct GitHub publishing',async t=>{
+ const {env,db}=await environment(t);env.ENCRYPTION_KEY='12'.repeat(32);
+ db.prepare('INSERT INTO integrations VALUES(?,?,?,?)').run('github','{}',await seal('test-repository-token',env.ENCRYPTION_KEY),new Date().toISOString());
+ github(t);
+ env.LINUX_TERMINAL={execute:async()=>({exitCode:0,stdout:JSON.stringify({baseSha:SHA,edits:[{path:'docs/example.md',find:'Original text',replace:'Corrected text'}]}),checkpoint:{saved:true}})};
+ const held=await(await route(request('/terminal publish'),env)).json();
+ assert.match(held.reply,/Nothing has been pushed yet/);
+ const proposal=db.prepare('SELECT * FROM upgrade_proposals').get();assert.equal(proposal.status,'pending');
+ assert.equal(JSON.parse(proposal.payload).profile,'full');
+ assert.equal(db.prepare('SELECT count(*) n FROM code_jobs').get().n,0);
+ const decision=new Request(base+'/api/upgrade/decision',{method:'POST',headers:{'Content-Type':'application/json',Origin:base,'X-Jarvis-Request':'1',Cookie:'__Host-jarvis=owner-session'},body:JSON.stringify({id:proposal.id,action:'approve',confirm:true})});
+ const approved=await(await route(decision,env)).json();
+ assert.equal(approved.status,'published');assert.match(approved.pr_url,/\/pull\/777$/);
+ assert.equal(db.prepare('SELECT status FROM code_jobs').get().status,'published');
+});
