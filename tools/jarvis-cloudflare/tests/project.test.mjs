@@ -893,8 +893,19 @@ test('a verify job’s approved edits are applied into the tree streamed to the 
   const out=await mkdtemp(join(tmpdir(),'jarvis-out-'));
   t.after(()=>rm(out,{recursive:true,force:true}));
   await new Promise((resolve,reject)=>{
-    const untar=spawnChild('tar',['-xf','-','-C',out]);
-    untar.on('error',reject);untar.on('close',c=>c===0?resolve():reject(new Error('extract exit '+c)));
+    const untar=spawnChild('tar',['-xf','-','-C',out],{stdio:['pipe','ignore','pipe']});
+    let stderr='';
+    untar.stderr.on('data',chunk=>{stderr+=chunk;});
+    let sourceCode=null, extractCode=null;
+    const finish=()=>{
+      if(sourceCode===null||extractCode===null)return;
+      if(sourceCode===0&&extractCode===0)resolve();
+      else reject(new Error('extract exit '+extractCode+' source exit '+sourceCode+(stderr.trim()?': '+stderr.trim():'')));
+    };
+    child.on('error',reject);
+    untar.on('error',reject);
+    child.on('close',code=>{sourceCode=code;finish();});
+    untar.on('close',code=>{extractCode=code;finish();});
     untar.stdin.on('error',()=>{});
     child.stdout.pipe(untar.stdin);
   });
