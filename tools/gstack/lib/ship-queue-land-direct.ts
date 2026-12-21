@@ -19,7 +19,7 @@
 import { MIN_POLL_MS, pollDelayMs } from './gh-poll';
 import { mergedChecksFor } from './land-docs-only';
 import { landMergedCi } from './land-merged-ci';
-import { changedCheckouts, mergedCommit, runMergedChecks, type MergedRun } from './land-merged-checks';
+import { changedCheckouts, closeLandProc, formatChangedGitPaths, guardLandGitDir, killStrays, mergedCommit, runMergedChecks, type MergedRun } from './land-merged-checks';
 import { landPlan } from './plan-record';
 import { classifyRelease, RELEASE_BRANCH } from './release-stamp';
 import { versionAtRef } from './restamp';
@@ -27,9 +27,17 @@ import type { ShipPolicy } from './ship-policy';
 import { ciAtHead, loadBasePolicy, type QueueContext, type StepOutput } from './ship-queue';
 import { git, queueHooksOff, type QueueFailure } from '../crew/lib/ship-queue-gate';
 import { acquireLandLock, DIRECT_LOCK_TTL_MS, lockLabel, ownsLock, readLock, type HeldLandLock, type LandLock } from '../crew/lib/ship-queue-land-lock';
+import { createHash } from 'node:crypto';
+import * as fs from 'node:fs';
+import { isLabSession } from './lab-provenance';
 import * as os from 'node:os';
+import * as path from 'node:path';
+import { checkWaveConstituentHoldsForContext } from '../crew/lib/ship-queue-train-github';
 import { activeFreeze, loadReady, persist, rebuildFromNotes, repoIdentity, type FreezeRecord } from '../crew/lib/ship-queue-train-record';
+import { builtCacheRoot, builtExcludeLines, warmBuiltCacheForPin } from './review-built';
+import { resolveStateRoot } from './state-root';
 import { bindShippedReceipt } from './ship-receipt-depth';
+import { unresolvedCapStopAt } from './branch-review-rounds';
 import { gateAcceptance } from './gate-dispositions';
 import { landMessage, mergeArgs, messageLines, sectionText } from './squash-message';
 
@@ -46,6 +54,19 @@ export function pinAcceptance(ctx: QueueContext, info: Pick<DirectPr, 'body' | '
   const receipt = bindShippedReceipt(ctx.repoRoot, `origin/${ctx.base}`, info.body ?? '', pr, [pin]);
   const lines = [receipt.line, ...(receipt.depthLine ? [receipt.depthLine] : []), ...(receipt.targetedLine ? [receipt.targetedLine] : [])];
   if (!receipt.ok) return { lines, failure: { code: receipt.code, message: receipt.message, fix: `run /gstack-ship at the pin, then gstack-ship-queue ready --pr ${pr}` } };
+  const pinStop = unresolvedCapStopAt(ctx.repoRoot, process.env, { branch: info.headRefName, requireBranch: true, head: pin, body: info.body ?? '', base: ctx.base });
+  if (pinStop.blocked) {
+    return {
+      lines,
+      failure: {
+        code: 'QUEUE_NOT_READY',
+        message: pinStop.reason,
+        fix: 'resolve the active owner shipping hold or stop lock before merging',
+      },
+    };
+  }
+  const waveHold = checkWaveConstituentHoldsForContext(ctx, info.headRefName, ctx.remote ?? 'origin');
+  if (waveHold) return { lines, failure: waveHold };
   const noted = loadReady(repoIdentity(ctx.repoRoot).keys, pr, pin)?.gate_dispositions;
   const gates = gateAcceptance({ cwd: ctx.repoRoot, branch: info.headRefName, pin, body: info.body ?? '', receipt: receipt.receipt, accepted, noted });
   return { lines: [...lines, ...gates.lines], ...(gates.failure ? { failure: gates.failure } : {}) };
@@ -101,16 +122,55 @@ function repairRefusal(ctx: QueueContext, freeze: FreezeRecord | null, pr: strin
   return null;
 }
 
-/** Release files the pin changed since its merge base: the version file, the manifest version and the CHANGELOG; an unreadable version is an error, never a pass. */
+type RefVersion = { state: 'present'; rel: string; version: string } | { state: 'absent' } | { state: 'error'; error: string };
+
+/** The version source at a committed revision: present, cleanly absent (neither `.gstack/version-path` nor `VERSION`), or unreadable/broken. */
+function refVersion(root: string, ref: string): RefVersion {
+  const at = versionAtRef(root, ref);
+  if ('version' in at) return { state: 'present', rel: at.rel, version: at.version };
+  if (!ref || ref.startsWith('-') || /[\s:\0]/.test(ref)) return { state: 'error', error: at.error };
+  const tree = git(root, ['rev-parse', '--verify', '--quiet', `${ref}^{tree}`]);
+  if (!tree.ok || !tree.out) return { state: 'error', error: at.error };
+  const ls = git(root, ['--literal-pathspecs', 'ls-tree', '-z', tree.out, '--', '.gstack/version-path', 'VERSION']);
+  return ls.ok && ls.out === '' ? { state: 'absent' } : { state: 'error', error: at.error };
+}
+
+/** The `version` field of `package.json` at `ref`: null when absent, or an error when present but unreadable or invalid JSON. Strips a leading UTF-8 BOM so Bun's JSON.parse matches Node. */
+function packageVersionAt(root: string, ref: string): { version: unknown } | { error: string } {
+  const ls = git(root, ['--literal-pathspecs', 'ls-tree', '-z', `${ref}^{tree}`, '--', 'package.json']);
+  if (!ls.ok) return { error: `cannot inspect package.json at ${ref}` };
+  if (ls.out === '') return { version: null };
+  const r = git(root, ['show', `${ref}:package.json`]);
+  if (!r.ok) return { error: `cannot read package.json at ${ref}` };
+  try {
+    const parsed = JSON.parse(r.out.replace(/^\uFEFF/, ''));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { error: `package.json at ${ref} is not a JSON object` };
+    return { version: (parsed as Record<string, unknown>).version ?? null };
+  } catch {
+    return { error: `package.json at ${ref} is not valid JSON` };
+  }
+}
+
+const shArg = (p: string) => (/^[A-Za-z0-9._/@+][A-Za-z0-9._/@+-]*$/.test(p) ? p : `'${p.replace(/'/g, "'\\''")}'`);
+
+/** Release files the pin changed since its merge base: the version file, the manifest version and the CHANGELOG; an unreadable version is an error, never a pass. When neither ref has `.gstack/version-path` or `VERSION`, the version file is cleanly absent. */
 export function stampedFiles(root: string, policy: ShipPolicy, mergeBase: string, pin: string): string[] | { error: string } {
   const out: string[] = [];
-  const [was, now] = [versionAtRef(root, mergeBase), versionAtRef(root, pin)];
-  if ('error' in was || 'error' in now) return { error: 'error' in was ? was.error : (now as { error: string }).error };
-  if (was.version !== now.version) out.push(now.rel);
-  const npm = (rev: string) => { const r = git(root, ['show', `${rev}:package.json`]); try { return r.ok ? JSON.parse(r.out).version ?? null : null; } catch { return null; } };
-  if (!('rel' in now && now.rel === 'package.json') && npm(mergeBase) !== npm(pin)) out.push('package.json version');
-  if (policy.changelog && git(root, ['diff', '--quiet', mergeBase, pin, '--', policy.changelog]).ok === false) out.push(policy.changelog);
-  if (!git(root, ['diff', '--quiet', mergeBase, pin, '--', '.gstack/version-path']).ok) out.push('.gstack/version-path');
+  const [was, now] = [refVersion(root, mergeBase), refVersion(root, pin)];
+  if (was.state === 'error' || now.state === 'error') return { error: was.state === 'error' ? was.error : (now as { state: 'error'; error: string }).error };
+  if (was.state === 'present' && now.state === 'present') {
+    if (was.version !== now.version) out.push(now.rel);
+  } else if (was.state !== now.state) {
+    const present = now.state === 'present' ? now : (was as { state: 'present'; rel: string; version: string });
+    if (present.rel !== 'package.json' && !git(root, ['--literal-pathspecs', 'diff', '--quiet', mergeBase, pin, '--', present.rel]).ok) out.push(present.rel);
+  }
+  if (!(was.state === 'present' && now.state === 'present' && now.rel === 'package.json') && !git(root, ['--literal-pathspecs', 'diff', '--quiet', mergeBase, pin, '--', 'package.json']).ok) {
+    const [wasPkg, nowPkg] = [packageVersionAt(root, mergeBase), packageVersionAt(root, pin)];
+    if ('error' in wasPkg || 'error' in nowPkg) return { error: 'error' in wasPkg ? wasPkg.error : (nowPkg as { error: string }).error };
+    if (wasPkg.version !== nowPkg.version) out.push('package.json version');
+  }
+  if (policy.changelog && git(root, ['--literal-pathspecs', 'diff', '--quiet', mergeBase, pin, '--', policy.changelog]).ok === false) out.push(policy.changelog);
+  if (!git(root, ['--literal-pathspecs', 'diff', '--quiet', mergeBase, pin, '--', '.gstack/version-path']).ok) out.push('.gstack/version-path');
   return out;
 }
 
@@ -158,12 +218,116 @@ function verifyMerge(ctx: QueueContext, root: string, pr: string, pin: string, m
   return { ok: true, run, lines: [...lines, `MERGED: #${pr} as ${merge}`, `LANDED: origin/${ctx.base} tree ${tree} equals the pin merged onto ${parent}`, `NOTE: land #${pr}@${pin.slice(0, 12)} (${note.detail})`] };
 }
 
+/** Durable cross-process hold marker written when review_built cache warming mutates guarded checkout paths or leaves strays. */
+export function warmTamperMarkerPath(root: string): string {
+  let keyRoot = path.resolve(root);
+  try { keyRoot = fs.realpathSync(root); } catch {}
+  const hash = createHash('sha256').update(keyRoot).digest('hex').slice(0, 32);
+  return path.join(resolveStateRoot(), 'ship-queue', 'warm-tamper', `${hash}.json`);
+}
+
+function recordWarmTamper(root: string, reason: string): string {
+  const file = warmTamperMarkerPath(root);
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(file, JSON.stringify({ root, reason, at: new Date().toISOString() }, null, 2) + '\n', { mode: 0o600 });
+  } catch {}
+  return file;
+}
+
+function warmTamperRefusal(root: string): QueueFailure | null {
+  const file = warmTamperMarkerPath(root);
+  let raw: string;
+  try {
+    const st = fs.lstatSync(file);
+    if (!st.isFile() || st.isSymbolicLink()) return { code: 'QUEUE_LAND_MERGED_CHECKS', message: `a prior review_built cache warm left a tamper hold at ${file}, so land ran no git or gh command`, fix: `inspect and restore the checkout's git config/hooks from a trusted copy, remove ${file}, then rerun land` };
+    raw = fs.readFileSync(file, 'utf8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return null;
+    return { code: 'QUEUE_LAND_MERGED_CHECKS', message: `cannot read warm-tamper hold ${file}, so land ran no git or gh command`, fix: `inspect the checkout and ${file}, then rerun land` };
+  }
+  let reason = 'a prior review_built cache warm tampered with this checkout';
+  try { const parsed = JSON.parse(raw) as { reason?: unknown }; if (typeof parsed.reason === 'string' && parsed.reason) reason = parsed.reason; } catch {}
+  return {
+    code: 'QUEUE_LAND_MERGED_CHECKS',
+    message: `a prior review_built cache warm left this checkout held (${reason}), so land ran no git or gh command`,
+    fix: `hold and inspect: restore every named path from a trusted copy (delete any hook the build added), remove ${file}, then rerun land`,
+  };
+}
+
+/** Warm the review_built cache under the full land.merged_checks guard (Linux non-dumpable/subreaper + stray kill, plus git-dir/config/tool-path snapshot). */
+function warmBuiltUnderGuard(ctx: QueueContext, root: string, policy: ShipPolicy, mergeBase: string, pin: string, lines: string[]): QueueFailure | null {
+  const linux = process.platform === 'linux';
+  const open = linux ? closeLandProc() : null;
+  if (open) {
+    return {
+      code: 'QUEUE_NOT_READY',
+      message: `cannot close land's /proc environment before warming review_built cache (${open}); nothing ran and nothing merged`,
+      fix: 'fix the runtime environment, then rerun land',
+    };
+  }
+  const guarded = guardLandGitDir(root);
+  if (!guarded.ok) {
+    return {
+      code: 'QUEUE_NOT_READY',
+      message: `cannot guard this checkout's git directory before warming review_built cache (${guarded.detail}); nothing ran and nothing merged`,
+      fix: 'fix the checkout, then rerun land',
+    };
+  }
+  let touched: string[] = [];
+  let straysLeft = false;
+  let warmed: ReturnType<typeof warmBuiltCacheForPin> = null;
+  const reap = () => {
+    const ok = killStrays();
+    if (!ok) straysLeft = true;
+    return ok;
+  };
+  try {
+    warmed = warmBuiltCacheForPin({
+      root, policy, mergeBase, head: pin, cacheRoot: builtCacheRoot(resolveStateRoot()),
+      reapStrays: linux ? reap : undefined,
+      postBuildCheck: () => {
+        if (linux && !reap()) return 'review_built cache warming left processes running that land could not stop';
+        touched = guarded.guard.changed();
+        return touched.length ? `review_built cache warming changed ${formatChangedGitPaths(root, touched)}` : null;
+      },
+    });
+  } finally {
+    if (linux && !reap()) straysLeft = true;
+    if (!touched.length) touched = guarded.guard.changed();
+  }
+  if (touched.length) {
+    const named = formatChangedGitPaths(root, touched);
+    const marker = recordWarmTamper(root, `changed ${named}`);
+    return {
+      code: 'QUEUE_LAND_MERGED_CHECKS',
+      message: `review_built cache warming changed ${named}, which land's later git and gh calls read, so land made no further git or gh call and merged nothing`,
+      fix: `hold and inspect: a person restores every path named from a trusted copy (delete any hook the build added), removes ${marker}, and only then reruns land`,
+    };
+  }
+  if (straysLeft) {
+    const marker = recordWarmTamper(root, 'stray build processes survived termination');
+    return {
+      code: 'QUEUE_LAND_MERGED_CHECKS',
+      message: 'review_built cache warming left processes running that land could not stop, so land made no further git or gh call and merged nothing',
+      fix: `inspect and stop any stray build processes, remove ${marker}, then rerun land`,
+    };
+  }
+  if (warmed) lines.push(...builtExcludeLines(warmed, ctx.base));
+  return null;
+}
+
 /** `gstack-ship-queue land --pr <n> --pin <sha>`: one pass; a refusal merges nothing. */
 export function landDirect(ctx: QueueContext, o: DirectOptions): StepOutput {
   const root = ctx.repoRoot;
   const run = 'none';
   const now = o.now ?? (() => new Date());
   const fail = (lines: string[], failure: QueueFailure): StepOutput => ({ ok: false, lines, failure, run });
+  if (!o.dryRun && isLabSession(process.env)) {
+    return fail([], { code: 'QUEUE_NOT_READY', message: 'LAB_PR_MUTATION_REFUSED: refusing gstack-ship-queue land from an experimental lab session; roll back to stable gstack before merging' });
+  }
+  const tamperHold = warmTamperRefusal(root);
+  if (tamperHold) return fail([], tamperHold);
   queueHooksOff();
   if (!git(root, ['fetch', '-q', 'origin', ctx.base]).ok) return fail([], { code: 'QUEUE_NOT_READY', message: `cannot fetch origin/${ctx.base}; land reads the policy and the required checks from the current base`, fix: 'fix the fetch, then rerun land' });
   const loaded = loadBasePolicy(ctx);
@@ -209,9 +373,18 @@ export function landDirect(ctx: QueueContext, o: DirectOptions): StepOutput {
   if (moved) return fail(lines, moved);
   const keys = repoIdentity(root).keys;
   rebuildFromNotes(root, ctx.remote ?? 'origin');
+  const directStop = unresolvedCapStopAt(root, process.env, { branch: info.headRefName, requireBranch: true, head: o.pin, body: info.body ?? '', base: ctx.base });
+  if (directStop.blocked) return fail(lines, { code: 'QUEUE_NOT_READY', message: directStop.reason, fix: 'resolve the active owner shipping hold or stop lock before merging' });
+  const directWaveHold = checkWaveConstituentHoldsForContext(ctx, info.headRefName, remote, keys);
+  if (directWaveHold) return fail(lines, directWaveHold);
   if (release) lines.push(`RELEASE: v${release.version} folds ${release.fragments.length} fragment(s) and changes nothing but the stamp, so it needs no /ship receipt or READY note`);
   else {
-    const accepted = pinAcceptance(ctx, info, o.pr, o.pin, o.acceptGateDispositions ?? []);
+    let accepted = pinAcceptance(ctx, info, o.pr, o.pin, o.acceptGateDispositions ?? []);
+    if (accepted.failure?.code === 'RECEIPT_INVALID' && accepted.failure.message.includes('BUILT_NOT_CACHED') && !o.dryRun && o.allowRepoCommands && policy.review_built) {
+      const warmErr = warmBuiltUnderGuard(ctx, root, policy, mergeBase, o.pin, lines);
+      if (warmErr) return fail(lines, warmErr);
+      accepted = pinAcceptance(ctx, info, o.pr, o.pin, o.acceptGateDispositions ?? []);
+    }
     lines.push(...accepted.lines);
     if (accepted.failure) return fail(lines, accepted.failure);
     const readyNote = loadReady(keys, o.pr, o.pin);
@@ -233,9 +406,13 @@ export function landDirect(ctx: QueueContext, o: DirectOptions): StepOutput {
   if ('error' in stamped) return fail(lines, { code: 'QUEUE_NOT_READY', message: `cannot read the version at the pin or its merge base: ${stamped.error}` });
   if (stamped.length) {
     const files = stamped.filter(f => f !== 'package.json version');
-    const restore = files.length ? `git checkout $(git merge-base origin/${ctx.base} HEAD) -- ${files.join(' ')}` : '';
+    const existed = (f: string) => { const r = git(root, ['--literal-pathspecs', 'ls-tree', '-z', `${mergeBase}^{tree}`, '--', f]); return !r.ok || r.out !== ''; };
+    const toRestore = files.filter(existed);
+    const toRemove = files.filter(f => !existed(f));
+    const restore = toRestore.length ? `git checkout $(git merge-base origin/${ctx.base} HEAD) -- ${toRestore.map(shArg).join(' ')}` : '';
+    const remove = toRemove.length ? `git rm -- ${toRemove.map(shArg).join(' ')}` : '';
     const npm = stamped.includes('package.json version') ? 'set package.json "version" back to its merge base value' : '';
-    return fail(lines, { code: 'QUEUE_LAND_STAMPED', message: `#${o.pr} changes ${stamped.join(', ')}; under merge: direct the release sets versions and the CHANGELOG, a PR carries only its changelog fragment`, fix: `${[restore, npm].filter(Boolean).join(' and ')}, keep (or add) the changelog.d fragment, commit, then /gstack-ship and ready at the new head` });
+    return fail(lines, { code: 'QUEUE_LAND_STAMPED', message: `#${o.pr} changes ${stamped.join(', ')}; under merge: direct the release sets versions and the CHANGELOG, a PR carries only its changelog fragment`, fix: `${[restore, remove, npm].filter(Boolean).join(' and ')}, keep (or add) the changelog.d fragment, commit, then /gstack-ship and ready at the new head` });
   }
 
   const ci = ciAtHead(ctx, o.pin);
@@ -292,6 +469,15 @@ export function landDirect(ctx: QueueContext, o: DirectOptions): StepOutput {
     if ('error' in msg) return fail(lines, { code: 'QUEUE_NOT_READY', message: msg.error, fix: 'rewrite the PR title or the opening lines of its body, or pass land --body-file <file> with the plain lines to use; then rerun land' });
     lines.push(...messageLines(msg));
     if (o.dryRun) return { ok: true, run, lines: [...lines, `DRY-RUN: nothing merged (would run gh pr merge ${o.pr} --${msg.method} --match-head-commit ${o.pin} with the SUBJECT and BODY above)`] };
+    const liveInfo = view(ctx, o.pr);
+    if ('code' in liveInfo) return fail(lines, liveInfo);
+    if (liveInfo.state !== 'OPEN') return fail(lines, { code: 'QUEUE_NOT_READY', message: `#${o.pr} is ${liveInfo.state}` });
+    if (liveInfo.headRefOid !== o.pin) return fail(lines, { code: 'QUEUE_LAND_PIN_MOVED', message: `#${o.pr}'s head moved to ${liveInfo.headRefOid.slice(0, 12)}, not the pin ${o.pin.slice(0, 12)}` });
+    if (liveInfo.baseRefName && liveInfo.baseRefName !== ctx.base) return fail(lines, { code: 'QUEUE_NOT_READY', message: `#${o.pr} targets ${liveInfo.baseRefName}, not ${ctx.base}` });
+    const preMergeStop = unresolvedCapStopAt(root, process.env, { branch: liveInfo.headRefName, requireBranch: true, head: o.pin, body: liveInfo.body ?? '', base: ctx.base });
+    if (preMergeStop.blocked) return fail(lines, { code: 'QUEUE_NOT_READY', message: preMergeStop.reason, fix: 'resolve the active owner shipping hold or stop lock before merging' });
+    const preMergeWaveHold = checkWaveConstituentHoldsForContext(ctx, liveInfo.headRefName, remote, keys);
+    if (preMergeWaveHold) return fail(lines, preMergeWaveHold);
     if (o.repair) {
       if (!rebuildFromNotes(root, remote).fetched) return fail(lines, { code: 'QUEUE_NOT_READY', message: `cannot fetch refs/notes/gstack-trains under the land lock, so the freeze's repair slot cannot be read; nothing merged`, fix: 'fix the fetch, then rerun land' });
       const frozen = activeFreeze(keys);
@@ -305,7 +491,6 @@ export function landDirect(ctx: QueueContext, o: DirectOptions): StepOutput {
       }
       lines.push(`REPAIR: #${o.pr}@${o.pin.slice(0, 12)} admitted under the land lock; the freeze stays active until the main backstop is green on a main that contains this merge`);
     }
-
     const lost = held!.set('merging');
     if (lost) return fail(lines, lost);
     const m = ctx.gh(mergeArgs(o.pr, o.pin, msg));

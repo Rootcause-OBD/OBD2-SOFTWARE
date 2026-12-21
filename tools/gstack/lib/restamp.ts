@@ -24,6 +24,7 @@ import { spawnSync } from './spawn-sync';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { readRefVersionObjects } from './git-cat-file-batch';
 import { bunIsolationArgs } from './bun-isolation';
 import { checkChangelog, mergeChangelogs, parseChangelog, reheadChangelog } from './changelog-check';
 import { addWorktree, removeWorktree } from './git-worktree-lock';
@@ -88,14 +89,16 @@ export function ensureTmpExcluded(repoRoot: string): void {
 
 /** The configured version source at a committed revision: `.gstack/version-path` there, else VERSION. */
 export function versionAtRef(repoRoot: string, ref: string): { rel: string; version: string } | { error: string } {
-  const pin = git(repoRoot, ['show', `${ref}:.gstack/version-path`]);
-  const rel = pin.ok && pin.out.split('\n')[0]?.trim() ? pin.out.split('\n')[0]!.trim() : 'VERSION';
-  if (rel.includes('..') || path.isAbsolute(rel)) return { error: `.gstack/version-path at ${ref} escapes the repository (${rel})` };
-  const show = git(repoRoot, ['show', `${ref}:${rel}`]);
+  if (!ref || ref.startsWith('-') || /[\s:\0]/.test(ref)) return { error: `invalid ref (${ref})` };
+  const objs = readRefVersionObjects(repoRoot, ref, args => git(repoRoot, args));
+  if (!objs.treeOid) return { error: `unknown ref (${ref})` };
+  const raw = objs.pinOut.split('\n')[0]?.trim() ?? '';
+  const rel = raw ? path.posix.normalize(raw) : 'VERSION';
+  if (raw && (!rel || rel === '.' || rel === './' || raw.includes('..') || raw.includes('\0') || path.posix.isAbsolute(raw) || path.win32.isAbsolute(raw) || path.posix.isAbsolute(rel) || path.win32.isAbsolute(rel))) return { error: `.gstack/version-path at ${ref} escapes the repository (${raw})` };
+  const show = objs.versionShow(rel);
   if (!show.ok) return { error: `${rel} does not exist at ${ref}` };
   const v = extractVersion(show.out + '\n', rel);
-  if (!v || !parseVersion(v)) return { error: `${rel} at ${ref} holds no parsable version` };
-  return { rel, version: v };
+  return v && parseVersion(v) ? { rel, version: v } : { error: `${rel} at ${ref} holds no parsable version` };
 }
 
 function bumped(version: string, level: Bump): string {

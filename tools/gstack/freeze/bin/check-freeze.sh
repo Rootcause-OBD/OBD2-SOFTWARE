@@ -97,7 +97,6 @@ fi
 # A deny for a path whose landing spot cannot be worked out: never fall back
 # to comparing the raw string (that fallback was the fail-open in #3623).
 _freeze_unresolved() {
-  gstack_hook_log_fire freeze boundary_deny
   gstack_hook_decision deny "[freeze] Blocked: cannot tell where $1 lands ($2), so the freeze boundary cannot be checked (fail closed). Use a plain absolute path, or run /unfreeze to remove the boundary."
   _FREEZE_DECIDED=1
   exit 0
@@ -136,9 +135,41 @@ esac
 # carry tool_input.file_path; NotebookEdit carries tool_input.notebook_path
 # (Claude Code Agent SDK reference, NotebookEditInput), so a notebook edit
 # used to parse as "no path" and pass every boundary.
+#
+# A boundary is set, so this is the slow path: one bun helper (the
+# hosts/claude/hooks/freeze-precheck shim, which is not a hook, and the
+# TypeScript file beside it) reads the payload in place of python3 and says
+# whether the path is plainly inside the boundary. It prints
+# no decision. Its fields are used only when they arrive complete, and its
+# "inside" only for a path this script also reads as inside; a missing bun, a
+# failed run or any other output leaves the python3 reader and the path walk
+# below to decide, as before. Windows bash and a Windows-shaped boundary always
+# take the walk: the helper reads paths as POSIX paths only.
+_FREEZE_PRE=""
+_FREEZE_FRAME=""
+_FREEZE_PRE_NL=$'\n'
+_FREEZE_PRE_BIN="$_HOOK_DIR/../../hosts/claude/hooks/freeze-precheck"
+if [ "$GSTACK_HOOK_IS_WINDOWS" != 1 ] && [ "$FREEZE_DIR_WIN" != 1 ] && [ -x "$_FREEZE_PRE_BIN" ] && command -v bun >/dev/null 2>&1; then
+  if _FREEZE_OUT=$("$_FREEZE_PRE_BIN" "$FREEZE_DIR" <<< "$INPUT" 2>/dev/null); then
+    case "$_FREEZE_OUT" in
+      "gstack-freeze-pre-v1 inside$_FREEZE_PRE_NL"*) _FREEZE_PRE=inside; _FREEZE_FRAME="${_FREEZE_OUT#*"$_FREEZE_PRE_NL"}" ;;
+      "gstack-freeze-pre-v1 unknown$_FREEZE_PRE_NL"*) _FREEZE_FRAME="${_FREEZE_OUT#*"$_FREEZE_PRE_NL"}" ;;
+    esac
+  fi
+fi
 set +e
-gstack_hook_extract_tool "$INPUT" file_path notebook_path
-EXTRACT_RC=$?
+EXTRACT_RC=1
+if [ -n "$_FREEZE_FRAME" ]; then
+  GSTACK_HOOK_FRAMED=1
+  gstack_hook_extract_tool "$_FREEZE_FRAME" file_path notebook_path
+  EXTRACT_RC=$?
+  GSTACK_HOOK_FRAMED=0
+fi
+if [ "$EXTRACT_RC" -ne 0 ]; then
+  _FREEZE_PRE=""
+  gstack_hook_extract_tool "$INPUT" file_path notebook_path
+  EXTRACT_RC=$?
+fi
 set -e
 FILE_PATH="$GSTACK_HOOK_VALUE"
 TOOL_LABEL="${GSTACK_HOOK_TOOL:+$GSTACK_HOOK_TOOL }$GSTACK_HOOK_FIELD"
@@ -332,6 +363,14 @@ _resolve_path() {
   printf '%s' "$GSTACK_HOOK_PATH"
 }
 
+# The helper found no symlink and no '..' on the path or the boundary, so the
+# path is where it says it is: inside means inside without the walk.
+if [ "$_FREEZE_PRE" = inside ]; then
+  case "$FILE_PATH" in
+    "${FREEZE_DIR%/}/"*|"$FREEZE_DIR") _FREEZE_DECIDED=1; echo '{}'; exit 0 ;;
+  esac
+fi
+
 _FREEZE_WHY="a symlink loop, a chain over 40 links, a path and link targets over 8192 characters in all, an unreadable link, a Windows link target relative to a drive or its root, or a Windows name that cannot be placed"
 FREEZE_DIR_RAW="$FREEZE_DIR"
 FREEZE_DIR=$(_resolve_path "$FREEZE_DIR_RAW" physical "$FREEZE_DIR_WIN") || _freeze_unresolved "the freeze boundary $FREEZE_DIR_RAW" "$_FREEZE_WHY"
@@ -358,8 +397,6 @@ if _freeze_inside "$FILE_PATH" && _freeze_inside "$FILE_PATH_LEXICAL"; then
   echo '{}'
 else
   # Outside freeze boundary — deny
-  # Log hook fire event (shared helper respects GSTACK_HOME)
-  gstack_hook_log_fire freeze boundary_deny
   if _freeze_inside "$FILE_PATH"; then FILE_PATH="$FILE_PATH_LEXICAL"; fi
   _FREEZE_SHOWN="$FILE_PATH_RAW"
   if [ "$FILE_PATH" != "$FILE_PATH_RAW" ]; then _FREEZE_SHOWN="$FILE_PATH_RAW (lands at $FILE_PATH)"; fi

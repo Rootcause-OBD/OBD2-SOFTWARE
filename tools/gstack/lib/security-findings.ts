@@ -9,20 +9,20 @@
  */
 import { createHash } from 'node:crypto';
 
-/** The finding categories that are security class: the security, red-team and targeted auth and secret reviewers. */
-export const SECURITY_CATEGORIES: readonly string[] = ['security', 'auth', 'secret', 'red-team'];
+/** The finding categories that are security class: the security, red-team/cross-cutting and targeted auth and secret reviewers. */
+export const SECURITY_CATEGORIES: readonly string[] = ['security', 'auth', 'secret', 'red-team', 'cross-cutting'];
 export const REDACTED_FINDING = 'redacted';
 export const REDACTED_REASON = 'security finding, details recorded privately';
 export const REDACTED_WORDS = 'recorded privately';
 
-const FINGERPRINT_CATEGORY = /^.+:\d*:([^:\s]+)$/;
+const FINGERPRINT_SECURITY = new RegExp(`^.+:\\d*:(?:${SECURITY_CATEGORIES.join('|')})(?![\\w-])`, 'im');
 const RAW_FINGERPRINT = new RegExp(`[^\\s\`'"(\\[<>|]+:\\d+:(?:${SECURITY_CATEGORIES.join('|')})(?![\\w-])`, 'gi');
 
-/** Whether a finding is security class, by its category, its reviewer or its fingerprint's `path:line:category`. */
+/** Whether a finding is security class, by its category, its reviewer or its fingerprint's `path:line:category` (including multi-segment fingerprints). */
 export function isSecurityFinding(f: string | { fingerprint?: unknown; category?: unknown; specialist?: unknown }): boolean {
   const o = typeof f === 'string' ? { fingerprint: f } : f;
-  const fromPrint = typeof o.fingerprint === 'string' ? FINGERPRINT_CATEGORY.exec(o.fingerprint)?.[1] : undefined;
-  return [o.category, o.specialist, fromPrint].some(c => typeof c === 'string' && SECURITY_CATEGORIES.includes(c.toLowerCase()));
+  if (typeof o.fingerprint === 'string' && FINGERPRINT_SECURITY.test(o.fingerprint)) return true;
+  return [o.category, o.specialist].some(c => typeof c === 'string' && SECURITY_CATEGORIES.includes(c.toLowerCase()));
 }
 
 /** An id for a finding that names neither its location nor its text, and that cannot be guessed from the repository's paths alone. */

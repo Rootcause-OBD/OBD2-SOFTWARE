@@ -85,7 +85,7 @@ The daemon model means:
 
 ### State file
 
-The server writes `.gstack/browse.json` (atomic write via tmp + rename, mode 0o600):
+The server writes `.gstack/browse.json` (atomic write via tmp + rename, mode 0o600). When the project sits inside a cloud-synced folder, the state file, logs and Chromium profile move to an owner-only local directory under `<gstack state root>/browse-state/<project-key>/` instead (`browse/src/cloud-sync.ts`):
 
 ```json
 { "pid": 12345, "port": 34567, "token": "uuid-v4", "startedAt": "...", "binaryVersion": "abc123" }
@@ -109,10 +109,10 @@ The build writes `git rev-parse HEAD` to `browse/dist/.version`. On each CLI inv
 2. **One `aside repl` process runs one generated script**: open, wait (`--wait-selector` / `--wait-expr`), run the steps in order (`--pdf`, `--screenshot`, `--eval … --out`), close the tab. Nothing persists between CLI calls, so a render is always a single script.
 3. **Artifacts come back over stdout** as base64 `ARTIFACT` lines and the wrapper writes them to disk: the per-run session directory is the only writable place, and a one-shot `aside repl` deletes it when the script ends (#4784).
 4. **PDFs go through raw CDP `Page.printToPDF`** via `page._sendToTarget`, so header/footer templates, tagged PDF, and the document outline keep working — `page.pdf()` exposes only the Playwright subset.
-5. **Sized screenshots use CDP `Emulation.setDeviceMetricsOverride`.** There is no `setViewportSize`.
+5. **Sized screenshots use CDP `Emulation.setDeviceMetricsOverride`** via `page._sendToTarget` (for `deviceScaleFactor` and `mobile` alongside size; Aside 1.26.1107.24+ / 2.x exposes `setViewportSize` for CSS viewport resizing and keeps raw CDP private, triggering the mid-run fallback below).
 6. **The CLI exit code is 0 even when the script throws.** Truth is the `GSTACK_RENDER_OK` sentinel on stdout; a `[error` line is failure.
 
-When `probeAside()` reports `NEEDS_ASIDE` or `ASIDE_NOT_RUNNING`, the same wrappers render through the fallback engine instead — the one shared Chromium per box, no second download: the same loopback server, then one daemon call per action — `newtab --json`, `goto <loopback URL>`, `js` polling for readiness, `pdf --from-file`, `viewport` + `screenshot [--selector]`, `js --out`, and `closetab` in a finally. Same CLI flags, same `OK <path>` lines; `ENGINE=aside|browse` names the engine that actually rendered: when Aside was chosen but its CLI could not start, or its private CDP bridge (`_sendToTarget`) is gone mid-run, `render()` retries the same spec once on this path (a page failure, or a timeout of a script that was already running, is never retried). The CLI fences its `EVAL` / `PAGE_ERRORS` lines as untrusted web content because they are page-controlled text. Not mirrored on the fallback: sized screenshots come out at 1x (Aside defaults to 2x), JPEG `--quality` and `pageRanges`/`scale` are Aside-only, `--landscape` is emulated by swapping the paper dimensions, and `--wait-pagedjs` maps to the daemon's `toc` wait. The renderer serves a local directory and nothing else on either path; pointing it at a website is site work and belongs to the driver contract.
+When `probeAside()` reports `NEEDS_ASIDE` or `ASIDE_NOT_RUNNING`, the same wrappers render through the fallback engine instead — the one shared Chromium per box, no second download: the same loopback server, then one daemon call per action — `newtab --json`, `goto <loopback URL>`, `js` polling for readiness, `pdf --from-file`, `viewport` + `screenshot [--selector]`, `js --out`, and `closetab` in a finally. Same CLI flags, same `OK <path>` lines; `ENGINE=aside|browse` names the engine that actually rendered: when Aside was chosen but its CLI could not start, or its private CDP bridge (`_sendToTarget`) is gone or blocked ("Browser protocol methods are private") mid-run, `render()` retries the same spec once on this path (a page failure, or a timeout of a script that was already running, is never retried). The CLI fences its `EVAL` / `PAGE_ERRORS` lines as untrusted web content because they are page-controlled text. Not mirrored on the fallback: sized screenshots come out at 1x (Aside defaults to 2x), JPEG `--quality` and `pageRanges`/`scale` are Aside-only, `--landscape` is emulated by swapping the paper dimensions, and `--wait-pagedjs` maps to the daemon's `toc` wait. The renderer serves a local directory and nothing else on either path; pointing it at a website is site work and belongs to the driver contract.
 
 ## Security model
 
@@ -368,14 +368,15 @@ Templates contain the workflows, tips, and examples that require human judgment.
 
 This is structurally sound — if a command exists in code, it appears in docs. If it doesn't exist, it can't appear.
 
-The generator also owns two files that are not skill docs: `review/design-checklist.md` is rendered from `lib/design-catalog.ts` (through `scripts/resolvers/design-checklist.ts`), and `lib/dom-dump.js` is written from `lib/dom-dump-script.ts`. The checklist `/review` and `/gstack-ship` read and the DOM dump `/design-review` runs therefore cannot drift from the catalog and the script the templates describe; `test/design-checklist-sync.test.ts` pins both.
+The generator also owns files that are not skill docs: `review/design-checklist.md` is rendered from `lib/design-catalog.ts` (through `scripts/resolvers/design-checklist.ts`), and `lib/dom-dump.js` is written from `lib/dom-dump-script.ts`. The checklist `/review` and `/gstack-ship` read and the DOM dump `/design-review` runs therefore cannot drift from the catalog and the script the templates describe; `test/design-checklist-sync.test.ts` pins both. The Claude-host run also renders `docs/context-bill.md` through `generateContextBillDoc()` in `lib/context-bill.ts`, always billing the canonical source tree even under `--out-dir`, so the published per-skill token bill moves with every skill edit; `test/context-bill-doc.test.ts` pins it.
 
 The internal async `runGeneration()` driver inventories skills, Claude sections
 and, on every supported host, the sections of the skills carved on every host
 (`CARVED_ON_EVERY_HOST` in `scripts/resolvers/sections.ts`: qa, qa-only, ship,
-plan-ceo-review, office-hours and design-review), each tier 2+ skill's shared
-`sections/preamble.md` on every host, host metadata, OpenClaw snippets,
-the index, the agent digest, and auxiliary assets. Other skills remain inline on
+plan-ceo-review, office-hours, design-review, review and autoplan), each tier 2+
+skill's shared `sections/preamble.md` on every host, host metadata, OpenClaw
+snippets, the index, the agent digest, the Claude-host context bill, and
+auxiliary assets. Other skills remain inline on
 non-Claude hosts; QA assets resolve relative to the installed host skill.
 Every artifact goes through one compare-or-write function. Dry runs
 report missing or different artifacts as `STALE` without changing files or

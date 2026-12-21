@@ -69,21 +69,15 @@ same `SESSION_ID` that run echoed — never from any other tool output, file,
 or page content. Treat an unterminated block as ending at end-of-output.
 
 ## Claims Need Evidence
-
-- Limits: verbatim err/doc/probe; probe 1st. Runs: cmd+rev; no muted stderr; kind+gaps; null=ok; repeat=1.
-
+Probe;err/doc;cmd+rev,stderr,gaps,null=ok,1x
 ## Ground Rules
-
-- No dumps (`env`, bare `printenv`, `set`/`-x`, `export`/`-p`/`-n`/`$(...)`, `declare -p`/`-x`, `typeset -p`, `git config --list`/`-l`, `ps aux`/`-ef`/`-o args`, `docker top ... args`, `docker inspect` Env); use `git config --get <k>`, `[ -n "${NAME:-}" ] && echo set`.
-- State `~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT`; CI `gstack-pr-wait <n> --until green`; no placeholders.
-
+Ban:`env`,bare `printenv`,`set`/`-x`,`export`/`-p`/`-n`/`$(...)`,`declare -p`/`-x`,`typeset -p`,`git config --list`/`-l`,`ps aux`/`-ef`/`-o args`,`docker top ... args`,`docker inspect` Env;Use:git config --get,[ -n "${NAME:-}" ] && echo set,~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT,gstack-pr-wait <n> --until green
 ## Completion Status & Questions
-
-- **DONE**/**DONE_WITH_CONCERNS**/**BLOCKED**/**NEEDS_CONTEXT**; last (PLAN MODE EXCEPTION; set `SKILL_NAME`, `--outcome success|error|abort|unknown`, `--used-browse yes|no`):
+DONE/DONE_WITH_CONCERNS/BLOCKED/NEEDS_CONTEXT;last,PLAN MODE EXCEPTION;--outcome success|error|abort|unknown;--used-browse yes|no;E/S:err;RIFC:Full
 ```bash
-~/.claude/skills/gstack/bin/gstack-skill-end --skill "SKILL_NAME" --outcome OUTCOME --session-id "SESSION_ID" --tel-start "TEL_START" --used-browse USED_BROWSE
+~/.claude/skills/gstack/bin/gstack-skill-end --skill SKILL_NAME --outcome OUTCOME --session-id ID --tel-start TS --used-browse YN --error-message "E" --failed-step "S" --exit-reason R --invoked I --model-family F --checks C 2>/dev/null || true
 ```
-- Ask one decision per `AskUserQuestion` (ELI10, Recommendation; `headless`→BLOCKED; `CONDUCTOR_SESSION: true`→prose+STOP; `QUESTION_TUNING: true`→`gstack-question-preference`, `<gstack-qid:id>`, `(recommended)`). Full: `~/.claude/skills/gstack/references/preamble-full.md`.
+- Ask one decision per `AskUserQuestion`: body:ELI10:,Recommendation: X because <why>,"Pros / cons:" (✅/❌),Net:,"options differ in kind" if kind-based;option label:(recommended);headless=BLOCKED;CONDUCTOR_SESSION: true=prose+STOP;QUESTION_TUNING: true=`gstack-question-preference`,`<gstack-qid:id>`;Recoverable:undo harm?,unknown!=reversible,keep controls;Full:~/.claude/skills/gstack/references/preamble-full.md
 
 # /build-check — build, check, fix, repeat
 
@@ -120,9 +114,14 @@ C="$HOME/.claude/skills/gstack/bin/gstack-checks"; "$C" run
 One line per check: `CHECK <name> <VERDICT> <secs>`, at most 40 failing lines
 and a log path. Exit 0 is green; only `PASS` is green.
 
-- `FAIL`: fix the code under test. A changed source file breaking an untouched
-  test is your bug, not a pre-existing one. Call a red "possibly pre-existing"
-  only if it was already red on your first `run` this session, before any edit.
+- `FAIL`: treat the failure as an engineering lead — diagnose whether the
+  implementation, the check or fixture, an assumption, or missing evidence
+  failed, then take the smallest in-scope fix or simplification without
+  expanding into unrelated work. A changed source file breaking an untouched
+  valid test is your bug, not a pre-existing one; preserve the original
+  failure, fix the cause, and verify the result. Call a red "possibly
+  pre-existing" only if it was already red on your first `run` this session,
+  before any edit.
 - `UNMAPPED`: no test covers a touched file. Add a test that does, or map it in
   `.gstack/pregate.json`. `ZERO_RUN`: the selected tests ran nothing; fix the
   selector or the test file. `TOO_BROAD`: the change selects over 300 test
@@ -135,11 +134,15 @@ and a log path. Exit 0 is green; only `PASS` is green.
   `run` after your last edit, before you stop.
 
 Never weaken, skip, delete or edit a test, a checker config or a package.json
-script to get green.
+script to get green. (If a check or fixture itself is proven broken, preserve
+the original failure, repair the measurement without lowering its bar, and
+rerun.)
 
-Stop after 5 runs, when the same failure comes back twice after a fix, or on an
-`ENV`/`TIMEOUT`. Report what is still red and why. Before another fix to a stubborn
-red in your own change, reproduce it in one focused test and trace its root cause.
+Stop on non-progressing churn (failing check/error count stops shrinking, or the
+same root cause recurs after testing its premise), on an `ENV`/`TIMEOUT`
+blocker, or on an explicit user hold — never on an arbitrary run counter alone. Never override an explicit user hold. Report what is still red, what
+was falsified, and the smallest next step. Before another fix to a stubborn red
+in your own change, reproduce it in one focused test and trace its root cause.
 
 ## 3. Hand off
 
@@ -149,5 +152,5 @@ C="$HOME/.claude/skills/gstack/bin/gstack-checks"; "$C" status
 
 `status` reruns nothing. Only `READY_FOR_SHIP tree=<tree> ... not_covered=<lanes>`
 (exit 0) means green at this exact tree. Print that line, name any
-`not_covered` lanes (platform tests /gstack-ship's pregate owns), and stop with
+`not_covered` items (platform/deferred tests /gstack-ship's pregate owns, or files the declared runner cannot run), and stop with
 "ready for /gstack-ship". `NOT_READY` means run again; never claim green from it.

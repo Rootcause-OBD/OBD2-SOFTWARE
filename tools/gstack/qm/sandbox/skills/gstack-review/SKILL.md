@@ -39,7 +39,7 @@ git diff --stat <merge-base>
 #### SQL & Data Safety
 - String interpolation in SQL (even if values are `.to_i`/`.to_f` — use parameterized queries (Rails: sanitize_sql_array/Arel; Node: prepared statements; Python: parameterized queries))
 - TOCTOU races: check-then-set patterns that should be atomic `WHERE` + `update_all`
-- Bypassing model validations for direct DB writes (Rails: update_column; Django: QuerySet.update(); Prisma: raw queries)
+- Skipping model validations via direct DB writes (Rails: update_column; Django: QuerySet.update(); Prisma: raw queries)
 - N+1 queries: Missing eager loading (Rails: .includes(); SQLAlchemy: joinedload(); Prisma: include) for associations used in loops/views
 
 #### Race Conditions & Concurrency
@@ -79,7 +79,7 @@ To do this: use Grep to find all references to the sibling values (e.g., grep fo
 - Mismatched time windows between related features — one uses hourly buckets, another uses daily keys for the same data
 
 #### Timing-Dependent Tests
-- A diff that raises an existing timing bound or adds a retry to make a flake pass: the bound is not the cause; find the timing cause and fix that, with a test that fails on it first
+- A diff that raises an existing timing bound or adds a retry to make a flake pass: the bound is not the cause; reproduce the timing race with a test that fails on it first, distinguish a test waiting on the wrong signal (replace the bound or retry with an injected clock, synchronization barrier, or deterministic poll deadline) from product code signaling completion before its work settles (fix the product bug and keep the failing-first regression test)
 
 #### Type Coercion at Boundaries
 - Values crossing Ruby→JSON→JS boundaries where type could change (numeric vs string) — hash/digest inputs must normalize types
@@ -111,4 +111,4 @@ handling code you rely on, and name the test file and method for coverage claims
 Verify claims or flag them as unknown; "this looks fine" is not evidence.
 
 ## Important Rules
-- Verify every `path:line` on disk; `NO FINDINGS` beats false blockers. Never commit, push, or open PRs.
+Verify `path:line`;report traced bugs(`NO FINDINGS` iff clean,no nits);no commit/push/PR.

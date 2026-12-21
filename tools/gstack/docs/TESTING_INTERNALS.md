@@ -171,12 +171,12 @@ Chromium can launch, so on an install where the best-effort Chromium step
 was skipped (`GSTACK_SKIP_PLAYWRIGHT=1`) or failed, these gates run and fail
 at browser launch instead of skipping. Fix the bootstrap (or move the binary
 aside) before running them locally; CI always installs Chromium first.
-`test/dom-dump-hygiene.test.ts` is the one free-suite case on the same leg: it
-runs `lib/dom-dump.js` (the rendered-DOM dump `/design-review` hands the design
-detector) inside a real Chromium page through the built browse binary, so it
-self-skips when the binary is absent and, because a cold Chromium launch is
-load-sensitive on a busy dev box, runs only in CI or on explicit opt-in
-(`GSTACK_DOM_DUMP_HYGIENE=1`).
+`test/dom-dump-hygiene.test.ts` is the free-suite case that exercises
+`lib/dom-dump.js` (the rendered-DOM dump `/design-review` hands the design
+detector) inside a real Chromium page, driven directly through Playwright
+rather than the browse daemon so sharded runs don't starve on daemon startup.
+It runs on POSIX whenever Playwright's Chromium binary (or `GSTACK_CHROMIUM_PATH`)
+is present on disk, and self-skips on Windows or when Chromium is not installed.
 
 **Free suite (`bun run test:free`).** `scripts/test-free-shards.ts` runs N
 concurrent shard processes (serial within each) with strict-output
@@ -198,10 +198,11 @@ legacy `--shards N --shard i` path keeps stable hash indices. Required CI uses
 one duration-packed `--ci-plan`, 10 ordinary `--ci-run` shards plus a separate
 exclusive-fixture shard, and a `--ci-verify` aggregate. CI shards still run on
 independent machines without ordering unrelated jobs. Three workflow-level
-constants in `free-tests.yml` set that size for every event: `FREE_SUITE_RUNNER`
+constants in `free-tests.yml` set that size for trusted runs: `FREE_SUITE_RUNNER`
 (`ubicloud-standard-8`), `FREE_SUITE_SHARDS` (`'10'`) and `FREE_SUITE_JOBS`
 (`'4'`, the [sub-shards](#sub-shards-inside-one-ci-job) each shard runs side by
-side), which `free-plan` resolves into the shards' runner, shard count and plan.
+side), which `free-plan` resolves into the shards' runner, shard count and plan
+while failing closed to `ubuntu-24.04` for untrusted or fork pull requests.
 GSTA-203 first chose 10 × `ubicloud-standard-8` at k = 4 by a 3-run A/B against
 20 × `ubicloud-standard-4` at k = 1 (the PR that set them has the table). GST-3303
 moved to `ubicloud-standard-16` at k = 8 once `test/review-pass.test.ts` was
@@ -211,10 +212,28 @@ the 2026-11-23 weekly CI audit (a sample of 100 Free Tests runs from that week):
 on 16 cores, shard jobs took 2.6 min p50 against 4.4 on 8 cores, but a whole run
 only went from 6.2 to 5.8 min p50, because the macOS jobs and the final aggregate
 job set the finish, while a run's Ubicloud cost went from $0.23 to $0.31 p50.
+In December 2026, `Free Tests` moved to GitHub-hosted `ubuntu-24.04` (4 vCPU,
+16 GB RAM, free for public repositories) at 10 shards and k = 3 (then k = 4 with
+stratified seeded/unseeded duration packing) to saturate all 4 vCPUs while
+staying inside the 20-job public concurrency cap at zero per-PR runner spend.
+When burst PR concurrency saturated that 20-job GitHub cap, only the heavy Linux
+`free-suite` shards returned to `ubicloud-standard-8` at 10 shards and k = 4
+for trusted same-repository pull requests and `main` pushes; lightweight jobs
+(`reuse`, `docs-scope`, `docs-lane`, `free-plan`, `typecheck`, `quick-bun-default`,
+`free-tests`) stay on `ubuntu-24.04`, and `free-plan` resolves the runner
+before `actions/checkout` (backed by a matching guard in `free-suite`'s
+`runs-on` expression) to force unmodified untrusted or fork pull requests
+(where `head.repo.full_name != github.repository`, empty/deleted fork, or
+unknown event) onto free `ubuntu-24.04` (adversarial workflow edits remain
+gated by repository approval and runner-group ACLs).
 A `workflow_dispatch` run may
-override them with `free_runner` (`ubicloud-standard-2`, `-4`, `-8` or `-16`),
-`free_shards` (1–40) and `free_jobs` (1–8) for runner-sizing experiments only;
-its job summary says so, and it is never cited as a PR or train Free Tests result.
+override them with `free_runner` (`ubuntu-24.04` or `ubicloud-standard-2`, `-4`, `-8` or `-16`),
+`free_shards` (1–40) and `free_jobs` (1–8) for runner-sizing experiments or
+manual diagnostic fallback runs; any override stamps `sizing_experiment: true`
+in `tested-tree/tree.json` (refused by `pregate`, `ci-carry`, `ci-tree-reuse`,
+and `land`), its job summary says so, and it is never cited as a PR or train
+Free Tests result (to move shipping runs back to `ubuntu-24.04`, change
+`FREE_SUITE_RUNNER`).
 Each `free-suite` job's GitHub timeout comes from the plan, not a fixed number
 (#3850): `--ci-plan --job-setup-seconds $FREE_SUITE_SETUP_SECONDS` emits every
 shard's `timeout_minutes` as the shard's runner wall (the packed wall above),
@@ -434,7 +453,7 @@ archaeology.
 **Eval verdict policy** (`EVAL_POLICY` version 2 in
 `test/helpers/periodic-exclude-data.ts`; version 1 pre-registered 2026-09-29,
 version 2 approved 2026-10-04 with the decision memo in
-[test-audit-2026-10.md](test-audit-2026-10.md)). Paid evals
+[archive/test-audit-2026-10.md](archive/test-audit-2026-10.md)). Paid evals
 never retry, except the gate's one [flaky rerun](#flaky-reruns). Each live case has exactly one kind in `E2E_KINDS`
 (`test/helpers/touchfiles-data.ts`; `test/eval-kinds.test.ts` enforces coverage),
 and the kind fixes its trials before the run:
@@ -655,7 +674,7 @@ The highest-precedence cause with evidence wins:
 
 A detector, harness or product fault is a human diagnosis, never a cause.
 Readers before this field accept the new records (a frozen v1 reader runs over
-them in `test/eval-store.test.ts`); an unknown cause from a newer gstack is
+them in `test/helpers/eval-store.test.ts`); an unknown cause from a newer gstack is
 rejected with `unknown failure_cause "<x>" (written by a newer gstack; update
 this checkout to read it)`.
 
@@ -1023,8 +1042,12 @@ in the CI lane's environment. It needs `UBICLOUD_API_KEY` (a project token from
 the Ubicloud console) plus `bash`, `curl`, `python3`, `ssh`, `ssh-keygen`, and
 `tar` locally.
 
-`scripts/ubicloud/ubi-runner.sh` creates the VM (`UBI_SIZE`, default
-`standard-16`; `UBI_LOCATION`, default `eu-central-h1`) and streams the
+`scripts/ubicloud/test-free.sh` invokes `scripts/ubicloud/ubi-runner.sh` with
+`-s "${UBI_SIZE:-standard-16}"` (16 vCPU by default for the full free suite;
+override with `UBI_SIZE`), while bare `scripts/ubicloud/ubi-runner.sh` creates
+`standard-4` (4 vCPU) VMs by default (`UBI_LOCATION`, default `eu-central-h1`;
+pass `-s standard-16/30/60` only when extra CPU or RAM is needed). The runner
+streams the
 checkout to it: tracked files, untracked files that are not ignored, and
 `.git`, so uncommitted edits are tested. It then runs
 `scripts/ubicloud/setup-free-suite.sh`, which mirrors the `free-suite` CI job
@@ -1058,10 +1081,11 @@ destroy, so a killed runner leaves a name to clean up. `run` and `verify` end
 with `UBICLOUD: left=<0|1|unknown> owner=<o> vm=<name> others=<n>`, checked
 against the project's VM list after teardown; anything but `left=0` turns a
 passing command into exit 1. pregate-remote.sh reads that line from the file
-named by `UBI_LEFT_FILE`, never from the command's output. No owner-age sweep runs by default (the TTL reaper
-below covers this owner's expired VMs); set
-`UBI_GC_HOURS` to a positive number (or run `gc HOURS`; `gc 0` is a no-op) to
-sweep only this owner's VMs older than that. For other commands, use the runner
+named by `UBI_LEFT_FILE`, never from the command's output. An owner-age sweep defaults to 4 hours (`UBI_GC_HOURS=4`; set `0` to disable
+while keeping the TTL reaper below, or run `gc [HOURS]`; `gc 0` is a no-op),
+destroying only this owner's TTL-less or expired VMs older than that on every
+`up` (sparing VMs still inside their declared `-t<hours>` TTL plus the
+ten-minute grace; skipped when `UBI_REAP=0`). For other commands, use the runner
 directly: `scripts/ubicloud/ubi-runner.sh run --setup <script> -- '<command>'`,
 or its `up` / `ssh` / `sync` / `pull` / `down` steps (`--help` lists them).
 
@@ -1105,7 +1129,10 @@ a fixture whose fake API creates, so `run` and `verify` execute end to end.
 `sweep [--apply] [--keep-file PATH]` is the one command that destroys other
 owners' VMs, for a host's hourly scheduled job; gstack ships no scheduler. It
 takes every `ubirun-<owner>-<epoch>-<suffix>-t<hours>` name, whatever the owner,
-whose TTL ended more than the reaper's ten-minute grace ago, and prints one
+whose effective TTL ended more than the reaper's ten-minute grace ago — capping
+unkept `-t<hours>` TTLs at `UBI_SWEEP_MAX_TTL_HOURS` (default 24; set `0` to
+disable) so VMs running past 24 hours require a keep-file entry with a future
+`until` — and prints one
 `UBI_SWEEP: candidate <location>/<name> owner=<o> ttl_ended_min=<m>` line each.
 Without `--apply`, or with `UBI_REAP=0`, it destroys nothing. With `--apply` it
 destroys each candidate through `down` in a subshell (`UBI_SWEEP: destroyed` or
@@ -1169,15 +1196,20 @@ machine swap, in this order:
 
 ## Mutation report
 
-A weekly, report-only trial of mutation testing. It checks whether gstack's tests reject plausible wrong code in the files agents change most. `.github/workflows/mutation-report.yml` runs every Saturday at 06:00 UTC, or on demand through workflow_dispatch, on `ubicloud-standard-16`. It is not a required check, never runs on pull requests, and never blocks a merge; the stable release cut sets its check runs aside too ([releases.md](releases.md#what-a-release-is)). Before the report starts, the workflow restores the tracked files the free-suite setup rebuilt (the committed `lib/diagram-render/dist` bundle differs by machine), because the script refuses a dirty checkout and names the edited files when it does.
+A weekly, report-only trial of mutation testing. It checks whether gstack's tests reject plausible wrong code in the files agents change most. `.github/workflows/mutation-report.yml` runs every Saturday at 06:00 UTC, or on demand through workflow_dispatch, on `ubicloud-standard-16`. It is not a required check, never runs on pull requests, and never blocks a merge; the stable release cut sets its check runs aside too ([crew/docs/release-cut.md](../crew/docs/release-cut.md#what-a-release-is)). Before the report starts, the workflow restores the tracked files the free-suite setup rebuilt (the committed `lib/diagram-render/dist` bundle differs by machine), because the script refuses a dirty checkout and names the edited files when it does.
 
 `scripts/mutation-report.ts` does the work:
 
 1. It picks the five `lib/**/*.ts` files (not tests) with the most landings on main in the last 30 days (`git log --first-parent`), from the job's full-history checkout. A file that no test imports is listed as `no tests`, and a file Stryker finds nothing to mutate in (a data-only file) as `no mutants`; in both cases the next file takes its place.
 2. For each file it selects the test files that import it directly. If none do, it falls back to the transitive importers from `lib/pregate/import-graph.ts`. At most 20 run, and the report shows "20 of N" when it caps them.
-3. **Positive control.** The selected tests must first pass on the unedited file; if they don't, the file is reported as `failed`. Then the script prepends `throw new Error('mutation-report positive control')` to the file and runs the same tests, which must fail with that message. If they don't, the tests reach the file only through a spawned process, and every mutant would be a false survivor. The file is then reported as `control survived` and not mutated.
-4. It runs StrykerJS with the community Bun runner, using per-test coverage and `ignoreStatic`, within a 55-minute budget per file that also covers the two test runs before it (at most 10 minutes each). Stryker runs under `timeout`, which kills its whole process group at the budget, and the script then restores the tree with `git checkout -- .`. A file that runs out of budget is reported as `unfinished`. The report is rewritten after every file, so a job that hits its own limit still leaves the finished files.
-5. It writes a table (killed, survived, no coverage, timeout, mutation score) and up to 15 survivors per file, each with its line, mutator and replacement. The table goes to the step summary, and the Markdown, JSON and per-file Stryker reports go to the `mutation-report` artifact.
+3. **Positive control.** The selected tests must first pass on the unedited file; if they don't, the file is reported as `failed` (`failureKind: "baseline_failed"`, or `unfinished` / `"baseline_timeout"` on timeout). Then the script prepends `throw new Error('mutation-report positive control')` to the file and runs the same tests, which must fail with that message. That throw proves the tests load the module in-process (not that a specific write executed). If they don't fail with that message, the tests reach the file only through a spawned process, every mutant would be a false survivor, and the file is reported as `control survived` and not mutated.
+4. It runs StrykerJS with the community Bun runner, using per-test coverage and `ignoreStatic`, within a 55-minute budget per file that also covers the two test runs before it (at most 10 minutes each). Stryker runs under `timeout`, which kills its whole process group at the budget, and the script restores tracked files with `git checkout -- .` and removes `.stryker-tmp` in a `finally` guard and on `SIGINT`/`SIGTERM`. Non-scoring runs keep distinct failure kinds in `mutation-report.json` (`failureKind`) and the Markdown table instead of collapsing to a trailing `Node.js vX.Y.Z` line:
+   - `instrumentation_failure`: Stryker failed to parse or instrument the file before running tests.
+   - `initial_timeout`: Stryker's initial dry run timed out before any mutant ran (for example hitting `bun.timeout`).
+   - `initial_assertion_failure`: Stryker's initial dry run failed a test assertion before any mutant ran, naming the failing test and location (for example a test that reads uninstrumented source literals from disk fails under in-place instrumentation).
+   - `runtime_timeout`: the run hit the per-file budget (`unfinished`).
+   - Surviving mutants (`outcome: "scored"`, `counts.Survived`, `survivors`) stay strictly separate from instrumentation failures, initial-test failures, runtime timeouts, and `control survived`.
+5. It writes a status banner, a table (killed, survived, no coverage, timeout, mutation score), and up to 15 survivors per file, each with its line, mutator and replacement. When zero files reach `scored`, both the Markdown banner and the additive `measurement` object in `mutation-report.json` explicitly report **no usable measurement** (distinct from a measured `0.0%` mutation score where at least one file scored with zero detected mutants). Stryker's conventional mutation score counts per-mutant `Timeout` as detected (`(Killed + Timeout) / (Killed + Timeout + Survived + NoCoverage)`), but a timeout is never evidence that a named assertion detected a missing save. The table goes to the step summary, and the Markdown, JSON and per-file Stryker reports go to the `mutation-report` artifact.
 
 Stryker (`@stryker-mutator/core`) and `@hughescr/stryker-bun-runner` are both Apache-2.0. They are installed at the exact versions in `STRYKER_PACKAGES` into the runner's temp directory with `--ignore-scripts`, so `package.json` and `bun.lock` don't change. Their own dependencies aren't locked.
 
@@ -1680,14 +1712,14 @@ refresh to a maintainer.
   allowlist file counts as the first allowlist. Fix a failure by splitting the
   file, then rerun `bun run test:ubicloud --record-durations`.
 - `free-durations-record.yml` (Mondays 04:00 UTC, before test-health, and on
-  dispatch) records the Linux seed on `ubicloud-standard-8` with
+  dispatch) records the Linux seed on `ubuntu-24.04` with
   `scripts/ubicloud/setup-free-suite.sh` and the Windows seed through
   `windows-free-tests.yml`'s `record_durations` path, at two workers
-  (`GSTACK_FREE_JOBS=2`, 60-minute job): at four, files that pass nightly failed
-  under the load and the recording outran its old 30-minute job. The recorder stays on
-  `ubicloud-standard-8` while the free-suite shards run on `FREE_SUITE_RUNNER`
-  (`ubicloud-standard-8` at k = 4, the same two vCPUs per sub-shard); both are
-  Ubicloud standard runners. When either recording adds
+  (`GSTACK_FREE_JOBS=2`, 120-minute job): at four, files that pass nightly failed
+  under the load and the recording outran its old 30-minute job. The Linux
+  recorder stays on free GitHub-hosted `ubuntu-24.04` (with a
+  75-minute timeout on 4 vCPUs), while trusted `free-suite` shards default to
+  `FREE_SUITE_RUNNER` (`ubicloud-standard-8`). When either recording adds
   or drops a test file, it force-updates the `bot/free-duration-seeds` branch,
   opens or refreshes one seed PR whose body states the ratchet result, and
   dispatches Free Tests, Windows Smoke and Quality gate on it. Those
@@ -1772,110 +1804,23 @@ per file inside a multi-file child and leaves the console stream unchanged.
 up to bun's own test count. Counts are evidence for comparing k values; they
 never decide a verdict.
 
-### Trunk Dynamic CI (learning only)
+### Trunk Dynamic CI (retired)
 
-Since GST-1400, free-tests.yml has a `trunk-dynamic-ci` job ("Trunk Dynamic CI
-(learning only)") that runs Trunk's `trunk-io/dynamic-ci` action on every
-pull request from a branch in this repository. For each run, Trunk records
-whether it would have run or skipped `free-suite` and
-`macos-named-regressions`, and why. It is one verdict per job, so the ten
-free-suite shards share one verdict. The verdicts show up in the job summary,
-on the pull request's Dynamic CI tab and at app.trunk.io/dynamic-ci.
+The six learning-only `trunk-dynamic-ci` observer jobs previously wired across
+`free-tests.yml`, `windows-smoke.yml`, `windows-scoped-tests.yml`,
+`windows-setup-e2e.yml`, `quality-gate.yml`, and `evals.yml` (GST-1400 /
+GST-1847) were retired after they proved zero consumer reads, zero skip wiring,
+and wasted runner checks on every pull request. `test/trunk-dynamic-ci-observers.test.ts`,
+`test/free-tests-workflow-wiring.test.ts`, `test/ci-reuse-workflow-wiring.test.ts`,
+and `test/evals-train-workflow.test.ts` assert that no workflow re-introduces
+`trunk-dynamic-ci` or `trunk-io/dynamic-ci`.
 
-Trunk keys verdicts by workflow file, so it answers only for jobs in the
-workflow that ran the action. So since GST-1847, the other costly pull-request
-workflows carry the same observer job, each named "Trunk Dynamic CI (learning
-only, <workflow>)":
-
-| Workflow | Observed jobs |
-|---|---|
-| `free-tests.yml` | `free-suite`, `macos-named-regressions` |
-| `windows-smoke.yml` | `windows-smoke` |
-| `windows-scoped-tests.yml` | `windows-scoped-shard` |
-| `windows-setup-e2e.yml` | `windows-setup`, `windows-setup-recovery`, `held-install-journey`, `held-install-trial`, `held-install-later-release` |
-| `quality-gate.yml` | `quality` |
-| `evals.yml` | `build-image`, `eval-slices` |
-
-Everything below holds for every observer.
-
-It never skips anything. No job needs the observer, no condition reads its
-verdicts, and it exports no outputs. Switching Trunk to enforcement in its
-dashboard would still skip nothing, because nothing in its workflow reads
-the verdicts. Every test runs, and every required check keeps its name and
-its result. Merge evidence never reads Trunk: the `free-tests` aggregate,
-the CI reuse profile, `gstack-ci-carry`, the pregate, the train gate
-(evals.yml), the main backstop, the release gate and windows-smoke are
-unchanged.
-
-A Trunk problem never turns the run or any required check red. The action
-never fails its own step. The step also continues on error and has a 3-minute
-timeout, and the job continues on error, so the run's conclusion and the
-`free-tests` aggregate keep their own results. One case still shows red: if
-GitHub can't fetch the pinned action at "Set up job" (the action's repository
-or commit disappears), the observer's own check reports failure, and
-`gstack-ship-queue ready` counts every check at the head. Rerun it once;
-if it fails again, delete the job. Fork pull requests, pushes and dispatches
-skip the job. A missing token skips only its step, so the job still fetches
-the action. Its only secret is `TRUNK_API_TOKEN` (in free-tests.yml only it
-sees a secret; the Trunk Flaky Tests uploader in trunk-flaky-tests.yml holds
-`TRUNK_ORG_API_TOKEN`, and evals.yml's other jobs hold their own), so
-it checks out nothing and runs none of the pull request's code. It holds no GITHUB_TOKEN scopes (`permissions: {}`). At the
-pinned commit (`src/config.ts`, `src/changed-files.ts`), the action makes one
-network call: a request for verdicts to
-`api.trunk.io/v2/dynamic-ci/generate-plan`, at most 3 attempts with a
-30-second budget each. Telemetry is off. With no checkout and an empty
-`github-token`, the action sends no file list, and Trunk reads the diff itself
-through its GitHub App.
-`test/free-tests-workflow-wiring.test.ts`,
-`test/ci-reuse-workflow-wiring.test.ts` and
-`test/trunk-dynamic-ci-observers.test.ts` lock that shape in place.
-
-**Review date: one week after it merges (2026-11-12 if it merges on
-2026-11-05).** Compare Trunk's would-skip verdicts with what the jobs it
-would have skipped actually found, and look hardest at any would-skip on a run
-where that job failed. Leave out runs where the workflow itself skipped the
-observed job, because Trunk still records a verdict there but there is no
-result to compare it with: `reuse` skipping the Free Tests suite,
-`windows-scope` skipping the scoped-test and setup Windows jobs on a pull
-request that touches no Windows path (`windows-smoke` always runs), and `eval-slices` on pull-request pushes, which run evals.yml
-in its screening-summary mode and plan no slices.
-In free-tests.yml, Trunk's `required-check` vote treats both observed jobs as
-not required, because branch protection names the `free-tests` aggregate and
-not the jobs under it. But `free-tests` needs both jobs and every shard
-receipt, so discount that vote when you judge their would-skip rate. Any skip
-added there later also has to pass the aggregate's receipt check. Turning on
-skipping is a separate decision for Garry, made after that review.
-
-### Trunk Flaky Tests (detection only)
-
-Since GST-1859, every free-suite shard keeps bun's JUnit report from each of
-its children, the flaky retry included (`--junit-dir`), and so does the quick
-tier on the install-default Bun (`quick-bun-default`, artifact `quick-junit`).
-After each Free Tests run completes, `trunk-flaky-tests.yml` (a `workflow_run`
-workflow) uploads them, failures included, to the Trunk test collection
-`7yDVXXE3` ("gstack free suite") for same-repository pull requests, main pushes
-and dispatch runs (dispatch runs joined in GST-3303). The quick tier's reports
-go up as the `bun-default` variant, because the same files also run on the
-pinned Bun. Trunk flags a test as flaky when it fails and then passes on the
-same code, or keeps failing on main, and lists it under Flaky Tests at
-app.trunk.io/garry-tan.
-
-The uploader is detection only: quarantine is off in the uploader and in the
-collection, nothing skips a test, and nothing reads its result, so an upload
-failure can't turn a check red. Since GST-3303 it is no longer a free-tests.yml
-job, so a pull request's checks don't wait on it; a `workflow_run` workflow runs
-from the default branch's copy of its file, so a change to it takes effect only
-once it is on main. It is the only job that sees `TRUNK_ORG_API_TOKEN` (Trunk's
-v1 organization token, which the uploader needs). It checks out and runs
-nothing, downloads only the triggering run's XML artifacts with a GITHUB_TOKEN
-limited to `actions: read`, and skips fork pull requests, whose artifacts must
-never meet that token. A child killed at its wall timeout, or one that crashes,
-writes no report, so Trunk sees none of that child's results, its passing files
-included. Such a child also skips the flaky retry, so the flake ledger has no
-entry for it; the red shard result is the only record. The [flake
-ledger](#flake-ledger), its one-rerun rule and the daily flaky pass are
-unchanged and stay the source of record.
-`test/free-tests-workflow-wiring.test.ts` locks both workflows' shape.
+No workflow uploads JUnit test spans to Trunk: the unused Trunk flaky-test
+uploader workflow and its per-shard JUnit artifact uploads were removed, and
+`test/free-tests-workflow-wiring.test.ts` fails if a workflow adds the Trunk
+analytics uploader action or its organization token back. The [flake
+ledger](#flake-ledger), its one-rerun rule and the daily flaky pass remain the
+source of record for flaky tests.
 
 ### Windows free lane
 
@@ -1888,7 +1833,8 @@ test list in its last step, where each file's reason sits beside it.
 Windows checks run by path. `windows-scoped-tests.yml` (Windows Scoped Tests)
 runs on every PR, and when the diff touches path, file-name or process code (the
 filter is described at the top of the workflow), one `windows-latest` job runs
-the PR's changed test files that are in the curated subset below. Its
+the PR's changed test files that are in the curated subset below, serially
+(`GSTACK_FREE_JOBS=1`, `--wall-timeout 900`, 35-minute job). Its
 `windows-scoped-tests` check passes when nothing is in scope, and a red run
 blocks its PR. `windows-setup-e2e.yml` skips its Windows jobs when the only
 install change is `package.json`'s version line. Both filters are pinned by
@@ -2229,7 +2175,7 @@ under: the PREREG line shows `loop_checks=exempt`. A `frozen:` date before
 `frozen:` date before 2026-12-08 prints the Stage-0 lines as `PREREG_WARN:` and the PREREG line shows
 `stage0=warn`; quick-look exits are not required. A plan without a `frozen:`
 line gets the full checks. Frozen plans also keep the
-models they named; new plans name `gpt-6.2-sol`.
+models they named; new plans pair `claude-opus-5-5` with `gemini-4-neon`.
 
 ## Frontier models under test
 
@@ -2239,7 +2185,7 @@ models like Opus and 6.1 Sol... just transfer from Haiku to Sonnet, who gives a
 shit about that, man?"
 
 **Models under test are frontier models.** Today that's `claude-opus-5-5` and
-`gpt-6.2-sol` (a plan frozen on `gpt-6.1-sol` keeps it), plus at most one low-cost primary the preregistration names. Haiku
+`gemini-4-neon` (a plan frozen on `gpt-6.2-sol` or `gpt-6.1-sol` keeps it), plus at most one low-cost primary the preregistration names. Haiku
 and Sonnet are not models under test. They aren't stand-ins for a frontier model,
 and an eval has no tier-transfer arms (Haiku against Sonnet, say) unless its
 preregistration says it is asking about that tier.
@@ -2281,7 +2227,7 @@ roles a plan chooses, so this check doesn't read them.
 is Haiku or Sonnet. When every arm is one, the dry run fails unless
 `--tier-question "<what the preregistration asks about that tier>"` is passed.
 When only some arms are, it warns. Either way it prints the whole plan's price
-on `claude-opus-5-5` and `gpt-6.2-sol`. The dry run doesn't enforce that number:
+on `claude-opus-5-5` and `gemini-4-neon`. The dry run doesn't enforce that number:
 compare it with the brief cap before any arm is swapped. `pilot start` refuses a
 pilot whose every arm is Haiku or Sonnet unless its dry run recorded a tier
 question.
@@ -2316,7 +2262,7 @@ people's, at the same count and kappa bar. `## Scoring` then says:
 - `labels-by: google/gemini-4-neon`: the labeller, as `<provider>/<model>`,
   from a family neither the judge nor any arm shares. Gemini 4 Neon is the
   labeller unless Gemini is the judge or an arm (then another third family,
-  such as `x-ai/grok-4.7`), or a `labeller-fallback:` line names the run
+  such as `xai/grok-4.7`, `deepseek/deepseek-v4-pro`, or `meta/muse-spark-1.3`, or a blind 3+-family panel), or a `labeller-fallback:` line names the run
   where Neon missed its anchor pass line.
 - `label-kind: code`: the judge grades code. Labels for anything else,
   quality and taste calls included (R124), stay with people, construction

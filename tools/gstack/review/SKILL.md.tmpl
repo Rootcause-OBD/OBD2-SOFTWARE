@@ -29,10 +29,10 @@ triggers:
 contract:
   version: 1
   items:
-    - { id: specialists-dispatched, kind: selected_specialists_dispatched, marker: "Dispatching N specialists:", large_diff: { marker: "DIFF_LINES: N", over: 200, names: [red-team] } }
-    - { id: adversarial-pass, kind: agent_dispatch, match: Think like an attacker and a chaos engineer, task_name: adversarial }
-    - { id: outside-voice, kind: outside_voice, pass: adversarial }
-    - { id: review-report, kind: report_labels, heading: Pre-Landing Review, labels: [Gate edits] }
+    - { id: specialists-dispatched, kind: selected_specialists_dispatched, marker: "Dispatching N specialists:", large_diff: { marker: "DIFF_LINES: N", over: 200, names: [cross-cutting] } }
+    - { id: edge-case-audit, kind: agent_dispatch, match: defensive-security and chaos engineer, task_name: edge-case-audit, inline_default: true }
+    - { id: outside-voice, kind: outside_voice, pass: edge-case }
+    - { id: review-report, kind: report_labels, heading: Pre-Landing Review, labels: [Gate edits], precision_gate: true }
 ---
 
 {{CONTRACT_DONE_MEANS}}
@@ -40,62 +40,48 @@ contract:
 {{PREAMBLE}}
 
 # Pre-Landing PR Review
-
-Load lazy sections/`references/` only when triggered; read-only/stripped bundles skip missing helpers and `full-workflow.md` (note skipped coverage).
-
+`gstack-*`:`~/.claude/skills/gstack/bin/`(stripped bundles)
 ## Step 0: Detect platform and base branch
-Base: `gh pr view --json baseRefName -q .baseRefName`, `glab mr view` `target_branch`, `origin/HEAD`, or `main`/`master` (no `.git/`: skip).
-
+Base:`gh pr view --json baseRefName -q .baseRefName`,`glab mr view`,`origin/HEAD`,`main`/`master`
 {{SECTION_INDEX:review}}
-
 ## Step 1: Check branch
-1. On base with no diff, print **"Nothing to review — you're on the base branch or have no changes against it."** and stop (skip git without `.git/`).
-2. Run `git fetch origin <base> --quiet && echo "BASE_REFRESH: fresh" || echo "BASE_REFRESH: stale $(git rev-parse --short origin/<base>)"`, then `DIFF_BASE=$(git merge-base origin/<base> HEAD) && git diff "$DIFF_BASE" --stat`. `stale` is not an empty diff: continue; report `Base coverage: stale at <revision>`.
-3. Run `~/.claude/skills/gstack/bin/gstack-contributor-mode detect` (`--contributor` if asked; skip if absent). On `CONTRIBUTOR_MODE: on`, follow it in Steps 4–5 and log mode/source/author in Step 5.8.
-
+1. No diff:"Nothing to review";stop
+2. `[ "${GSTACK_OFFLINE:-0}" = 0 ] && git remote get-url origin >/dev/null 2>&1 && git fetch -q origin <base> && echo "BASE_REFRESH: fresh" || echo "BASE_REFRESH: stale $(git rev-parse --short origin/<base> 2>/dev/null || git rev-parse --short <base>)"` (offline: `GSTACK_OFFLINE=1`); `DIFF_BASE=$(git merge-base origin/<base> HEAD 2>/dev/null || git merge-base <base> HEAD) && git diff "$DIFF_BASE" --stat`. `stale` is not an empty diff: continue; report `Base coverage: stale at <revision>`.
+3. `gstack-contributor-mode detect`(`--contributor`;`CONTRIBUTOR_MODE: on`:Steps 4–5&5.8).
+4. **Default inline**(0 subagents unless 4/"full review"/"structured review"/"P1 gate"):**1 shell call before reading diff/code**(1.2-1.3,`gstack-review-log --start review` & `--start edge-case-audit`,`gstack-review-precision select --diff-base "$DIFF_BASE" --markers`,`gstack-gate-diff "$DIFF_BASE"`).`single-pass-inline`:skip `STOP` reads;use Step 1 `ACTIVE_CHECKLIST`,Step 3(diff),Step 4(review,focus hints),`EDGE-CASE AUDIT (inline):`(net-new),{{REVIEW_INLINE_OUTSIDE_PREFLIGHT}},5.8.
 ## Step 1.5: Scope Drift Detection
+inline:skip
 {{SECTION:plan-completion}}
-
 ## Step 2: Read the checklist
-Read `~/.claude/skills/gstack/review/checklist.md` (unreadable: INCOMPLETE, `Checklist: unavailable`). Refs: `references/blocker-gate.md`, `references/secondary-flows.md`.
-
+inline:Step 1 `ACTIVE_CHECKLIST`(if present);else Read `~/.claude/skills/gstack/review/checklist.md`;`references/blocker-gate.md`(converge/rethink),`references/secondary-flows.md`
 ## Step 2.5: Check for review bot comments
-Open PR with bots: read `~/.claude/skills/gstack/review/greptile-triage.md` if present.
-
+`~/.claude/skills/gstack/review/greptile-triage.md`
 ## Step 3: Get the diff
-Read the diff and callers/guards. Interactive: load `full-workflow.md`; read-only/stripped: skip.
+Read `git diff "$DIFF_BASE"`,each file from `git ls-files --others --exclude-standard`,callers(inline:skip `full-workflow.md`)
 {{SECTION:full-workflow}}
-
 ## Step 4: Critical pass (core review)
-A finding blocks only if it would fail a test, break production, or lose data or secrets (CRITICAL, `blocking: yes`; forced-CRITICAL: data loss, trust-boundary bypass, uncapped spend); else INFORMATIONAL (`blocking: no`). `NO FINDINGS` is complete.
-
-**Evidence-Backed Blocker Gate (ALL 4 required for `blocking: yes`):**
-1. Exact `path:line` on primary AND every secondary path — never file-only.
-2. Verbatim live source quote from disk.
-3. Reachable trigger + trace proving failure, data loss, exploit, or broken contract.
-4. Callers, validators, types, and framework metadata checked.
-
-**Never block on:** speculative "what if", style/naming nits, defensive-null paranoia without a reachable path, invented restrictions without harm, duplicates, or already-fixed issues.
-
-**Read-Only Sandbox Calibration:** code-traced bugs passing all 4 gates **stay `blocking: yes` (`CRITICAL`)** when tests cannot run; downgrade/drop only unverified hypotheses.
-
-**Focused Specialists:** match domain (`references/specialist-dispatch.md`; `review-army.md` handles interactive/`DIFF_LINES > 200` `red-team`), keep `maintainability`/`simplification` advisory-only.
-
-## Step 4.5: Review Army & Adversarial
+- **Verified concrete behavioral defect = `CRITICAL`:** would fail a test, break production, or lose data or secrets (blocks); reversible non-security bugs ship noted.
+- **Silent safety/upgrade-gate or validation/policy skip = `CRITICAL`**
+- **Broken CLI/API contract = `CRITICAL`** (bad flag/arg, exit `0` on err)
+- **`INFORMATIONAL` (never `CRITICAL`):** minor bugs/docs/5-6 med(drop guesses);simplification (`advisory:true`, note-only/no edit/ASK: scope creep, moving parts, CC>10).
+- **One root cause = one finding** (max severity).
+**Before `status: clean` (0 findings):** sentinels(`Ellipsis`/`Symbol`/`None`/falsy),side-effects(`process.env`,default kwargs),call order before throws/returns,widened guards;concrete bugs only.
+**Evidence-Backed Blocker Gate:**`path:line`,quote,trigger+trace
+**Read-Only Sandbox Calibration:**traced=`CRITICAL`
+**Focused Specialists:** opt-in `--army`/`--deep`/`--all-specialists`/`--<specialist>` (`review-army.md`)
+## Step 4.5: Review Army & Edge-Case Audit
+inline:skip unless ready/unverified/fail
 {{SECTION:review-army}}
-{{SECTION:adversarial}}
-
+{{SECTION:edge-case-audit}}
 ## Confidence Calibration
-**Pre-Report Self-Verify & Dedup:** re-read every primary/secondary `path:line` on disk and drop failed premises; merge duplicate root causes into ONE finding with primary + inline secondary `path:line`s.
-Score `9–10` proven, `7–8` verified, `5–6` medium (`blocking: no`), `1–4` drop.
-Format: `Pre-Landing Review: N issues (X critical, Y informational)` (or `No issues found.`), `[CRITICAL|INFORMATIONAL] (confidence: N/10, blocking: yes|no) primary:line (also: secondary:line) — trigger + bug. Fix: ...`, `Gate edits: <summary>` (or `UNAVAILABLE — <why>` / `none: <why>`).
-
+**Pre-Report Self-Verify & Dedup:**REQUIRED if `CRITICAL >= 1`:`gstack-review-precision gate --repo . [--read-only] --format text --diff-base "$DIFF_BASE"`
+>=7;5-6 med(traced+caveat)
+`Pre-Landing Review: N issues (X critical, Y informational)`/`No issues found.`;`[CRITICAL|INFORMATIONAL] (N/10) path:line - bug`;`Gate edits: <note|none>`
 ## Step 5: Fix-First Review
-Read-only/stripped: emit report and stop. Interactive: settle Step 4.7 QA and Step 4.8 adversarial first.
+Read-only: report/stop. Interactive: Step 4.7/Step 4.8(inline:keep 4.7 smoke)
 {{SECTION:shared-code-reuse}}
-
 ## Step 5.8: Persist Eng Review result
-Interactive runs persist via `full-workflow.md`; read-only skips persistence.
-
+`full-workflow.md`/`--findings`;inline:`gstack-review-log '{"skill":"review","status":"<clean|issues_found>","critical":<N>,"findings":[...],"completed":<B>,"converged":<B>}' --finish <tok>` (`clean` iff 0 defects+`completed:true`;`edge-case-audit`: same+`"source":"in-host"`+own `--finish`)
+Local tests pass: open PR, /gstack-ship once on CI/PR; no pre-PR multi-role loops.
 ## Important Rules
-- Verify every `path:line` on disk; `NO FINDINGS` beats false blockers. Never commit, push, or open PRs (`/gstack-ship`).
+Verify `path:line`;report traced bugs(`NO FINDINGS` iff clean,no nits);no commit/push/PR (`/gstack-ship`).

@@ -17,6 +17,7 @@
  */
 
 import fs from "fs";
+import os from "os";
 import path from "path";
 
 type ApiKeySource = "config" | "env";
@@ -45,8 +46,27 @@ export interface ApiKeyResolution {
   warning?: string;
 }
 
+function resolveHomeDir(): string {
+  const envHome = process.env.HOME;
+  if (envHome && path.isAbsolute(envHome)) return envHome;
+  if (process.platform === "win32") {
+    const userProfile = process.env.USERPROFILE;
+    if (userProfile && path.isAbsolute(userProfile)) return userProfile;
+  }
+  let home = "";
+  try {
+    home = os.homedir();
+  } catch {
+    home = "";
+  }
+  if (!home || !path.isAbsolute(home)) {
+    throw new Error("Could not determine an absolute home directory (HOME is unset or invalid, and os.homedir() did not return an absolute path).");
+  }
+  return home;
+}
+
 function configPath(provider: ProviderName = "openai"): string {
-  return path.join(process.env.HOME || "~", ".gstack", PROVIDERS[provider].file);
+  return path.join(resolveHomeDir(), ".gstack", PROVIDERS[provider].file);
 }
 
 function readEnvValue(filePath: string, key: string): string | null {
@@ -154,7 +174,7 @@ export const NO_IMAGE_KEY_MESSAGE = [
   "",
   "Run: $D setup",
   "  or set OPENAI_API_KEY (https://platform.openai.com/api-keys)",
-  "  or set GEMINI_API_KEY (free key: https://aistudio.google.com/apikey)",
+  "  or set GEMINI_API_KEY (https://aistudio.google.com/apikey; Gemini image models have no free tier, so turn on billing for the key's project)",
   "Fix: export GEMINI_API_KEY=<your key>, or run $D setup --provider gemini. See docs/troubleshooting.md#design-no-image-key",
 ].join("\n");
 

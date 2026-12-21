@@ -17,6 +17,7 @@
  * Sources walked:
  *   ${CLAUDE_CONFIG_DIR:-~/.claude}/projects/<encoded-cwd>/<uuid>.jsonl — Claude Code sessions
  *   ${CODEX_HOME:-~/.codex}/sessions/YYYY/MM/DD/rollout-*.jsonl         — Codex CLI sessions
+ *   ${GEMINI_CONFIG_DIR:-${GEMINI_CLI_HOME:-~}/.gemini}/tmp/<proj>/chats/session-*.{jsonl,json} — Gemini CLI sessions
  *   ~/Library/Application Support/Cursor/User/*.vscdb — Cursor (V1.0.1 follow-up)
  *   ~/.gstack/projects/<slug>/learnings.jsonl       — typed: learning
  *   ~/.gstack/projects/<slug>/timeline.jsonl        — typed: timeline
@@ -56,7 +57,7 @@ import {
   rmSync,
   realpathSync,
 } from "fs";
-import { join, basename, dirname, delimiter, relative } from "path";
+import { join, basename, dirname, delimiter, relative, isAbsolute } from "path";
 import { execFileSync, spawn, type ChildProcess } from "child_process";
 import { spawnSync } from "../lib/spawn-sync";
 import { homedir } from "os";
@@ -96,7 +97,8 @@ import {
   type StateEntry,
 } from "../lib/memory-ingest-landing";
 import { writeReceipt } from "../lib/egress-receipt";
-import { artifactBody } from "../lib/memory-artifact-body";
+import { ARTIFACT_BODY_MAX_CHARS, artifactBody } from "../lib/memory-artifact-body";
+import { computeNonRedacted, type DecisionEvent } from "../lib/gstack-decision";
 import { checkOwnedStagingDir, STAGING_MARKER } from "../lib/staging-guard";
 import { hasRepoPolicyStore, repoPolicyTierBatch } from "../lib/gbrain-repo-policy-client";
 import { resolveStateRoot, mergedStateRoots, type StateRootEnv } from "../lib/state-root";
@@ -108,6 +110,16 @@ import {
   type TranscriptConsent,
   type TranscriptPolicy,
 } from "../lib/transcript-consent";
+import {
+  geminiConfigRoot,
+  geminiJsonlPrefixFromLines,
+  geminiTranscriptPrefix,
+  isGeminiChatPath,
+  isGeminiMetadataRecord,
+  parseGeminiTranscript,
+  readContainedGeminiFile,
+  walkGeminiSessionFiles,
+} from "../lib/memory-ingest-gemini";
 
 // ── Types ──────────────────────────────────────────────────────────────────
 
@@ -139,6 +151,8 @@ type MemoryType =
   | "transcript"
   | "eureka"
   | "learning"
+  | "decision"
+  | "checkpoint"
   | "timeline"
   | "ceo-plan"
   | "design-doc"
@@ -149,7 +163,7 @@ interface PageRecord {
   slug: string;
   title: string;
   type: MemoryType;
-  agent?: "claude-code" | "codex" | "cursor";
+  agent?: "claude-code" | "codex" | "gemini-cli" | "cursor";
   body: string;
   tags: string[];
   source_path: string;
@@ -185,6 +199,8 @@ interface ProbeReport {
 
 interface BulkResult {
   written: number;
+  /** Pages gbrain actually imported or updated in this run (excludes unchanged skips). */
+  imported?: number;
   skipped_secret: number;
   skipped_dedup: number;
   skipped_unattributed: number;
@@ -237,6 +253,8 @@ const ALL_TYPES: MemoryType[] = [
   "transcript",
   "eureka",
   "learning",
+  "decision",
+  "checkpoint",
   "timeline",
   "ceo-plan",
   "design-doc",
@@ -516,6 +534,8 @@ export function codexHomeRoot(env: NodeJS.ProcessEnv = process.env): string {
   return env.CODEX_HOME?.trim() || join(HOME, ".codex");
 }
 
+export { geminiConfigRoot };
+
 function* walkClaudeCodeProjects(ctx: WalkContext): Generator<{ path: string; type: MemoryType }> {
   const root = join(claudeConfigRoot(), "projects");
   if (!existsSync(root)) return;
@@ -596,6 +616,24 @@ function* walkGstackArtifacts(ctx: WalkContext): Generator<{ path: string; type:
     yield { path: builderProfile, type: "builder-profile-entry" };
   }
 
+  // Global retros: ~/.gstack/retros/*.{md,json}
+  if (ctx.args.sources.has("retro")) {
+    const globalRetros = join(GSTACK_HOME, "retros");
+    if (existsSync(globalRetros)) {
+      let ge: string[];
+      try {
+        ge = readdirSync(globalRetros);
+      } catch {
+        ge = [];
+      }
+      for (const e of ge) {
+        if (!e.startsWith(".") && (e.endsWith(".md") || e.endsWith(".json"))) {
+          yield { path: join(globalRetros, e), type: "retro" };
+        }
+      }
+    }
+  }
+
   if (!existsSync(projectsRoot)) return;
   let slugs: string[];
   try {
@@ -617,6 +655,30 @@ function* walkGstackArtifacts(ctx: WalkContext): Generator<{ path: string; type:
     const learnings = join(projDir, "learnings.jsonl");
     if (existsSync(learnings) && ctx.args.sources.has("learning")) {
       yield { path: learnings, type: "learning" };
+    }
+
+    // decisions.jsonl
+    const decisions = join(projDir, "decisions.jsonl");
+    if (existsSync(decisions) && ctx.args.sources.has("decision")) {
+      yield { path: decisions, type: "decision" };
+    }
+
+    // checkpoints/*.md (/context-save)
+    if (ctx.args.sources.has("checkpoint")) {
+      const checkpointsDir = join(projDir, "checkpoints");
+      if (existsSync(checkpointsDir)) {
+        let ce: string[];
+        try {
+          ce = readdirSync(checkpointsDir);
+        } catch {
+          ce = [];
+        }
+        for (const e of ce) {
+          if (!e.startsWith(".") && e.endsWith(".md")) {
+            yield { path: join(checkpointsDir, e), type: "checkpoint" };
+          }
+        }
+      }
     }
 
     // timeline.jsonl
@@ -669,7 +731,7 @@ function* walkGstackArtifacts(ctx: WalkContext): Generator<{ path: string; type:
           pe = [];
         }
         for (const e of pe) {
-          if (e.endsWith(".md")) {
+          if (!e.startsWith(".") && (e.endsWith(".md") || e.endsWith(".json"))) {
             yield { path: join(retroDir, e), type: "retro" };
           }
         }
@@ -678,10 +740,18 @@ function* walkGstackArtifacts(ctx: WalkContext): Generator<{ path: string; type:
   }
 }
 
+function* walkGeminiSessions(ctx: WalkContext): Generator<{ path: string; type: MemoryType }> {
+  for (const path of walkGeminiSessionFiles(ctx.windowStartMs)) {
+    if (!sessionPassesCutoff(ctx, path)) continue;
+    yield { path, type: "transcript" };
+  }
+}
+
 function* walkAllSources(ctx: WalkContext): Generator<{ path: string; type: MemoryType }> {
   if (ctx.args.sources.has("transcript")) {
     yield* walkClaudeCodeProjects(ctx);
     yield* walkCodexSessions(ctx);
+    yield* walkGeminiSessions(ctx);
   }
   yield* walkGstackArtifacts(ctx);
 }
@@ -689,7 +759,7 @@ function* walkAllSources(ctx: WalkContext): Generator<{ path: string; type: Memo
 // ── Renderers ──────────────────────────────────────────────────────────────
 
 interface ParsedSession {
-  agent: "claude-code" | "codex";
+  agent: "claude-code" | "codex" | "gemini-cli";
   session_id: string;
   cwd: string;
   start_time?: string;
@@ -706,6 +776,9 @@ export function parseTranscriptJsonl(path: string, raw?: string): ParsedSession 
     raw ??= readFileSync(path, "utf-8");
   } catch {
     return null;
+  }
+  if (path.endsWith(".json") || isGeminiChatPath(path)) {
+    return parseGeminiTranscript(path, raw);
   }
   const lines = raw.split("\n").filter((l) => l.trim().length > 0);
   if (lines.length === 0) return null;
@@ -724,9 +797,12 @@ export function parseTranscriptJsonl(path: string, raw?: string): ParsedSession 
   }
   if (parsedLines.length === 0) return null;
 
-  // Detect format: Codex `session_meta` or Claude Code `type: user|assistant|tool`
+  // Detect format: Codex `session_meta`, Gemini CLI metadata/records, or Claude Code `type: user|assistant|tool`
   const first = parsedLines[0];
   const isCodex = first?.type === "session_meta" || first?.payload?.id != null;
+  if (!isCodex && isGeminiMetadataRecord(first)) {
+    return parseGeminiTranscript(path, raw);
+  }
   const agent: "claude-code" | "codex" = isCodex ? "codex" : "claude-code";
 
   let session_id = "";
@@ -971,25 +1047,80 @@ export function buildTranscriptPage(path: string, session: ParsedSession): PageR
   };
 }
 
+export function renderDecisionLogBody(raw: string, max = ARTIFACT_BODY_MAX_CHARS): string {
+  const events: DecisionEvent[] = [];
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed && typeof parsed === "object" && typeof parsed.kind === "string") {
+        events.push(parsed as DecisionEvent);
+      }
+    } catch {
+      // Tolerate partial or malformed JSONL tail lines.
+    }
+  }
+  const active = computeNonRedacted(events);
+  if (active.length === 0) return "_No non-redacted decisions recorded._\n";
+  const sep = "\n\n---\n\n";
+  const blocks = active.map((d) => {
+    const header = `## ${d.ts || d.date || "undated"} (${d.scope || "repo"})`;
+    const parts = [header, d.decision];
+    if (d.rationale) parts.push(`Rationale: ${d.rationale}`);
+    if (d.alternatives_considered) parts.push(`Alternatives: ${d.alternatives_considered}`);
+    return parts.join("\n\n");
+  });
+  // Keep newest complete decision blocks within max (chronological oldest→newest).
+  const kept: string[] = [];
+  let used = 1; // trailing newline
+  for (let i = blocks.length - 1; i >= 0; i--) {
+    const b = blocks[i];
+    const extra = b.length + (kept.length > 0 ? sep.length : 0);
+    if (used + extra > max) {
+      if (kept.length === 0) kept.push(b.slice(0, Math.max(0, max - 1)));
+      break;
+    }
+    kept.push(b);
+    used += extra;
+  }
+  kept.reverse();
+  return kept.join(sep) + "\n";
+}
+
 function buildArtifactPage(path: string, type: MemoryType, raw?: string): PageRecord {
   const stats = statSync(path);
   const sha = fileSha256(path);
   raw ??= readFileSync(path, "utf-8");
 
-  // Extract repo slug from path: ~/.gstack/projects/<slug>/...
+  // Extract repo slug from <state-root>/projects/<slug>/... (handles custom
+  // GSTACK_STATE_ROOT/GSTACK_HOME and Windows path separators).
   let slug_repo = "_unattributed";
-  const m = path.match(/\/\.gstack\/projects\/([^/]+)\//);
-  if (m) slug_repo = m[1];
+  const rel = relative(join(GSTACK_HOME, "projects"), path).split("\\").join("/");
+  if (rel && !rel.startsWith("..") && !isAbsolute(rel)) {
+    const first = rel.split("/")[0];
+    if (first) slug_repo = first;
+  } else {
+    const m = path.replace(/\\/g, "/").match(/\/\.gstack\/projects\/([^/]+)\//);
+    if (m) slug_repo = m[1];
+  }
 
   const date = new Date(stats.mtimeMs).toISOString().slice(0, 10);
-  const baseName = basename(path, path.endsWith(".jsonl") ? ".jsonl" : ".md");
+  const ext = path.endsWith(".jsonl") ? ".jsonl" : path.endsWith(".json") ? ".json" : ".md";
+  const baseName = basename(path, ext);
 
-  const slug = safeSlug(`${type}s/${slug_repo}/${date}-${baseName}`);
-  const title = `${type} — ${slug_repo} — ${date} — ${baseName}`;
+  const slug =
+    type === "decision"
+      ? safeSlug(`${type}s/${slug_repo}/${baseName}`)
+      : safeSlug(`${type}s/${slug_repo}/${date}-${baseName}`);
+  const title =
+    type === "decision"
+      ? `${type} — ${slug_repo} — ${baseName}`
+      : `${type} — ${slug_repo} — ${date} — ${baseName}`;
 
   const tags = [type, `repo:${slug_repo}`, `date:${date}`];
 
-  const body = artifactBody(path, raw);
+  const body = type === "decision" ? renderDecisionLogBody(raw) : artifactBody(path, raw);
 
   return {
     slug,
@@ -1047,10 +1178,10 @@ function gbrainAvailable(): boolean {
  * Build the markdown body with YAML frontmatter (title/type/tags) injected.
  *
  * Two cases:
- *  - Page body already starts with `---\n` (transcripts) — inject into the
- *    existing frontmatter block before its close fence so gbrain's frontmatter
- *    parser picks up the fields alongside any session-level metadata the
- *    transcript builder already wrote (session_id, cwd, git_remote, etc.).
+ *  - Page body already starts with `---\n` (transcripts, checkpoints, etc.) —
+ *    strip any existing top-level `type` / `tags` keys so source frontmatter
+ *    cannot override gstack-owned metadata, then inject `type` / `tags` (plus
+ *    `title` when absent) before the close fence alongside legitimate fields.
  *  - No leading frontmatter (raw artifacts: design-docs, learnings, etc.) —
  *    wrap with a fresh frontmatter block carrying title/type/tags. Without
  *    this branch, artifact pages would land in gbrain with empty metadata.
@@ -1059,19 +1190,210 @@ function gbrainAvailable(): boolean {
  * We do NOT set `slug:` in frontmatter — the staging-dir filename is the
  * source of truth and gbrain rejects mismatches.
  */
-export function renderPageBody(page: PageRecord): string {
-  let body = page.body;
-  if (body.startsWith("---\n")) {
-    const end = body.indexOf("\n---", 4);
-    if (end > 0) {
-      const inject = [
-        `title: ${JSON.stringify(page.title)}`,
-        `type: ${page.type}`,
-        `tags:`,
-        ...page.tags.map((t) => `  - ${t}`),
-      ].join("\n");
-      body = body.slice(0, end) + "\n" + inject + body.slice(end);
+const OWNED_FRONTMATTER_KEYS: ReadonlySet<string> = new Set(["type", "tags"]);
+const TOP_LEVEL_YAML_KEY_RE = /^(?:"([^"\\]*)"|'([^']*)'|([^:\s'"#][^:]*?))[ \t]*:(?:[ \t](.*))?$/;
+const BLOCK_SCALAR_HEADER_RE = /^[|>](?:[+-]\d?|\d[+-]?)?(?:[ \t]+#.*)?$/;
+const ZERO_INDENT_SEQ_ITEM_RE = /^-(?:[ \t]|$)/;
+
+function scanFlowOrQuoteBalance(
+  line: string,
+  state: { depth: number; quote: "'" | '"' | null; atTokenStart: boolean },
+): void {
+  for (let idx = 0; idx < line.length; idx++) {
+    const ch = line[idx];
+    if (state.quote === '"') {
+      if (ch === "\\") idx++;
+      else if (ch === '"') state.quote = null;
+      continue;
     }
+    if (state.quote === "'") {
+      if (ch === "'") {
+        if (line[idx + 1] === "'") idx++;
+        else state.quote = null;
+      }
+      continue;
+    }
+    if (ch === "#" && (idx === 0 || line[idx - 1] === " " || line[idx - 1] === "\t")) break;
+    if (ch === " " || ch === "\t") continue;
+    if ((ch === '"' || ch === "'") && state.atTokenStart) {
+      state.quote = ch;
+      state.atTokenStart = false;
+    } else if (ch === "[" || ch === "{") {
+      state.depth++;
+      state.atTokenStart = true;
+    } else if (ch === "," || ch === ":") {
+      state.atTokenStart = true;
+    } else if ((ch === "]" || ch === "}") && state.depth > 0) {
+      state.depth--;
+      state.atTokenStart = false;
+    } else {
+      state.atTokenStart = false;
+    }
+  }
+}
+
+function isBlankOrCommentLine(line: string): boolean {
+  const trimmed = line.trim();
+  return trimmed === "" || trimmed.startsWith("#");
+}
+
+function nextNonBlankLine(lines: string[], from: number): string | undefined {
+  for (let j = from; j < lines.length; j++) {
+    if (lines[j].trim() !== "") return lines[j];
+  }
+  return undefined;
+}
+
+function nextContentLine(lines: string[], from: number): { index: number; line: string } | undefined {
+  for (let j = from; j < lines.length; j++) {
+    if (!isBlankOrCommentLine(lines[j])) return { index: j, line: lines[j] };
+  }
+  return undefined;
+}
+
+function stripLeadingYamlDecorators(raw: string): string {
+  let rest = raw.trim();
+  while (rest.startsWith("!") || rest.startsWith("&")) {
+    const m = rest.match(/^(?:![^\s]*|&[^\s]*)(?:\s+(.*))?$/);
+    if (!m) break;
+    rest = (m[1] ?? "").trim();
+  }
+  return rest;
+}
+
+function consumeFlowOrQuoted(lines: string[], startIdx: number, value: string): number {
+  const state: { depth: number; quote: "'" | '"' | null; atTokenStart: boolean } = {
+    depth: 0,
+    quote: null,
+    atTokenStart: true,
+  };
+  scanFlowOrQuoteBalance(value, state);
+  let i = startIdx;
+  while (i < lines.length && (state.depth > 0 || state.quote !== null)) {
+    scanFlowOrQuoteBalance(lines[i], state);
+    i++;
+  }
+  return i;
+}
+
+function topLevelYamlEntryEnd(lines: string[], startIdx: number, rawValue: string): number {
+  const value = stripLeadingYamlDecorators(rawValue);
+  let i = startIdx + 1;
+
+  if (value === "" || value.startsWith("#")) {
+    const firstContent = nextContentLine(lines, i);
+    if (firstContent && /^[ \t]/.test(firstContent.line)) {
+      const strippedFirst = stripLeadingYamlDecorators(firstContent.line);
+      const firstCh = strippedFirst[0];
+      if (firstCh === "[" || firstCh === "{" || firstCh === '"' || firstCh === "'") {
+        i = consumeFlowOrQuoted(lines, firstContent.index + 1, strippedFirst);
+      }
+    }
+    while (i < lines.length) {
+      const line = lines[i];
+      if (isBlankOrCommentLine(line)) {
+        const next = nextContentLine(lines, i + 1);
+        if (next && (/^[ \t]/.test(next.line) || ZERO_INDENT_SEQ_ITEM_RE.test(next.line))) {
+          i++;
+          continue;
+        }
+        break;
+      }
+      if (/^[ \t]/.test(line) || ZERO_INDENT_SEQ_ITEM_RE.test(line)) {
+        i++;
+        continue;
+      }
+      break;
+    }
+    return i;
+  }
+
+  if (BLOCK_SCALAR_HEADER_RE.test(value)) {
+    while (i < lines.length) {
+      const line = lines[i];
+      if (line.trim() === "") {
+        const next = nextNonBlankLine(lines, i + 1);
+        if (next && /^[ \t]/.test(next)) {
+          i++;
+          continue;
+        }
+        break;
+      }
+      if (/^[ \t]/.test(line)) {
+        i++;
+        continue;
+      }
+      break;
+    }
+    return i;
+  }
+
+  const first = value[0];
+  if (first === "[" || first === "{" || first === '"' || first === "'") {
+    i = consumeFlowOrQuoted(lines, i, value);
+  }
+
+  while (i < lines.length) {
+    const line = lines[i];
+    if (isBlankOrCommentLine(line)) {
+      const next = nextContentLine(lines, i + 1);
+      if (next && /^[ \t]/.test(next.line)) {
+        i++;
+        continue;
+      }
+      break;
+    }
+    if (/^[ \t]/.test(line)) {
+      i++;
+      continue;
+    }
+    break;
+  }
+  return i;
+}
+
+function stripTopLevelYamlKeys(fm: string, ownedKeys: ReadonlySet<string>): { cleaned: string; hasTitle: boolean } {
+  const lines = fm.split("\n");
+  const kept: string[] = [];
+  let hasTitle = false;
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    const match = TOP_LEVEL_YAML_KEY_RE.exec(line);
+    if (match) {
+      const key = (match[1] ?? match[2] ?? match[3] ?? "").trim();
+      const end = topLevelYamlEntryEnd(lines, i, match[4] ?? "");
+      if (ownedKeys.has(key)) {
+        i = end;
+        continue;
+      }
+      if (key === "title") hasTitle = true;
+      for (let j = i; j < end; j++) kept.push(lines[j]);
+      i = end;
+      continue;
+    }
+    kept.push(line);
+    i++;
+  }
+  return { cleaned: kept.join("\n"), hasTitle };
+}
+
+export function renderPageBody(page: PageRecord): string {
+  let body = page.body.startsWith("---\r\n") || page.body.startsWith("---\n")
+    ? page.body.replace(/\r\n/g, "\n")
+    : page.body;
+  const fmMatch = body.match(/^---\n(?:([\s\S]*?)\n)?---(?=\n|$)/);
+  if (fmMatch) {
+    const existingFm = fmMatch[1] ?? "";
+    const afterFence = body.slice(fmMatch[0].length);
+    const { cleaned, hasTitle } = stripTopLevelYamlKeys(existingFm, OWNED_FRONTMATTER_KEYS);
+    const injectLines: string[] = [];
+    if (!hasTitle) injectLines.push(`title: ${JSON.stringify(page.title)}`);
+    injectLines.push(`type: ${page.type}`);
+    injectLines.push(`tags: [${page.tags.map((t) => JSON.stringify(t)).join(", ")}]`);
+    const trimmedCleaned = cleaned.replace(/^\n+|\n+$/g, "");
+    const fmBody = trimmedCleaned ? `${trimmedCleaned}\n${injectLines.join("\n")}` : injectLines.join("\n");
+    body = `---\n${fmBody}\n---${afterFence}`;
   } else {
     body = [
       "---",
@@ -1302,6 +1624,9 @@ const TRANSCRIPT_PROBE_MAX_BYTES = 256 * 1024;
  * preparePages only applies to transcripts (#2394).
  */
 export function transcriptPrefix(path: string): { cwd: string; startedAt: string } {
+  if (path.endsWith(".json") || isGeminiChatPath(path)) {
+    return geminiTranscriptPrefix(path);
+  }
   // Chunked read until the prefix contains at least one COMPLETE record
   // (newline), up to the hard cap — a first record larger than one chunk
   // (giant pasted prompt) must not truncate mid-JSON and mis-classify a
@@ -1350,6 +1675,9 @@ export function transcriptPrefix(path: string): { cwd: string; startedAt: string
         startedAt = rec.timestamp || rec.payload?.timestamp || "";
         break;
       }
+      if (isGeminiMetadataRecord(rec)) {
+        return geminiJsonlPrefixFromLines(path, lines);
+      }
     }
     // Claude Code: the first record with a cwd and the first with a timestamp.
     if (!cwd && rec?.cwd) cwd = rec.cwd;
@@ -1367,6 +1695,8 @@ async function probeMode(args: CliArgs): Promise<ProbeReport> {
     transcript: { count: 0, bytes: 0 },
     eureka: { count: 0, bytes: 0 },
     learning: { count: 0, bytes: 0 },
+    decision: { count: 0, bytes: 0 },
+    checkpoint: { count: 0, bytes: 0 },
     timeline: { count: 0, bytes: 0 },
     "ceo-plan": { count: 0, bytes: 0 },
     "design-doc": { count: 0, bytes: 0 },
@@ -1611,14 +1941,34 @@ function preparePages(
     try {
       // A1: fingerprint the exact bytes that are parsed, so a transcript that
       // grows during the run is never stamped as its newer self.
-      const mtime_ns = Math.floor(statSync(path).mtimeMs * 1e6);
-      const bytes = readFileSync(path);
+      let mtime_ns: number;
+      let bytes: Buffer;
+      if (type === "transcript" && isGeminiChatPath(path)) {
+        const contained = readContainedGeminiFile(path);
+        if (!contained) {
+          parseFailed++;
+          continue;
+        }
+        mtime_ns = contained.mtime_ns;
+        bytes = contained.bytes;
+      } else {
+        mtime_ns = Math.floor(statSync(path).mtimeMs * 1e6);
+        bytes = readFileSync(path);
+      }
       sourceFingerprint = { mtime_ns, sha256: createHash("sha256").update(bytes).digest("hex") };
       const raw = bytes.toString("utf-8");
       if (type === "transcript") {
         const session = parseTranscriptJsonl(path, raw);
         if (!session) {
           parseFailed++;
+          continue;
+        }
+        // Re-verify the new@ cutoff against the exact parsed bytes so a prefix
+        // mismatch or concurrent file swap can never stage pre-cutoff data.
+        const parsedCutoff = cutoffExclusion(ctx.consent, session.start_time);
+        if (parsedCutoff !== null) {
+          if (parsedCutoff === "pre-cutoff") ctx.scope.pre_cutoff++;
+          else ctx.scope.missing_start++;
           continue;
         }
         // The SAME gate probeMode uses (#2394) — routing both through
@@ -2313,10 +2663,12 @@ async function ingestPassScoped(args: CliArgs, state: IngestState, scope: Transc
     state,
     nowIso: new Date().toISOString(),
     written: 0,
+    imported: 0,
     failed: 0,
     refused: 0,
     quarantined: 0,
     importedThisRun: new Set(),
+    importBatches: [],
   };
   // D6: one batch import per gbrain source, sequentially (PGLite is a single
   // writer). `--no-embed` matches the prior per-file behavior; `--json` gives
@@ -2352,6 +2704,7 @@ async function ingestPassScoped(args: CliArgs, state: IngestState, scope: Transc
   // its recorded source before stamping it ingested. Bounded per run.
   const check = verifyImported(state, run.importedThisRun);
   run.written -= check.requeuedThisRun;
+  const netImported = computeNetImported(run.importBatches, check.requeuedPaths);
   run.refused += check.requeued;
   run.failed += check.requeued;
 
@@ -2360,6 +2713,7 @@ async function ingestPassScoped(args: CliArgs, state: IngestState, scope: Transc
   return {
     ...base,
     written: run.written,
+    imported: netImported,
     failed: run.failed + prep.parseFailed,
     parse_failed: prep.parseFailed,
     refused: run.refused,
@@ -2381,15 +2735,39 @@ interface PreStaged {
   expected?: number;
 }
 
+export interface ImportBatchRecord {
+  imported: number;
+  paths: ReadonlySet<string>;
+}
+
+export function computeNetImported(
+  batches: ReadonlyArray<ImportBatchRecord>,
+  requeuedPaths: ReadonlySet<string>,
+): number {
+  let total = 0;
+  for (const batch of batches) {
+    if (!Number.isFinite(batch.imported) || batch.imported <= 0) continue;
+    let requeuedInBatch = 0;
+    for (const p of batch.paths) {
+      if (requeuedPaths.has(p)) requeuedInBatch++;
+    }
+    const surviving = Math.max(0, batch.paths.size - requeuedInBatch);
+    total += Math.min(Math.floor(batch.imported), surviving);
+  }
+  return total;
+}
+
 interface RunContext {
   args: CliArgs;
   state: IngestState;
   nowIso: string;
   written: number;
+  imported: number;
   failed: number;
   refused: number;
   quarantined: number;
   importedThisRun: Set<string>;
+  importBatches: ImportBatchRecord[];
   systemError?: string;
   /** A timed-out import may have left a gbrain checkpoint; no later import may overwrite it. */
   stopImports?: boolean;
@@ -2802,13 +3180,20 @@ async function importAndApply(run: RunContext, pages: PreparedPage[], sourceId: 
     reportPage(`FAILED ${rel}: ${error.slice(0, 300)} (left un-stamped; retried next run)`);
   }
   let stamped = 0;
+  const batchPaths = new Set<string>();
   for (const [rel, p] of r.staged) {
     if (verdict.named.has(rel)) continue;
     if (!stampEntry(run, p, { status: "imported_unverified", source_id: recordedSource, ingested_at: run.nowIso, reason: undefined })) continue;
     run.written++;
     stamped++;
     run.importedThisRun.add(p.source_path);
+    batchPaths.add(p.source_path);
     if (!args.quiet) console.log(`[${run.written}] ${p.page_slug}${p.partial ? " [partial]" : ""}`);
+  }
+  if (typeof report.imported === "number" && Number.isFinite(report.imported) && report.imported > 0) {
+    const batchImported = Math.floor(report.imported);
+    run.imported += batchImported;
+    run.importBatches.push({ imported: batchImported, paths: batchPaths });
   }
   // A scanned or policy-checked resume keeps its saved stage until every
   // saved page landed and was stamped.
@@ -3058,8 +3443,8 @@ function verifyResumeDir(
  * is gone becomes unrecoverable. Lookup errors leave the entry unverified.
  * Returns how many entries remain unverified and how many were re-queued.
  */
-function verifyImported(state: IngestState, importedThisRun: Set<string>): { unverified: number; requeued: number; requeuedThisRun: number } {
-  const out = { unverified: 0, requeued: 0, requeuedThisRun: 0 };
+function verifyImported(state: IngestState, importedThisRun: Set<string>): { unverified: number; requeued: number; requeuedThisRun: number; requeuedPaths: Set<string> } {
+  const out = { unverified: 0, requeued: 0, requeuedThisRun: 0, requeuedPaths: new Set<string>() };
   const nowIso = new Date().toISOString();
   const paths = Object.keys(state.sessions)
     .filter((p) => state.sessions[p].status === "imported_unverified")
@@ -3091,7 +3476,10 @@ function verifyImported(state: IngestState, importedThisRun: Set<string>): { unv
     }
     setEntry(state, path, { ...entry, status: "refused", reason: why });
     out.requeued++;
-    if (importedThisRun.has(path)) out.requeuedThisRun++;
+    if (importedThisRun.has(path)) {
+      out.requeuedThisRun++;
+      out.requeuedPaths.add(path);
+    }
     reportPage(`re-queued ${entry.page_slug}: ${why} (retried next run)`);
   }
   return out;
@@ -3258,7 +3646,7 @@ async function runLocked(args: CliArgs): Promise<number> {
   // /sync-gbrain reads the counts here: per-page failures exit 0 (#4417).
   if (process.env.GSTACK_INGEST_RESULT_FILE) {
     try {
-      writeFileSync(process.env.GSTACK_INGEST_RESULT_FILE, JSON.stringify({ written: result.written, failed: result.failed, parse_failed: result.parse_failed ?? 0 }));
+      writeFileSync(process.env.GSTACK_INGEST_RESULT_FILE, JSON.stringify({ written: result.written, imported: result.imported ?? 0, failed: result.failed, parse_failed: result.parse_failed ?? 0 }));
     } catch {}
   }
   if (!result.state_untouched) {

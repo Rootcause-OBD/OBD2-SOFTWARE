@@ -22,7 +22,7 @@ allowed-tools:
 
 ## Shared preamble (load first)
 
-This skill follows gstack shared preamble `f8d13c870224` (Claims Need Evidence, ground rules, state root, completion status and AskUserQuestion pointer). A section or subsection here with a shared heading replaces the shared one. Unless the next line loaded that file: if your Read of that file, headed by this id, is still in context, do not read it again; otherwise Read `~/.claude/skills/gstack/devex-review/sections/preamble.md` in full before the command below.
+This skill follows gstack shared preamble `45dd687aefbf` (Claims Need Evidence, ground rules, state root, completion status and AskUserQuestion pointer). A section or subsection here with a shared heading replaces the shared one. Unless the next line loaded that file: if your Read of that file, headed by this id, is still in context, do not read it again; otherwise Read `~/.claude/skills/gstack/devex-review/sections/preamble.md` in full before the command below.
 
 !`~/.claude/skills/gstack/bin/gstack-skill-load preamble ~/.claude/skills/gstack/devex-review/sections/preamble.md`
 
@@ -156,7 +156,7 @@ If `NEEDS_SETUP`: tell the user "gstack's own browser needs a one-time build (~1
 
 ### Translate the Aside scripts step by step
 
-Every `aside repl` script in this skill maps onto `$B` commands. State persists between calls, so a flow is a command sequence, not one script; navigation invalidates `snapshot` refs (re-snapshot before clicking by ref); start every pass with `$B goto`.
+Every `aside repl` script in this skill maps onto `$B` commands. State persists between calls, so a flow is a command sequence, not one script; navigation invalidates `snapshot` refs (re-snapshot before clicking by ref); start each pass once with `$B console --clear` (active tab only, starting a fresh console/pageerror run boundary — not between same-pass navigations; or `$B newtab <url>` if an outgoing page has unload timers) then `$B goto`.
 
 | Aside script step | `$B` equivalent |
 |---|---|
@@ -164,11 +164,11 @@ Every `aside repl` script in this skill maps onto `$B` commands. State persists 
 | `snapshot(pg, { interactive: true })` → `s.tree` | `$B snapshot -i` |
 | `pg.locator("e12").click()` | `$B click @e12` |
 | `pg.fill(sel, text)` | `$B fill @eN "text"` |
-| `DIFF_START`/`DIFF_END` (`s.diff`) | `$B snapshot -D` |
-| `CONSOLE_ERRORS=` (the console hook) | `$B console --errors` |
+| `DIFF_START`/`DIFF_END` (`s.diff`) | `$B snapshot -i -D` (matches `$B snapshot -i`; pair `$B snapshot` with `$B snapshot -D` when non-interactive text changes matter) |
+| `CONSOLE_ERRORS=` (the console hook) | `$B console --errors` (active tab + uncaught pageerrors since pass-start `$B console --clear`) |
 | `pg.screenshot()` + `saveArtifact` | `$B screenshot <path>` (already on disk) |
 | `annotatedScreenshot(pg)` | `$B snapshot -i -a -o <path>` |
-| the responsive loop (`Emulation.setDeviceMetricsOverride`) | `$B responsive <prefix>` |
+| the responsive loop (`pg.setViewportSize`) | `$B responsive <prefix>` |
 | the links script (`LINK <status> <url>`) | `$B links` (`text → href`, no status); for statuses run the HEAD-fetch loop via `$B js` |
 | `document.body.innerText` (`TEXT_START`/`TEXT_END`) | `$B text` |
 | `NAV=` / `RESOURCES=` | `$B perf` (+ `$B js "<expr>"` for resources) |
@@ -192,13 +192,15 @@ Each block is one `aside repl` call (saving ones via `gstack-aside-repl`, rule 8
 
 ```bash
 $HOME/.claude/skills/gstack/bin/gstack-aside-repl --out <outdir> '
-const HOOK = `(() => { window.__gstackErrs = window.__gstackErrs || []; const oe = console.error; console.error = (...a) => { window.__gstackErrs.push(a.map(String).join(" ")); oe.apply(console, a); }; window.addEventListener("error", e => window.__gstackErrs.push("uncaught: " + e.message)); window.addEventListener("unhandledrejection", e => window.__gstackErrs.push("unhandledrejection: " + (e.reason && e.reason.message || e.reason))); })()`;
+const HOOK = () => { if (window.__gstackHooked) return; window.__gstackHooked = true; window.__gstackErrs = window.__gstackErrs || []; window.addEventListener("error", e => window.__gstackErrs.push("uncaught: " + (e.message || String(e.error)))); window.addEventListener("unhandledrejection", e => window.__gstackErrs.push("unhandledrejection: " + (e.reason && e.reason.message || e.reason))); };
 const pg = await openTab("about:blank");
-await pg._sendToTarget("Page.addScriptToEvaluateOnNewDocument", { source: HOOK });
-await pg.goto("<url>");
+await pg.goto("<url>", { waitUntil: "commit" });                 // Aside keeps raw CDP private: hook in at commit, then wait for load
+await pg.evaluate(HOOK).catch(() => {});
+await pg.waitForLoadState("load");
+await pg.evaluate(HOOK);
 const s = await snapshot(pg, { interactive: true });
 console.log(s.tree);                                                   // refs like [ref=e12] name every interactive element
-console.log("CONSOLE_ERRORS=" + JSON.stringify(await pg.evaluate(() => window.__gstackErrs)));
+console.log("CONSOLE_ERRORS=" + JSON.stringify((await pg.console.logs()).filter(l => l.level === "error").map(l => l.message).concat(await pg.evaluate(() => window.__gstackErrs || []))));
 console.log("TEXT_START"); console.log((await pg.evaluate(() => document.body.innerText)).slice(0, 20000)); console.log("TEXT_END");
 saveArtifact("initial.jpg", await pg.screenshot({ type: "jpeg", quality: 60, fullPage: true }));
 await closeTab(pg);
@@ -212,10 +214,12 @@ Then Read the printed `SAVED=` file.
 
 ```bash
 $HOME/.claude/skills/gstack/bin/gstack-aside-repl --out <outdir> '
-const HOOK = `(() => { window.__gstackErrs = window.__gstackErrs || []; const oe = console.error; console.error = (...a) => { window.__gstackErrs.push(a.map(String).join(" ")); oe.apply(console, a); }; window.addEventListener("error", e => window.__gstackErrs.push("uncaught: " + e.message)); })()`;
+const HOOK = () => { if (window.__gstackHooked) return; window.__gstackHooked = true; window.__gstackErrs = window.__gstackErrs || []; window.addEventListener("error", e => window.__gstackErrs.push("uncaught: " + (e.message || String(e.error)))); window.addEventListener("unhandledrejection", e => window.__gstackErrs.push("unhandledrejection: " + (e.reason && e.reason.message || e.reason))); };
 const pg = await openTab("about:blank");
-await pg._sendToTarget("Page.addScriptToEvaluateOnNewDocument", { source: HOOK });
-await pg.goto("<url>");
+await pg.goto("<url>", { waitUntil: "commit" });                 // Aside keeps raw CDP private: hook in at commit, then wait for load
+await pg.evaluate(HOOK).catch(() => {});
+await pg.waitForLoadState("load");
+await pg.evaluate(HOOK);
 await snapshot(pg, { interactive: true });                            // establishes the baseline for .diff
 saveArtifact("issue-001-step-1.jpg", await pg.screenshot({ type: "jpeg", quality: 60 }));
 await pg.fill("#email", "qa@example.com");                           // CSS selectors work; so do refs: pg.locator("e12"), pg.getByRole("button", { name: "Save" }), pg.getByLabel("Email")
@@ -224,14 +228,14 @@ await sleep(500);                                                      // or: aw
 const s = await snapshot(pg);
 console.log("DIFF_START"); console.log(s.diff); console.log("DIFF_END");   // what changed since the baseline snapshot
 console.log("URL=" + pg.url());
-console.log("CONSOLE_ERRORS=" + JSON.stringify(await pg.evaluate(() => window.__gstackErrs)));
+console.log("CONSOLE_ERRORS=" + JSON.stringify((await pg.console.logs()).filter(l => l.level === "error").map(l => l.message).concat(await pg.evaluate(() => window.__gstackErrs || []))));
 saveArtifact("issue-001-result.jpg", await pg.screenshot({ type: "jpeg", quality: 60 }));
 await closeTab(pg);
 console.log("GSTACK_STEP_OK");
 '
 ```
 
-A new snapshot invalidates old refs — re-snapshot before clicking by ref again. Locators support the Playwright surface: `click`, `fill`, `check`, `selectOption`, `press`, `hover`, `textContent`, `innerText`, `isVisible`, `count`, `screenshot`, `waitFor`.
+A new snapshot invalidates old refs — re-snapshot before clicking by ref again. Locators support the Playwright surface: `click`, `fill`, `check`, `selectOption`, `press`, `hover`, `textContent`, `innerText`, `isVisible`, `count`, `screenshot`, `waitFor`. Note: `pg.console.logs()` captures `console.error` on the current document and `window.__gstackErrs` captures post-commit uncaught exceptions on the hooked document (a full-page navigation clears prior logs and listeners; use the fallback browser for first-parse or cross-navigation error capture).
 
 **Annotated screenshot (ref labels drawn on the page):**
 
@@ -250,25 +254,15 @@ await closeTab(pg); console.log("GSTACK_STEP_OK");
 $HOME/.claude/skills/gstack/bin/gstack-aside-repl --out <outdir> '
 const pg = await openTab("<url>");
 for (const [name, width, height] of [["mobile", 375, 812], ["tablet", 768, 1024], ["desktop", 1440, 900]]) {
-  await pg._sendToTarget("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 2, mobile: width < 1024 });
+  await pg.setViewportSize({ width, height });
   await sleep(300);
   saveArtifact(`page-${name}.jpg`, await pg.screenshot({ type: "jpeg", quality: 60, fullPage: true }));
 }
-await pg._sendToTarget("Emulation.clearDeviceMetricsOverride", {});
 await closeTab(pg); console.log("GSTACK_STEP_OK");
 '
 ```
 
-**Touch (verified in Aside 1.26; add the Responsive override for phone size):**
-
-```bash
-aside repl '
-const pg = await openTab("<url>"), t = (m, p) => pg._sendToTarget(m, p);
-await t("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
-for (const [type, touchPoints] of [["touchStart", [{ x: <tap-x>, y: <tap-y> }]], ["touchEnd", []]]) await t("Input.dispatchTouchEvent", { type, touchPoints });
-await closeTab(pg); console.log("GSTACK_STEP_OK");
-'
-```
+**Phone & touch emulation:** `pg.setViewportSize` resizes the CSS viewport without `mobile: true` viewport-meta or touch emulation (`pg.touchscreen` is undefined and raw CDP is private). Check phone-specific or touch-only behaviour on the fallback browser.
 
 **Links and their status (same-origin; on a LOCAL target each link is HEAD-checked, on a real site the user's cookies would ride every request so links are listed as `LINK ?` unfetched — consent to LOOK is not consent to hit every URL):**
 
@@ -635,7 +629,7 @@ success for a newer failure. Ship metrics are not review records.
 | Eng Review | `review` or `plan-eng-review` | (DIFF) or (PLAN) |
 | CEO Review | `plan-ceo-review` | — |
 | Design Review | `plan-design-review` or `design-review-lite` | (FULL) or (LITE) |
-| Adversarial | `adversarial-review` or legacy `codex-review` | — |
+| Adversarial | `adversarial-review`, `edge-case-audit`, or legacy `codex-review` | — |
 | Outside Voice | `codex-plan-review` from CEO or Eng review | — |
 
 Keep each record's host, source, outside_provider, outside_status and phase.
@@ -650,7 +644,7 @@ and outside_status; retain partial coverage. These details do not clear Eng Revi
 
 **2. Check freshness before choosing a verdict.**
 
-- **Content-first rule:** For `review`, `adversarial-review`, `codex-review`,
+- **Content-first rule:** For `review`, `edge-case-audit`, `adversarial-review`, `codex-review`,
   ship-stage reviews and `design-review-lite`, use `review_freshness.status`
   and show its `reason`. CURRENT means a completed clean review whose start and
   end content fingerprints equal the current `---WTREE---` fingerprint.
@@ -661,7 +655,7 @@ and outside_status; retain partial coverage. These details do not clear Eng Revi
   coverage. Unknown coverage is not a pass.
 - **Plan records** (plan-ceo-review, plan-eng-review, plan-design-review and
   codex-plan-review) use the 7-day window, not the working-tree fingerprint.
-  If `plan_sha256` is present, you may compare the plan file and report a mismatch.
+  If `plan_sha256` is set, compare the plan file and report a mismatch.
   Compare the recorded commit with `---HEAD---`; if different, run
   `git rev-list --count STORED_COMMIT..HEAD` and report
   "Note: {skill} review from {date} may be stale — {N} commits since review".
@@ -674,8 +668,8 @@ and its missing, stale or open-issue reason. If `skip_eng_review` is true, show
 "SKIPPED (global)" for Eng Review and CLEARED for this dashboard.
 Eng Review is required by default; `gstack-config set skip_eng_review true` disables that requirement.
 
-Other rows provide context, not a substitute for Eng Review:
-- Recommend CEO Review for product/business or scope decisions, not routine fixes or cleanup.
+Other rows add context, not a substitute for Eng Review:
+- Recommend CEO Review for product/scope decisions, not routine fixes.
 - Recommend Design Review for UI/UX work, not backend, infrastructure or prompt-only work.
 - Adversarial review always includes a native pass. Available, enabled outside
   challenges supplement it; diffs of 200+ lines also get the structured P1 gate.

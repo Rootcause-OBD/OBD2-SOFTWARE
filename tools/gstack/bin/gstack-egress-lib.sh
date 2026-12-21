@@ -59,6 +59,12 @@ elif [ -n "${ZSH_VERSION:-}" ]; then
 fi
 case "$_gstack_helper_dir" in
   /*) _gstack_helper_dir="${_gstack_helper_dir%/*}" ;;
+  [A-Za-z]:/*)
+    case "${OSTYPE:-}:${OS:-}" in
+      msys*|cygwin*|*:Windows_NT) _gstack_helper_dir="${_gstack_helper_dir%/*}" ;;
+      *) _gstack_helper_dir="$PWD/${_gstack_helper_dir%/*}" ;;
+    esac
+    ;;
   */*) _gstack_helper_dir="$PWD/${_gstack_helper_dir%/*}" ;;
   ?*) _gstack_helper_dir="$PWD" ;;
 esac
@@ -127,18 +133,18 @@ _gstack_egress_run() {
     echo "gstack: egress receipt could not be written for $sink (${receipt_err:-unknown cause}) — sending anyway (fail-open). gstack normally records everything it ATTEMPTS to send off-machine; see gstack-egress." >&2
   fi
 
-  local status=0
+  local _egress_rc=0
   if [ "$payload" = "--no-payload" ]; then
-    "$@" || status=$?
+    "$@" || _egress_rc=$?
   else
-    "$@" --data-binary @"$payload" || status=$?
+    "$@" --data-binary @"$payload" || _egress_rc=$?
     rm -f "$payload"
   fi
 
   if [ -n "$receipt_id" ]; then
-    "$bin" outcome "$receipt_id" "exit:$status" 2>/dev/null || true
+    "$bin" outcome "$receipt_id" "exit:$_egress_rc" 2>/dev/null || true
   fi
-  return $status
+  return $_egress_rc
 }
 
 _receipted_curl() {

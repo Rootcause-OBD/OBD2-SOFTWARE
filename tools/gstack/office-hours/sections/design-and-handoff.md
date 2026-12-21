@@ -1,5 +1,61 @@
 <!-- AUTO-GENERATED from design-and-handoff.md.tmpl — do not edit directly -->
 <!-- Regenerate: bun run gen:skill-docs -->
+## Phase 4.5: Founder Signal Synthesis
+
+Before writing the design doc, synthesize the founder signals you observed during the session. These will appear in the design doc ("What I noticed") and in the closing conversation (Phase 6).
+
+Track which of these signals appeared during the session:
+- Articulated a **real problem** someone actually has (not hypothetical)
+- Named **specific users** (people, not categories — "Sarah at Acme Corp" not "enterprises")
+- **Pushed back** on premises (conviction, not compliance)
+- Their project solves a problem **other people need**
+- Has **domain expertise** — knows this space from the inside
+- Showed **taste** — cared about getting the details right
+- Showed **agency** — actually building, not just planning
+- **Defended premise with reasoning** against cross-model challenge (kept original premise when Codex disagreed AND articulated specific reasoning for why — dismissal without reasoning does not count)
+
+Count the signals; Phase 6 uses the count to pick the closing tier.
+
+### Builder Profile Read (before this session is logged)
+
+Read the profile before the append below: a read after it counts this session as history, so a
+first-timer gets the welcome-back closing about an assignment they haven't been given yet.
+
+```bash
+~/.claude/skills/gstack/bin/gstack-builder-profile 2>/dev/null || echo "PROFILE_READ: failed"
+```
+
+Write this line in your reply (it must survive context compaction until Phase 6):
+`Builder profile before this session: PROFILE_READ=ok SESSION_TIER=<TIER> PRIOR_SESSION_COUNT=<SESSION_COUNT> LAST_PROJECT=<LAST_PROJECT> LAST_ASSIGNMENT=<LAST_ASSIGNMENT> CROSS_PROJECT=<true|false>`
+CROSS_PROJECT is true only when LAST_PROJECT is non-empty and differs from this session's SLUG
+(the output's own CROSS_PROJECT compares the two previous sessions). If the output says
+`PROFILE_READ: failed` or has no `TIER:` line, write `PROFILE_READ=failed SESSION_TIER=introduction
+PRIOR_SESSION_COUNT=0` with the rest empty or false.
+
+### Builder Profile Append
+
+After the read above, append a session entry to the builder profile. This is the single
+source of truth for all closing state (tier, resource dedup, journey tracking).
+
+Append one JSON line with these fields (substitute actual values from this session):
+- `date`: current ISO 8601 timestamp
+- `mode`: "startup" or "builder" (from Phase 1 mode selection)
+- `project_slug`: the SLUG value from the preamble
+- `signal_count`: number of signals counted above
+- `signals`: array of signal names observed (e.g., `["named_users", "pushback", "taste"]`)
+- `design_doc`: path to the design doc that will be written in Phase 5 (construct it now); in a memo session leave it empty and put the memo path in `memo`
+- `assignment`: the assignment you will give in the design doc's "The Assignment" section
+- `resources_shown`: empty array `[]` for now (populated after resource selection in Phase 6)
+- `topics`: array of 2-3 topic keywords that describe what this session was about
+
+```bash
+~/.claude/skills/gstack/bin/gstack-developer-profile --log-session '{"date":"TIMESTAMP","mode":"MODE","project_slug":"SLUG","signal_count":N,"signals":SIGNALS_ARRAY,"design_doc":"DOC_PATH","assignment":"ASSIGNMENT_TEXT","resources_shown":[],"topics":TOPICS_ARRAY}' 2>/dev/null || true
+```
+
+Phase 6 (Founder Resources) appends a second `mode: "resources"` entry.
+
+---
+
 ## Phase 5: Design Doc
 
 Write the design document to the project directory.
@@ -7,19 +63,20 @@ Write the design document to the project directory.
 ```bash
 GSTACK_STATE_ROOT=$(~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT); : "${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"
 SLUG=$(~/.claude/skills/gstack/bin/gstack-slug --get SLUG 2>/dev/null) && mkdir -p "$GSTACK_STATE_ROOT/projects/$SLUG" && echo "PROJECT_DIR: $GSTACK_STATE_ROOT/projects/$SLUG"
+BRANCH=$(~/.claude/skills/gstack/bin/gstack-slug --get BRANCH 2>/dev/null)
+RAW_BRANCH=$(git symbolic-ref --short HEAD 2>/dev/null || git rev-parse --abbrev-ref HEAD 2>/dev/null || true)
+[ -n "$RAW_BRANCH" ] || RAW_BRANCH="$BRANCH"
 USER=$(whoami)
 DATETIME=$(date +%Y%m%d-%H%M%S)
-```
-
-**Design lineage:** Before writing, check for existing design docs on this branch:
-```bash
-GSTACK_STATE_ROOT=$(~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT); : "${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"
+echo "BRANCH_SLUG=$BRANCH RAW_BRANCH=$RAW_BRANCH"
 setopt +o nomatch 2>/dev/null || true  # zsh compat
-PRIOR=$(ls -t "$GSTACK_STATE_ROOT"/projects/$SLUG/*-$BRANCH-design-*.md 2>/dev/null | head -1)
+PRIOR=$(ls -t "$GSTACK_STATE_ROOT/projects/$SLUG/$USER-$BRANCH-design-"[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9].md 2>/dev/null | head -1)
+if [ -n "$PRIOR" ]; then echo "PRIOR=$PRIOR"; fi
 ```
-If `$PRIOR` exists, the new doc gets a `Supersedes:` field referencing it. This creates a revision chain — you can trace how a design evolved across office hours sessions.
 
-Write to `<PROJECT_DIR>/{user}-{branch}-design-{datetime}.md` (`PROJECT_DIR` printed by the setup block above).
+**Design lineage:** If `$PRIOR` was printed above, add a `Supersedes:` field referencing it so design revisions chain across office hours sessions.
+
+Write to `<PROJECT_DIR>/{user}-{branch}-design-{datetime}.md` (`PROJECT_DIR` and sanitized filename slug `$BRANCH` printed above). Keep the doc's `Branch:` header line set to the raw git branch name (`$RAW_BRANCH`, preserving slashes like `feature/cart` separately from the sanitized filename slug `feature-cart`) so downstream `gstack-design-doc-find` ranks exact branch matches cleanly.
 
 **Memo session:** write `<PROJECT_DIR>/{user}-{branch}-memo-{datetime}.md` from the decision memo template below instead; its repo copy goes to `docs/memos/{topic-slug}.md`, never `docs/designs/`, so plan reviews never read it as a design. `Supersedes:` links design docs only.
 
@@ -50,6 +107,21 @@ resurrected full section that re-argues the case; omit template sections that
 are empty or that restate what's already settled. No page cap — extra length
 must come from genuinely open questions, not template completeness.
 
+**Theory of Mind (cold-consumer check).** Before drafting, model the next
+consumer who will open this design doc cold — `/plan-eng-review`, a teammate,
+or a fresh agent session with zero chat history:
+1. Who is this for, and when will they see it?
+2. What context ships with the doc, and what stayed trapped in this conversation?
+3. How do we make sure the doc makes complete sense on its own?
+
+**Write for the target system's current state, not session chronology:** put
+the settled design, invariants, and concrete decisions up front; do not narrate
+how the conversation wandered, earlier pivots, or why deleted draft ideas used
+to exist. **After drafting (before spec review):** re-read the finished doc as
+a cold consumer and cut anything that only makes sense to someone who watched
+the chat — dangling references ("as we discussed", "the earlier option"),
+unexplained shorthand or acronyms, or chat-history artifacts.
+
 After writing, tell the user:
 **"Design doc saved to: {repo path if written, else ~/.gstack path}{when both: ' (cross-session copy in ~/.gstack)'}. Other skills (/plan-ceo-review, /plan-eng-review) will find it automatically."**
 
@@ -59,7 +131,7 @@ After writing, tell the user:
 # Design: {title}
 
 Generated by /office-hours on {date}
-Branch: {branch}
+Branch: {RAW_BRANCH}
 Repo: {owner/repo}
 Status: DRAFT
 Mode: Startup
@@ -125,7 +197,7 @@ Supersedes: {prior filename — omit this line if first design on this branch}
 # Design: {title}
 
 Generated by /office-hours on {date}
-Branch: {branch}
+Branch: {RAW_BRANCH}
 Repo: {owner/repo}
 Status: DRAFT
 Mode: Builder
@@ -180,7 +252,7 @@ Supersedes: {prior filename — omit this line if first design on this branch}
 # Decision memo: {title}
 
 Generated by /office-hours on {date}
-Branch: {branch}
+Branch: {RAW_BRANCH}
 Repo: {owner/repo}
 Status: DRAFT
 Mode: Discovery | Pivot
@@ -213,7 +285,7 @@ Memo session: skip the spec review below and go straight to showing the memo.
 
 ## Spec Review Loop
 
-Run an adversarial review before presenting the final document to the user.
+Run an independent review before presenting the final document to the user.
 Follow the calling workflow's approval steps.
 The reviewer's saved JSON is the complete verdict. A prose summary is not a second
 finding inventory: the report helper preserves every problem/remedy and counts the
@@ -348,9 +420,9 @@ review before approving:`) followed by the verbatim document body. Then
 proceed to the AskUserQuestion below.
 
 Present the reviewed design doc to the user via AskUserQuestion:
-- A) Approve — mark Status: APPROVED and proceed to handoff
+- A) Approve — mark Status: APPROVED (in both ~/.gstack and repo copy if written) and proceed to handoff
 - B) Revise — specify which sections need changes (loop back to revise those sections)
-- C) Start over — return to Phase 2
+- C) Start over — return to Phase 2 (the unapproved file stays Status: DRAFT and will not shadow an earlier Status: APPROVED doc)
 
 **After APPROVED, with a KILL/CONTINUE or SUCCESS line:** record the approved line, never a draft:
 `~/.claude/skills/gstack/bin/gstack-developer-profile --log-session '{"date":"TIMESTAMP","mode":"commitment","project_slug":"SLUG","kill_date":"YYYY-MM-DD","kill_test":"THE_TEST"}' 2>/dev/null || true` (JSON-escape THE_TEST; `'` → `'\''`)
@@ -455,7 +527,7 @@ One more thing.
 
 **Beat 3: Garry's Personal Plea**
 
-Use the founder signal count from Phase 4.5 to select the right sub-tier. First, name the signals you counted and when each showed up.
+Use the founder signal count from Phase 4.5 to select the right sub-tier. First, name the signals you counted and when each showed up. Stick strictly to facts and quotes stated in the session: do not add unstated details (such as whether interest was unsolicited or how someone heard about it) or count signals that did not occur.
 
 - **Top tier** (3+ signals AND named a specific user, revenue, or demand evidence):
 
@@ -638,14 +710,7 @@ SLUG=$(~/.claude/skills/gstack/bin/gstack-slug --get SLUG 2>/dev/null) || true
 ~/.claude/skills/gstack/bin/gstack-developer-profile --log-session '{"date":"'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'","mode":"resources","project_slug":"'"${SLUG:-unknown}"'","signal_count":0,"signals":[],"design_doc":"","assignment":"","resources_shown":["URL1","URL2","URL3"],"topics":[]}' 2>/dev/null || true
 ```
 
-2. Log the selection to analytics:
-```bash
-GSTACK_STATE_ROOT=$(~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT); : "${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"
-mkdir -p "$GSTACK_STATE_ROOT"/analytics
-echo '{"skill":"office-hours","event":"resources_shown","count":NUM_RESOURCES,"categories":"CAT1,CAT2","ts":"'"$(date -u +%Y-%m-%dT%H:%M:%SZ)"'"}' >> "$GSTACK_STATE_ROOT"/analytics/skill-usage.jsonl 2>/dev/null || true
-```
-
-3. Use AskUserQuestion to offer opening the resources:
+2. Use AskUserQuestion to offer opening the resources:
 
 Present the selected resources and ask: "Want me to open any of these in your browser?"
 
@@ -667,13 +732,23 @@ straight into a structured review. Map the design-doc mode to the recommended op
 (default `/plan-eng-review` when ambiguous — it has the broadest real-world use and the
 strongest retention).
 
+**Filter by installed availability first.** Check your available-skills list before
+recommending or offering to launch a skill — never offer to launch or invoke a skill
+that is not installed (for example, `/plan-design-review` is in the opt-in `design`
+pack and is absent on a default Core-10 install). When a mode-mapped skill is not
+installed, omit it from the launch options, recommend an installed alternative
+(`/plan-eng-review` or `/plan-ceo-review`), and note how to add it without replacing
+saved packs: `./setup --add-include plan-design-review`.
+
 **If `PROACTIVE` is `false` or `off`, OR `CONDUCTOR_SESSION: true`:** do NOT auto-launch.
-Recommend in one line and stop; the user invokes:
+Recommend in one line (installed skills only) and stop; the user invokes:
 - EXPANSION / ambitious → "Next: `/plan-ceo-review` to pressure-test scope and find the 10-star product."
 - well-scoped → "Next: `/plan-eng-review` to lock architecture, tests, and edge cases."
-- visual/UX-heavy → "Next: `/plan-design-review` for a visual/UX pass."
+- visual/UX-heavy → if `/plan-design-review` is installed: "Next: `/plan-design-review` for a visual/UX pass." Otherwise: "Next: `/plan-eng-review` to lock architecture, tests, and edge cases (or add `/plan-design-review` without replacing saved packs: `./setup --add-include plan-design-review`)."
 
-**Otherwise**, offer via AskUserQuestion (D<N> format from the preamble):
+**Otherwise**, offer via AskUserQuestion (D<N> format from the preamble), including only
+options whose skill is in your available-skills list (omit any uninstalled skill and
+re-letter remaining options cleanly):
 
 D<N> — Run the next review now?
 Project/branch/task: the design doc you just wrote for this feature.
@@ -681,9 +756,9 @@ ELI10: You just wrote a design doc. The natural next step is a structured review
 catches scope and architecture problems before you build. I can launch it right now, or
 you can run it later yourself.
 Stakes if we pick wrong: skipping review means problems surface mid-build, costing rework.
-Recommendation: the mode-mapped option (`/plan-eng-review` if unsure) because it locks the
-plan before any code is written.
-Completeness: A=10/10, B=9/10, C=8/10, D=3/10
+Recommendation: the installed mode-mapped option (`/plan-eng-review` if unsure or if
+`/plan-design-review` is not installed) because it locks the plan before any code is written.
+Completeness: /plan-eng-review=10/10, /plan-ceo-review=9/10, /plan-design-review=8/10 (when installed), Not now=3/10 (match the option letters shown)
 Pros / cons:
 A) Run /plan-eng-review now (recommended)
   ✅ Locks architecture, tests, and edge cases before a line of code is written
@@ -691,7 +766,7 @@ A) Run /plan-eng-review now (recommended)
 B) Run /plan-ceo-review now
   ✅ Pressure-tests ambition and scope — finds the 10-star version of the product
   ❌ Lower value when the scope is already tight and well understood
-C) Run /plan-design-review now
+C) Run /plan-design-review now (only when `/plan-design-review` is installed; otherwise omit C and note `./setup --add-include plan-design-review`)
   ✅ Catches visual/UX problems while they are still cheap plan-stage changes
   ❌ Little value for backend-only or non-visual features
 D) Not now — I'll run a review later
@@ -699,16 +774,64 @@ D) Not now — I'll run a review later
   ❌ Review gaps compound; problems get more expensive after code exists
 Net: 15 minutes of structured review now against rework risk later.
 
-On the user's SELECTION of A/B/C (not on invocation success), log the handoff, then invoke
+On the user's SELECTION of an installed launch option (not on invocation success), log the handoff, then invoke
 the chosen skill via the **Skill tool** (it auto-discovers the design doc). In both log
 commands, replace `SESSION_ID` with the value the skill-start output echoed:
 ```bash
 ~/.claude/skills/gstack/bin/gstack-telemetry-log --event-type handoff --skill office-hours --outcome accepted --session-id "SESSION_ID" 2>/dev/null || true
 ```
-On D, log declined and stop:
+On "Not now" (option D, or C when `/plan-design-review` is omitted), log declined and stop:
 ```bash
 ~/.claude/skills/gstack/bin/gstack-telemetry-log --event-type handoff --skill office-hours --outcome declined --session-id "SESSION_ID" 2>/dev/null || true
 ```
 
 The design doc at `~/.gstack/projects/` is automatically discoverable by downstream skills — they will read it during their pre-review system audit.
 
+---
+
+## Before telemetry: confirm this run's design doc
+
+Check the `~/.gstack` copy this run wrote in Phase 5, by its exact path (never the newest file in
+the folder; another session may have written it):
+
+```bash
+GSTACK_STATE_ROOT=$(~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT); : "${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"
+DOC="DESIGN_DOC_PATH"
+case "$DOC" in "$GSTACK_STATE_ROOT"/projects/*-design-*.md|"$GSTACK_STATE_ROOT"/projects/*-memo-*.md) [ -s "$DOC" ] && echo "DESIGN_DOC: ok" || echo "DESIGN_DOC: missing" ;; *) echo "DESIGN_DOC: missing" ;; esac
+P="HOST_PLAN_PATH"
+if [ -s "$DOC" ] && [ -f "$P" ]; then
+  [ "$P" -nt "$DOC" ] && ! cmp -s "$P" "$DOC" && cp "$P" "$DOC" && echo "PLAN_COPY: written through"
+  echo "$P" > "$DOC.plan-copy"
+fi
+```
+
+Replace DESIGN_DOC_PATH with that path, or with nothing if no doc was written. In host plan mode, set HOST_PLAN_PATH to the absolute path of the plan file holding this doc, else nothing; its edits are written through to the doc, the source of truth. After `PLAN_COPY: written through`, rewrite any repo copy from the doc (Phase 5 scan rule). OUTCOME is `success`
+only after `DESIGN_DOC: ok`; otherwise use `abort` if the user ended the session, else `error`
+with FAILED_STEP `design_doc`.
+
+---
+
+## Capture Learnings
+
+If you discovered a non-obvious pattern, pitfall, or architectural insight during
+this session, log it for future sessions:
+
+```bash
+~/.claude/skills/gstack/bin/gstack-learnings-log '{"skill":"office-hours","type":"TYPE","key":"SHORT_KEY","insight":"DESCRIPTION","confidence":N,"source":"SOURCE","files":["path/to/relevant/file"]}'
+```
+
+**Types:** `pattern` (reusable approach), `pitfall` (what NOT to do), `preference`
+(user stated), `architecture` (structural decision), `tool` (library/framework insight),
+`operational` (project environment/CLI/workflow knowledge).
+
+**Sources:** `observed` (you found this in the code), `user-stated` (user told you),
+`inferred` (AI deduction), `cross-model` (both Claude and Codex agree).
+
+**Confidence:** 1-10. Be honest. An observed pattern you verified in the code is 8-9.
+An inference you're not sure about is 4-5. A user preference they explicitly stated is 10.
+
+**files:** Include the specific file paths this learning references. This enables
+staleness detection: if those files are later deleted, the learning can be flagged.
+
+**Only log genuine discoveries.** Don't log obvious things. Don't log things the user
+already knows. A good test: would this insight save time in a future session? If yes, log it.

@@ -35,34 +35,38 @@ Verify evidence first, then score every finding (1-10) and apply its display rul
 
 | Score | Meaning | Display rule |
 |-------|---------|-------------|
-| 9-10 | Specific code verifies a concrete bug or exploit. | Show normally |
+| 9-10 | Specific code verifies a concrete bug or defect. | Show normally |
 | 7-8 | High-confidence pattern match; very likely correct. | Show normally |
 | 5-6 | Moderate; could be a false positive. | Show with caveat: "Medium confidence, verify this is actually an issue" |
 | 3-4 | Suspicious but may be fine. | Suppress from main report. Include in appendix only. |
-| 1-2 | Speculation. | Only report a suspected release-blocking catastrophe (widespread data loss, total outage or system-wide compromise); label it CRITICAL and explicitly speculative. |
+| 1-2 | Speculation. | Suppress. If a catastrophic risk is suspected, read the code and verify a reachable path first before reporting. |
 
 **Finding format:**
 
 \`[CRITICAL|INFORMATIONAL] (confidence: N/10) file:line — description\`
 
 Example:
-\`[CRITICAL] (confidence: 9/10) user.rb:42 — SQL injection via string interpolation\`
+\`[CRITICAL] (confidence: 9/10) user.rb:42 — SQL injection via string interpolation\`${_ctx.operationalLearnings === false ? '' : `
 
 **Calibration learning:** If the user confirms a reported finding scored < 7 is
-real, log it per Operational Self-Improvement.`;
+real, log it per Operational Self-Improvement.`}`;
 
   const result = `## Confidence Calibration
 
-Every finding MUST include a severity, CRITICAL (blocks shipping) or INFORMATIONAL
-(lower severity, still actioned), and a confidence score (1-10):
+Every finding MUST include a severity (\`CRITICAL\` or \`INFORMATIONAL\`) and a confidence score (1-10).
+Severity labels alone never veto release or force edits: credible catastrophic or one-way harm
+(data loss, security/privacy/authority breach, or broken tests/install/invariants) ALWAYS hard-blocks
+shipment, whereas bounded reversible non-security behavior bugs can ship with known issues and
+recorded follow-up (\`blocking: false\`, \`action: "noted"\`), and optional/informational notes stay
+note-only (never triggering edits or extra passes):
 
 | Score | Meaning | Display rule |
 |-------|---------|-------------|
-| 9-10 | Verified by reading specific code. Concrete bug or exploit demonstrated. | Show normally |
+| 9-10 | Verified by reading specific code. Concrete bug or defect demonstrated. | Show normally |
 | 7-8 | High confidence pattern match. Very likely correct. | Show normally |
 | 5-6 | Moderate. Could be a false positive. | Show with caveat: "Medium confidence, verify this is actually an issue" |
 | 3-4 | Low confidence. Pattern is suspicious but may be fine. | Suppress from main report. Include in appendix only. |
-| 1-2 | Speculation. | Only report a suspected release-blocking catastrophe (widespread data loss, total outage or system-wide compromise), at CRITICAL severity and marked explicitly speculative. |
+| 1-2 | Speculation. | Suppress. If a catastrophic risk is suspected, read the code and verify a reachable path first before reporting (only report at CRITICAL severity once verified). |
 
 **Finding format:**
 
@@ -101,9 +105,9 @@ False-positive classes the gate catches:
 | "field doesn't exist on model" | Requires quoting the model class body or Meta; the field's absence becomes obvious |
 | "dict.get() might be None" | Requires quoting the dict initialization (e.g. Django form's \`cleaned_data\` is \`{}\`-initialized) |
 | "save() might lose fields" | Requires quoting the ORM signature or model definition |
-| "update_fields might miss X" | Requires quoting the field set; if X doesn't exist, the FP is self-evident |
+| "update_fields might miss X" | Requires quoting the field set; if X doesn't exist, the FP is self-evident |${_ctx.operationalLearnings === false ? '' : `
 
 **Calibration learning:** If the user confirms a reported finding scored < 7 is
-real, log the corrected pattern as a learning.`;
+real, log the corrected pattern as a learning.`}`;
   return _ctx.skillName === 'plan-eng-review' ? result.replaceAll('\\`', '`') : result;
 }

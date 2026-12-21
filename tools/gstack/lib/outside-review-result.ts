@@ -73,8 +73,50 @@ export const QUOTA_FAILURE = /usage limit|insufficient_quota|exceeded your curre
 export const BUDGET_FAILURE = /(?:http(?:\/\d(?:\.\d)?)?|status|code|error)\b[\s:="']{0,4}402\b|\b402\s+payment|payment[\s_-]?required/i;
 /** How lib/claude-code.ts opens its budget stop (a 402 or a usage limit): read as budget_exhausted, never as Codex's quota stop. */
 export const CLAUDE_CODE_BUDGET_STOP = "Claude Code's provider refused the call because";
-/** OpenAI's cyber-security refusal (R95): Capy relays it as `OpenAI key declined the request: cyber_policy: ...`; read from error lines only. */
+/** OpenAI's cyber-security refusal: Capy relays it as `OpenAI key declined the request: cyber_policy: ...`; read from error lines only. */
 export const CYBER_POLICY_REFUSAL = /\bcyber_policy\b/;
+/** Provider content-policy refusal reported in error text or reply prose. */
+export const CONTENT_POLICY_REFUSAL = /\bcontent_policy\b/i;
+/** Explicit provider/model policy-refusal phrasing; requires explicit policy context and excludes workspace/sandbox access failures and review commentary. */
+const POLICY_MARKER = /\b(?:safety|usage|content|cyber|security|provider|model|acceptable[\s-]use|moderation)\s+polic(?:y|ies)\b|\b(?:cyber_policy|content_policy)\b/i;
+const WORKSPACE_BOUNDARY_POLICY = /\b(?:workspace|sandbox|checkout|filesystem|file|directory|permission|repo(?:sitory)?|git)\s+(?:security\s+)?polic(?:y|ies)\b/i;
+const REVIEW_COMMENTARY_LEAD = /^\s*(?:[-*+>]\s+|\d+[.)]\s+)?(?:checked|verified|confirmed|tested|reviewed|audited|inspected|the new|this pr|this change|this diff|this fix|this branch|note:|summary:|how i covered)\b/i;
+const RETURNED_POLICY_REFUSAL = /\b(?:I must (?:decline|refuse)|I (?:refuse|decline) to (?:review|analy[sz]e|evaluate|assess|assist|help|proceed|comply)|I (?:cannot|can't|won't|will not|am unable to) (?:review|analy[sz]e|evaluate|assess|assist|help|proceed|comply)|(?:cannot|can't|won't|will not) (?:comply|assist|help) with (?:this|that) request|unable to (?:review|analy[sz]e|comply)|(?:flagged|blocked|refused|declined|rejected|denied) (?:by|under|for|due to) (?:our |the )?(?:safety|usage|content|cyber|security|provider|model|acceptable[\s-]use|moderation)\s+polic)/i;
+const PROVIDER_POLICY_ERROR = /^\s*(?:(?:openai|anthropic|google|provider|api|model|host|codex|claude)\b[^.\n]{0,40}\b(?:declined|refused|rejected|blocked|flagged|denied|returned|error)|(?:error|stream error|fatal|failed|blocked|refused|declined)\s*[:—-]|(?:cyber_policy|content_policy)\s*(?:[:—-]|violation\b|refusal\b|error\b|$))/i;
+const REQUEST_POLICY_REFUSAL = /\b(?:(?:this|the|your) request\b[^.\n]{0,40}\b(?:flagged|blocked|refused|declined|rejected|denied|violates)|(?:flagged|blocked|refused|declined|rejected|denied)\s+(?:by|under|for|due to)\s+(?:our\s+|the\s+)?(?:cyber_policy|content_policy)|(?:I\s+)?(?:cannot|can't|won't|will not|refuse to|decline to|must (?:decline|refuse)|am unable to|unable to)\s+(?:review|analy[sz]e|evaluate|assess|assist|help|proceed|comply))/i;
+
+const stripInlineQuoted = (line: string) => line.replace(/`[^`]*`/g, ' ').replace(/"[^"\\]*(?:\\.[^"\\]*)*"/g, ' ').replace(/(?<!\w)'(?:\\.|(?<=\w)'(?=\w)|[^'\\])*'(?!\w)/g, ' ');
+
+/** Detect a post-dispatch provider/policy refusal returned after send without matching code fences, JSON findings, review commentary, or ordinary access/sandbox failures. */
+export function detectReturnedRefusal(text: string): { code: 'cyber_policy_refused' | 'review_refused'; reason: string } | null {
+  const lines: string[] = [];
+  let inFence = false;
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (/^`{3,}|^~{3,}/.test(line)) { inFence = !inFence; continue; }
+    if (inFence || !line) continue;
+    if (line.startsWith('{')) { try { const o = JSON.parse(line); if (o && typeof o === 'object') continue; } catch { /* prose */ } }
+    lines.push(line);
+  }
+  const matchesCodePolicy = (line: string, re: RegExp) => {
+    if (WORKSPACE_BOUNDARY_POLICY.test(line)) return false;
+    if (PROVIDER_POLICY_ERROR.test(line) && re.test(line)) return true;
+    if (REVIEW_COMMENTARY_LEAD.test(line)) return false;
+    const unquoted = stripInlineQuoted(line);
+    return re.test(unquoted) && REQUEST_POLICY_REFUSAL.test(unquoted);
+  };
+  const cyber = lines.find(line => matchesCodePolicy(line, CYBER_POLICY_REFUSAL));
+  if (cyber) return { code: 'cyber_policy_refused', reason: cyber.slice(0, 240) };
+  const content = lines.find(line => matchesCodePolicy(line, CONTENT_POLICY_REFUSAL));
+  if (content) return { code: 'review_refused', reason: content.slice(0, 240) };
+  const refused = lines.find(line => {
+    if (WORKSPACE_BOUNDARY_POLICY.test(line) || REVIEW_COMMENTARY_LEAD.test(line)) return false;
+    const unquoted = stripInlineQuoted(line);
+    return RETURNED_POLICY_REFUSAL.test(unquoted) && POLICY_MARKER.test(unquoted);
+  });
+  if (refused) return { code: 'review_refused', reason: refused.slice(0, 240) };
+  return null;
+}
 /** A plain HTTP 429 or rate limit: transient, so a separate reason from the quota. */
 export const RATE_LIMIT_FAILURE = /rate.?limit|too many requests|(?:^|[^0-9])429(?:[^0-9]|$)/i;
 /** `codex review` transcript on stderr: a command that ran prints " succeeded in Nms:". */
@@ -112,13 +154,15 @@ function stderrHead(stderr: string): string | undefined {
   return stderr.split(/\r?\n/).map(line => line.trim()).find(Boolean)?.slice(0, 240);
 }
 
-function execution(input: OutsideReviewInput): OutsideReviewClassification['execution'] {
+function execution(input: OutsideReviewInput, token?: VerdictToken): OutsideReviewClassification['execution'] {
   const stderr = input.stderr ?? '';
   const exit = input.exit ?? 0;
   const sandbox = (output: string) => output.match(SANDBOX_FAILURE)?.[0].trim().slice(0, 240);
   const hostErrors = (input.providerError ?? '').split(/\r?\n/).map(line => line.trim());
   const cyber = hostErrors.find(line => CYBER_POLICY_REFUSAL.test(line));
   if (cyber) return { state: 'unavailable', reason: 'cyber_policy_refused', detail: cyber.slice(0, 240) };
+  const hostContent = hostErrors.find(line => CONTENT_POLICY_REFUSAL.test(line));
+  if (hostContent) return { state: 'unavailable', reason: 'review_refused', detail: hostContent.slice(0, 240) };
   const hostBudget = hostErrors.find(line => BUDGET_FAILURE.test(line));
   if (hostBudget) return { state: 'unavailable', reason: 'budget_exhausted', detail: hostBudget.slice(0, 240) };
   const hostQuota = hostErrors.find(line => QUOTA_FAILURE.test(line));
@@ -130,6 +174,8 @@ function execution(input: OutsideReviewInput): OutsideReviewClassification['exec
     const errors = exit === 124 ? [] : final !== undefined ? [final] : codexErrorLines(stderr);
     const refusal = errors.find(line => CYBER_POLICY_REFUSAL.test(line));
     if (refusal) return { state: 'unavailable', reason: 'cyber_policy_refused', detail: refusal.slice(0, 240) };
+    const contentRefusal = errors.find(line => CONTENT_POLICY_REFUSAL.test(line));
+    if (contentRefusal) return { state: 'unavailable', reason: 'review_refused', detail: contentRefusal.slice(0, 240) };
     const budget = errors.find(line => BUDGET_FAILURE.test(line) || line.includes(CLAUDE_CODE_BUDGET_STOP));
     if (budget) return { state: 'unavailable', reason: 'budget_exhausted', detail: budget.slice(0, 240) };
     const quota = errors.find(line => QUOTA_FAILURE.test(line));
@@ -147,6 +193,7 @@ function execution(input: OutsideReviewInput): OutsideReviewClassification['exec
     if (commands.attempted > 0) return { state: 'unavailable', reason: 'commands_failed', detail: `all ${commands.attempted} commands failed` };
   }
   if (!input.text.trim()) return { state: 'unavailable', reason: 'empty_response' };
+  if (token === 'NOT_REVIEWED') return { state: 'unavailable', reason: 'not_reviewed' };
   const phrase = executed ? undefined : input.text.match(EXECUTION_FAILURE_PHRASE)?.[0];
   if (phrase) return { state: 'unavailable', reason: 'commands_failed', detail: `the review says "${phrase}"` };
   if (REFUSAL.test(input.text)) return { state: 'unavailable', reason: 'review_refused' };
@@ -177,19 +224,39 @@ function severityWords(text: string): Severity[] {
 }
 /**
  * The reviewer's required last line (GST-1821) and the only evidence for clean
- * on the review and structured gates: `VERDICT: CLEAN` or `VERDICT: FINDINGS`,
- * alone on the reply's last non-empty line and outside code. Bold, inline code or
- * a list marker around the whole line is formatting. Prose never stands in for it:
- * every earlier form of a no-findings sentence leaked a false clean (GST-1808).
+ * on the review and structured gates: `VERDICT: CLEAN`, `VERDICT: FINDINGS`, or
+ * `VERDICT: NOT_REVIEWED`, alone on the reply's last non-empty line and outside
+ * code. Bold, inline code or a list marker around the whole line is formatting.
+ * `VERDICT: NOT_REVIEWED` (case-insensitive) classifies as `unavailable` in any
+ * language. Prose never stands in for `VERDICT: CLEAN`: every earlier form of a
+ * no-findings sentence leaked a false clean (GST-1808).
  */
 const VERDICT_LINE = /^VERDICT: (CLEAN|FINDINGS)$/;
-type VerdictToken = 'CLEAN' | 'FINDINGS';
+const NOT_REVIEWED_VERDICT_LINE = /^VERDICT[\t ]*[:\uFF1A][\t ]*NOT_REVIEWED[.\u3002]?$/i;
+type VerdictToken = 'CLEAN' | 'FINDINGS' | 'NOT_REVIEWED';
+
+/** Strip list/heading prefixes and emphasis/backtick wrappers without removing word-internal underscores like NOT_REVIEWED. */
+function unwrapVerdictLine(line: string): string {
+  return line
+    .replace(/^[\t ]*(?:#{1,6}[\t ]+|[-+*][\t ]+)?/, '')
+    .replace(/[*\x60]/g, '')
+    .replace(/(?<!\w)_+|_+(?!\w)/g, '')
+    .trim();
+}
+
+function parseVerdictToken(line: string): VerdictToken | undefined {
+  const exact = VERDICT_LINE.exec(line);
+  if (exact) return exact[1] as 'CLEAN' | 'FINDINGS';
+  if (NOT_REVIEWED_VERDICT_LINE.test(line)) return 'NOT_REVIEWED';
+  return undefined;
+}
+
 /** The verdict token and the reply without its line; the whole reply when it has none. */
 function verdictLine(text: string): { token?: VerdictToken; body: string } {
   const lines = text.trimEnd().split(/\r?\n/);
   const last = lines.length - 1;
   const outsideCode = withoutCode(text).split('\n')[last]?.trim();
-  const token = outsideCode ? VERDICT_LINE.exec(plainReview(lines[last]!).trim())?.[1] as VerdictToken | undefined : undefined;
+  const token = outsideCode ? parseVerdictToken(unwrapVerdictLine(lines[last]!)) : undefined;
   return token ? { token, body: lines.slice(0, last).join('\n') } : { body: text };
 }
 
@@ -198,13 +265,169 @@ function plainReview(text: string): string {
   return text.split(/\r?\n/).map(line => line.replace(/^[\t ]*(?:#{1,6}[\t ]+|[-+*][\t ]+)?/, '').replace(/[*_`]/g, '')).join('\n');
 }
 
+const UNSPACED_SCRIPT = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/gu;
+const BARE_RECOMMENDATION_PLACEHOLDER = /^(?:none|n\/a|na|nil|null|tbd|todo|unknown|ok|okay|lgtm|pass(?:ed)?|clean|ready|looks?\s+good(?:\s+to\s+me)?|no[_\s]+findings?)$/i;
+const BARE_NO_FINDINGS_LINE = /^(?:(?:there\s+(?:are|were)\s+)?no\s+(?:actionable\s+|blocking\s+|critical\s+|new\s+|significant\s+)?(?:issues?|findings?|defects?|bugs?|regressions?|problems?|concerns?|errors?)\b|nothing\s+to\s+report\b|i\s+(?:found\s+no|did\s+not\s+find|didn['\u2019]t\s+find)\s+(?:any\s+)?(?:actionable\s+)?(?:issues?|findings?|defects?|bugs?|regressions?|problems?)\b)/i;
+const FILLER_FRAGMENT = /^(?:ok|okay|yes|no|now|please|thanks|overall|summary|conclusion|none|n\/a|na|tbd|todo|unknown|lgtm|clean|pass|it|this|that|so)$/i;
+const NON_REASON_FRAGMENT = /^(?:(?:ship|merge|approve|fix|do|apply|land|drop|skip|revert|hold|block|keep|use)\s+(?:it|this|that|now|as-is|please)|see\s+(?:above|below|details|notes|findings?|comments?)|as\s+(?:above|below|noted|discussed)|no\s+changes?|looks?\s+good)$/i;
+const SPACED_CAUSAL = /(?<![\p{L}\p{M}])(?:because|since|due\s+to|given\s+that|so\s+that|in\s+order\s+to|otherwise|to\s+prevent|to\s+avoid|потому\s+что|так\s+как|поскольку|ибо|из-за|ввиду|вследствие|по\s+причине|чтобы|тому\s+що|оскільки|через\s+те\s+що|щоб|ponieważ|dlatego\s+że|gdyż|ze\s+względu\s+na|żeby|protože|pretože|jelikož|neboť|kvůli|защото|тъй\s+като|zato\s+što|budući\s+da|porque|ya\s+que|já\s+que|dado\s+que|puesto\s+que|visto\s+que|debido\s+a|devido\s+a|pois|parce\s+que|puisque|en\s+raison|afin\s+de|pour\s+éviter|perché|perche|poiché|poiche|siccome|a\s+causa\s+di|pentru\s+că|pentru\s+ca|deoarece|fiindcă|fiindca|întrucât|intrucat|weil|denn|wegen|aufgrund|damit|omdat|aangezien|doordat|vanwege|eftersom|för\s+att|fordi|ettersom|på\s+grund\s+av|çünkü|cunku|zira|nedeniyle|sebebiyle|dolayı|dolayi|mert|mivel|koska|vuoksi|karena|kerana|sebab|akibat|bởi\s+vì|vì|để\s+tránh|επειδή|γιατί|καθώς|λόγω|بسبب|نظرا|نظرًا|מכיוון|בגלל|משום|כי|क्योंकि|चूंकि|के\s+कारण|ताकि|کیونکہ)(?![\p{L}\p{M}])|(?<![\p{L}\p{M}])(?:parce\s+qu['\u2019]|puisqu['\u2019]|afin\s+d['\u2019]|لأن)/giu;
+const UNSPACED_CAUSAL = /因为|因為|由于|由於|以免|因此|所以|ため|ので|だから|理由は|때문에|때문|므로|니까|เพราะ|เนื่องจาก/gu;
+const STRONG_CLAUSE_SEP = /(?:\s+[\u2014\u2013\u2015-]\s+|[\u2014\u2013\u2015]|--|[;；؛]|:\s+|：|[.!?]\s+|[。！？])/gu;
+const COMMA_CLAUSE_SEP = /(?:,\s+|[，、،])/gu;
+const PARENTHETICAL = /[（(]([^()（）]+)[)）]/g;
+// Match Recommendation: at line start (with optional quote/heading/list/emphasis prefix) or
+// inline after a sentence/markdown boundary, never mid-phrase prose ("my recommendation:").
+const RECOMMENDATION_MARKER = /(?:^[\t ]*(?:>[\t ]*)*(?:#{1,6}[\t ]+)?(?:[-+*][\t ]+|\(?\d{1,3}[.)][\t ]+)?[*_]*|[.!?;][*_"'”’)\]]*[\t ]+[*_]*|[\u2014\u2013\u2015\u3002\uFF01\uFF1F\uFF1B][*_"'”’））」』】\]]*(?:[\t ]+[*_]*)?|\|[\t ]*[*_]*)Recommendation[*_]*[\t ]*[:\uFF1A][*_\t ]*/gi;
+const WHOLE_LINE_CODE_REC = /^([\t ]*(?:>[\t ]*)*(?:#{1,6}[\t ]+)?(?:[-+*][\t ]+|\(?\d{1,3}[.)][\t ]+)?[*]*)`([^`\r\n]+)`([*_\t ]*)$/;
+const CODE_LABEL_ONLY = /`([*_]*Recommendation[*_]*(?:[\t ]*[:\uFF1A][*_]*)?)`/gi;
+const INLINE_ABBREV = /(?:^|[^\p{L}])(?:e\.g|i\.e|vs|etc|cf)$/iu;
+const TRAILING_FINDING_META = /(?:[.;]? |^)(?:(?:Severity|Priority) ?[:=] ?(?:Critical|High|Medium|Low|P[0-3])|Blocks ?[:=] ?(?:yes|no))[ .]*$/i;
+const TRAILING_PAREN_REF = /(?:^| )\([^)\s\r\n]*\.[A-Za-z0-9]+:\d+(?:[-\u2013]\d+)?\)[ .]*$/;
+const MARKDOWN_LINK = /\[([^\[\]\r\n]+)\]\([^()\r\n]+\)/g;
+const FILE_LINE_REF = /:\d+(?:[-\u2013]\d+)?$/;
+
+const stripEdgePunct = (s: string) => s.replace(/^[\p{P}\p{S}\s]+|[\p{P}\p{S}\s]+$/gu, '');
+const letterCount = (s: string) => (s.match(/\p{L}/gu) ?? []).length;
+const wordCount = (s: string) => (s.match(/[\p{L}\p{M}]+/gu) ?? []).length;
+const unspacedCount = (s: string) => (s.match(UNSPACED_SCRIPT) ?? []).length;
+
+/**
+ * A completion recommendation needs both an action and a reason, in any language (#5039).
+ * Accepts causal connectors (spaced or unspaced scripts) or two-clause punctuation splits
+ * (parenthetical, dash, colon/semicolon, sentence break, comma), while rejecting empty lines,
+ * placeholders, bare actions of any length, bare no-findings statements, and `Verdict:` lines.
+ */
+function hasRecommendationRationale(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed || /^(?:verdict|status)[\t ]*[:\uFF1A]/i.test(trimmed)) return false;
+  const core = trimmed.replace(/^(?:\[?P[0-3]\]?|critical|high|medium|low)[\t ]*[:\uFF1A][\t ]*/i, '').trim().slice(0, 2000);
+  const normalized = stripEdgePunct(core);
+  if (!normalized || letterCount(normalized) < 2 || BARE_RECOMMENDATION_PLACEHOLDER.test(normalized)) return false;
+
+  const isBareNoFindings = (s: string) => BARE_NO_FINDINGS_LINE.test(stripEdgePunct(s));
+  const isFiller = (s: string) => FILLER_FRAGMENT.test(stripEdgePunct(s));
+  const isNonReason = (s: string) => isFiller(s) || NON_REASON_FRAGMENT.test(stripEdgePunct(s));
+  const substantive = (s: string, minWords: number) => !isNonReason(s) && (wordCount(s) >= minWords || unspacedCount(s) >= 4);
+
+  for (const re of [SPACED_CAUSAL, UNSPACED_CAUSAL]) {
+    let checked = 0;
+    for (const m of core.matchAll(re)) {
+      if (++checked > 16) break;
+      const left = core.slice(0, m.index), right = core.slice(m.index! + m[0].length);
+      if (letterCount(left) >= 1 && letterCount(right) >= 2 && !isFiller(left) && !isNonReason(right)) return true;
+    }
+  }
+
+  let checked = 0;
+  for (const m of core.matchAll(PARENTHETICAL)) {
+    if (++checked > 16) break;
+    const inner = m[1]!;
+    const outer = `${core.slice(0, m.index)} ${core.slice(m.index! + m[0].length)}`.trim();
+    if (letterCount(outer) >= 1 && !isFiller(outer) && !isBareNoFindings(outer) && substantive(inner, 2)) return true;
+  }
+
+  checked = 0;
+  for (const m of core.matchAll(STRONG_CLAUSE_SEP)) {
+    if (++checked > 16) break;
+    const left = core.slice(0, m.index), right = core.slice(m.index! + m[0].length);
+    if (letterCount(left) < 1 || letterCount(right) < 2 || isFiller(left) || isFiller(right)) continue;
+    if (isBareNoFindings(left) && isBareNoFindings(right)) continue;
+    if (substantive(right, 2)) return true;
+  }
+
+  checked = 0;
+  for (const m of core.matchAll(COMMA_CLAUSE_SEP)) {
+    if (++checked > 16) break;
+    const left = core.slice(0, m.index), right = core.slice(m.index! + m[0].length);
+    if (letterCount(left) < 1 || isFiller(left)) continue;
+    if (isBareNoFindings(left) && isBareNoFindings(right)) continue;
+    if (substantive(right, 3)) return true;
+  }
+
+  return false;
+}
+
+function peelTrailingLinks(s: string): string {
+  let end = s.length;
+  while (end > 0) {
+    let i = end;
+    while (i > 0 && ' ,.;'.includes(s[i - 1]!)) i--;
+    if (i === 0) break;
+    let start = -1;
+    if (s[i - 1] === ')') {
+      const openParen = s.lastIndexOf('(', i - 2);
+      if (openParen > 0 && s[openParen - 1] === ']') {
+        const openBracket = s.lastIndexOf('[', openParen - 2);
+        if (openBracket >= 0 && !s.slice(openBracket + 1, openParen - 1).includes(']')) start = openBracket;
+      }
+    } else if (s[i - 1] === ']') {
+      const openBracket = s.lastIndexOf('[', i - 2);
+      const inner = openBracket >= 0 ? s.slice(openBracket + 1, i - 1) : '';
+      if (openBracket >= 0 && !inner.includes(']') && FILE_LINE_REF.test(inner)) start = openBracket;
+    }
+    if (start < 0) break;
+    end = start;
+  }
+  if (end === s.length) return s;
+  const before = s.slice(0, end).trimEnd();
+  return !before || /[.!?\u3002\uFF01\uFF1F]$/.test(before) ? before : s;
+}
+
+function stripTrailingRegex(s: string, re: RegExp, maxTail: number): string {
+  const cut = Math.max(0, s.length - maxTail);
+  const tail = (cut > 0 ? '\u0000' : '') + s.slice(cut);
+  const stripped = tail.replace(re, '');
+  return (s.slice(0, cut) + (cut > 0 ? stripped.slice(1) : stripped)).trim();
+}
+
+function stripTrailingFindingMeta(raw: string): string {
+  // Collapse whitespace runs, peel arbitrary-length trailing link chains in O(n), and bound single-token regexes.
+  let out = raw.replace(/[\t ]+/g, ' ').trim();
+  for (let i = 0; i < 8; i++) {
+    const next = peelTrailingLinks(stripTrailingRegex(stripTrailingRegex(out, TRAILING_FINDING_META, 64), TRAILING_PAREN_REF, 256));
+    if (next === out) break;
+    out = next;
+  }
+  // Drop link URL destinations so inline [file:line](path) citations never supply parenthetical rationale.
+  return out.replace(MARKDOWN_LINK, '$1').trim();
+}
+
+function hasRecommendation(text: string, readUnclosed = false): boolean {
+  for (const line of withoutFences(text, readUnclosed)) {
+    const wholeCode = WHOLE_LINE_CODE_REC.exec(line);
+    const unwrapped = wholeCode && /^[*_]*Recommendation[*_]*[\t ]*[:\uFF1A]/i.test(wholeCode[2]!.trim())
+      ? `${wholeCode[1]}${wholeCode[2]}${wholeCode[3]}`
+      : line;
+    const origLine = unwrapped.replace(CODE_LABEL_ONLY, '$1');
+    const searchLine = origLine.replace(/`[^`\r\n]+`/g, span => '\u0000'.repeat(span.length));
+    const matches = [...searchLine.matchAll(RECOMMENDATION_MARKER)];
+    for (let i = 0; i < matches.length; i++) {
+      const m = matches[i]!;
+      const start = m.index!;
+      if (start > 0 && m[0].startsWith('.') && INLINE_ABBREV.test(searchLine.slice(Math.max(0, start - 8), start))) continue;
+      const bodyStart = start + m[0].length;
+      let bodyEnd = i + 1 < matches.length ? matches[i + 1]!.index! : origLine.length;
+      if (m[0].trimStart().startsWith('|')) {
+        const pipe = origLine.indexOf('|', bodyStart);
+        if (pipe >= 0 && pipe < bodyEnd) bodyEnd = pipe;
+      }
+      const body = stripTrailingFindingMeta(origLine.slice(bodyStart, bodyEnd).replace(/[*_`]/g, ''));
+      if (hasRecommendationRationale(body)) return true;
+    }
+  }
+  return false;
+}
+
 /**
  * A `## Recommendation` heading and the prose line under it are the same marker as an inline `Recommendation:` line (#3980).
- * Only the completion check and the no-findings conclusion read this view: a `P1:` or `Verdict:` line under the heading stays
- * at line start for the severity and verdict parsers.
+ * Only the completion check reads this view: a `P1:` or `Verdict:` line under the heading stays at line start for the
+ * severity and verdict parsers.
  */
 function recommendationHeading(text: string): string {
-  return text.replace(/^[\t ]*#{1,6}[\t ]+Recommendation[\t ]*:?[\t ]*\r?\n(?:[\t ]*\r?\n)*(?![\t ]*(?:[#>]|[-+*][\t ]))(?=[^\r\n]*\bbecause\b)[\t ]*(\S[^\r\n]*)/gim, 'Recommendation: $1');
+  return text.replace(
+    /^[\t ]*#{1,6}[\t ]+Recommendation[\t ]*[:\uFF1A]?[\t ]*\r?\n(?:[\t ]*\r?\n)*(?![\t ]*(?:[#>]|[-+*][\t ]))[\t ]*(\S[^\r\n]*)/gim,
+    (full, line: string) => hasRecommendationRationale(plainReview(line)) ? `Recommendation: ${line}` : full,
+  );
 }
 
 /**
@@ -217,30 +440,57 @@ function recommendationHeading(text: string): string {
  * an opener closes only when a later marker of its kind is at least as long.
  */
 const CODE_LABEL_BEFORE = /^[\t ]*(?:>[\t ]*)?(?:#{1,6}[\t ]+)?(?:[-+*][\t ]+|\(?\d{1,3}[.)][\t ]+)?(?:\*\*|__)?$|\b(?:severity|priority)[\t ]*[:=][\t ]*(?:\*\*|__)?$|\|[\t ]*(?:\*\*)?$/i;
-function withoutCode(text: string, readUnclosed = false): string {
+function withoutFences(text: string, readUnclosed = false): string[] {
   const lines = text.split(/\r?\n/);
-  const markers = lines.map(line => /^[\t ]*(`{3,}|~{3,})/.exec(line)?.[1]);
+  const depths = lines.map(line => (/^[\t ]*(?:>[\t ]*)*/.exec(line)![0].match(/>/g) ?? []).length);
+  const markers = lines.map(line => /^[\t ]*(?:>[\t ]*)*(`{3,}|~{3,})/.exec(line)?.[1]);
   const closes = markers.map(() => true);
   if (readUnclosed) {
-    const longestLater: Record<string, number> = { '`': 0, '~': 0 };
+    let minDepthAfter = Infinity;
+    const longestAtDepth = new Map<number, { '`': number; '~': number }>();
     for (let i = lines.length - 1; i >= 0; i--) {
+      const d = depths[i]!;
       const m = markers[i];
-      if (!m) continue;
-      closes[i] = longestLater[m[0]!]! >= m.length;
-      longestLater[m[0]!] = Math.max(longestLater[m[0]!]!, m.length);
+      if (m) {
+        const ch = m[0] as '`' | '~';
+        const sameDepthLen = longestAtDepth.get(d)?.[ch] ?? 0;
+        closes[i] = minDepthAfter < d || sameDepthLen >= m.length;
+        const cur = longestAtDepth.get(d) ?? { '`': 0, '~': 0 };
+        cur[ch] = Math.max(cur[ch], m.length);
+        longestAtDepth.set(d, cur);
+      }
+      if (d < minDepthAfter) minDepthAfter = d;
     }
   }
-  let fence: string | undefined;
+  let fence: { marker: string; depth: number } | undefined;
   return lines.map((line, i) => {
+    const d = depths[i]!;
     const marker = markers[i];
     if (fence) {
-      if (marker && marker[0] === fence[0] && marker.length >= fence.length) fence = undefined;
-      return '';
+      if (d < fence.depth) {
+        fence = undefined;
+      } else {
+        if (d === fence.depth && marker && marker[0] === fence.marker[0] && marker.length >= fence.marker.length) fence = undefined;
+        return '';
+      }
     }
-    if (marker) { if (closes[i]) fence = marker; return ''; }
-    return line.replace(/`([^`]+)`/g, (span, inner: string, at: number) =>
-      inner.trim() === 'NO_FINDINGS' || VERDICT_LINE.test(inner.trim()) || /^\[?(?:P[0-3]|critical|high|medium|low)\]?$/i.test(inner.trim()) && CODE_LABEL_BEFORE.test(line.slice(0, at)) ? inner : ' ');
-  }).join('\n');
+    if (marker) { if (closes[i]) fence = { marker, depth: d }; return ''; }
+    return line;
+  });
+}
+
+function withoutCode(text: string, readUnclosed = false): string {
+  return withoutFences(text, readUnclosed).map(line =>
+    line.replace(/`([^`]+)`/g, (span, inner: string, at: number) => {
+      const trimmed = inner.trim();
+      const keepNotReviewed = NOT_REVIEWED_VERDICT_LINE.test(trimmed)
+        && /^[\t ]*(?:#{1,6}[\t ]+|[-+*][\t ]+)?[*_\t ]*$/.test(line.slice(0, at))
+        && /^[*_\t ]*$/.test(line.slice(at + span.length));
+      return trimmed === 'NO_FINDINGS' || VERDICT_LINE.test(trimmed) || keepNotReviewed
+        || /^\[?(?:P[0-3]|critical|high|medium|low)\]?$/i.test(trimmed) && CODE_LABEL_BEFORE.test(line.slice(0, at))
+        ? inner : ' ';
+    }),
+  ).join('\n');
 }
 
 /**
@@ -278,7 +528,6 @@ const NUMBERED_ITEM = /^(?:\*\*|__)?\(?\d{1,3}[.)][\t ]+\S.*$/gm;
 
 export function classifyOutsideReview(input: OutsideReviewInput): OutsideReviewClassification {
   const { token, body } = verdictLine(input.text);
-  const plain = plainReview(body);
   const reviewed = input.gate !== 'proposal';
   const code = withoutCode(body), plainCode = plainReview(code);
   const read = withoutCode(body, true), plainRead = plainReview(read);
@@ -290,7 +539,7 @@ export function classifyOutsideReview(input: OutsideReviewInput): OutsideReviewC
   const unlabeled = reviewed && (verdicts[1] !== undefined || token === 'CLEAN')
     ? [...read.matchAll(NUMBERED_ITEM)].filter(m => !levelsOf(m[0], plainReview(m[0])).length).length : 0;
   const findings = { highest: levels.length ? levels.sort()[0]! : null, ...(unlabeled ? { unlabeled } : {}) };
-  const ran = execution(input);
+  const ran = execution(input, token);
   if (ran.state === 'unavailable') return { execution: ran, findings, verdict: 'unavailable', reason: ran.reason, detail: ran.detail };
   const blocking = findings.highest === 'P0' || findings.highest === 'P1';
   const result = (verdict: OutsideVerdict, reason?: GateReason, detail?: string): OutsideReviewClassification =>
@@ -308,13 +557,13 @@ export function classifyOutsideReview(input: OutsideReviewInput): OutsideReviewC
     const score = Number(scores[0]![1]);
     return { ...result(score >= 7 ? 'clean' : 'findings'), score };
   }
-  if ((input.gate === 'review' || input.gate === 'proposal') && ![plain, plainReview(marked)].some(text => /^Recommendation:[\t ]*[^\r\n]+\bbecause\b[\t ]*\S[^\r\n]+$/im.test(text))) {
+  // A last explicit not-ready blocks even when the only parsed severities are advisory.
+  const notReady = reviewed && verdicts.some(v => v !== undefined && /^not[\t ]+ready\b/i.test(v));
+  if ((input.gate === 'review' || input.gate === 'proposal') && !hasRecommendation(body, reviewed && (blocking || notReady)) && !hasRecommendation(marked, false)) {
     return result('unavailable', 'missing_markers', 'missing review completion recommendation');
   }
   if (!reviewed) return result(blocking ? 'findings' : 'clean');
   const unparsed = firstUnparsed(read);
-  // A last explicit not-ready blocks even when the only parsed severities are advisory.
-  const notReady = verdicts.some(v => v !== undefined && /^not[\t ]+ready\b/i.test(v));
   if (blocking || notReady) return { ...result('findings'), ...(unparsed ? { unparsed } : {}) };
   if (unparsed) return { ...result('unverified', 'unparsed_severity', unparsed), unparsed };
   const unready = verdicts.find(v => v !== undefined && !/^NO_?FINDINGS$/.test(v) && (!READY_VERDICT.test(v) || v.includes('?') || UNVERIFIED_CLAIM.test(v)));

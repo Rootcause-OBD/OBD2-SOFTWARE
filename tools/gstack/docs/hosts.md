@@ -42,8 +42,8 @@ installs and passes the conformance tests but has no certification run yet;
 | Antigravity CLI | experimental | `--host agy` (or `--host antigravity`) → `~/.gemini/antigravity-cli/skills/gstack-*/` | `/gstack-office-hours` | advisory, not blocked | Codex CLI, signed in | `./setup --host agy` |
 | Gemini CLI | experimental | `--host gemini` (or `--host gemini-cli`) → `~/.gemini/skills/gstack-*/` | ask for `gstack-office-hours` | advisory, not blocked | Codex CLI, signed in | `./setup --host gemini` |
 | Slate | instruction-only | `--host slate` (points at the Claude install; Slate reads `.claude/skills`) | `/office-hours` via the Claude install | advisory, not blocked | — | `./setup --host claude` |
-| OpenClaw | experimental | `--host openclaw` (five task skills and one `gstack` router skill in OpenClaw's skills folder; automatic when setup runs inside OpenClaw; ACP route in [docs/OPENCLAW.md](OPENCLAW.md)) | ask for the task; the agent opens the matching task skill or the `gstack` router | advisory, not blocked | — | `./setup --host openclaw` |
-| Hermes | experimental | `--host hermes` (every skill in `$HERMES_HOME/skills/gstack`; automatic when setup runs inside Hermes) | ask for the task, or `/gstack-review` | advisory, not blocked | — | `./setup --host hermes` |
+| OpenClaw | experimental | `--host openclaw` (four task skills and one `gstack` router skill covering your enabled packs in OpenClaw's skills folder — Core-10 plus `/gstack-upgrade` by default, more with `--pack` / `--add-include`; automatic when setup runs inside OpenClaw; ACP route in [docs/OPENCLAW.md](OPENCLAW.md)) | ask for the task; the agent opens the matching task skill or the `gstack` router | advisory, not blocked | — | `./setup --host openclaw` |
+| Hermes | experimental | `--host hermes` (every enabled skill in `$HERMES_HOME/skills/gstack` — Core-10 plus `/gstack-upgrade` by default, more with `--pack` / `--add-include`; automatic when setup runs inside Hermes) | ask for the task, or `/gstack-review` | advisory, not blocked | — | `./setup --host hermes` |
 | GBrain (mod) | instruction-only | `--host gbrain` (brain-aware variants ship from the GBrain repo) | — | advisory, not blocked | — | — |
 
 Per-host notes (agent harnesses, Copilot, Antigravity, Gemini CLI, OpenClaw native skills, the Codex behavioral profile and model tiers, outside-review providers, the design binary's models) are in the sections below. Any rules-reading agent (Zed, Amp, Jules) can use the 2KB [agents digest](../agents-digest/gstack-AGENTS.md) with no install. Adding a host: [docs/ADDING_A_HOST.md](ADDING_A_HOST.md).
@@ -92,7 +92,7 @@ skills folder and its ledger (`gstack-harness status`). *Listed*: the harness
 puts the skill in the skills section of the model's prompt (`visible to
 harness: yes`, from the harness's own skill list). *Used*: in a task that fits,
 the model opens the matching skill and runs its first step. Use rates are
-pending HARN-5's fixed panel (OpenClaw and Hermes chat mode, five trials per
+pending a fixed evaluation panel (OpenClaw and Hermes chat mode, five trials per
 cell). When they land they are measured under the eval adapter's
 `GSTACK_SESSION_KIND=spawned` marker, which auto-decides gstack's questions, so
 they say nothing yet about interactive sessions. Two levers aim at use:
@@ -102,8 +102,8 @@ characters, the part of a description Hermes's skills index shows.
 
 | Harness | What gstack registers | Install | Verify | Remove |
 |---|---|---|---|---|
-| OpenClaw | default `--skills hybrid`: `gstack-review`, `gstack-qa`, `gstack-ship` and `gstack-plan-eng-review` as top-level skills plus one `gstack` router skill whose body lists every other skill and its path, in `${OPENCLAW_STATE_DIR:-~/.openclaw}/skills`. With OpenClaw 2026.10.6's 19 eligible bundled skills, hybrid's skills section stays in full format under its 18,000-character budget; `--skills all` (17,971, compact format, descriptions cut) lists every skill as its own folder, `--skills router` (6,701) only the router. OpenClaw serves a registered skill's `SKILL.md` whole or refuses it ("Skill instructions cannot be partially served"), at most 32,768 bytes when its model catalog has no context window for the model and 32,000 characters with a 100K-200K-token window, so any registered skill over 32,000 bytes (review, ship and plan-eng-review among the four task skills in hybrid, 26 of 63 in `all` today) is a short entry `SKILL.md` with the same name and description that sends the agent to its full `SKILL.md` in a plain copy of every skill (the router's `gstack/skills/`, or `.gstack-skills/` under `--skills all`, a folder OpenClaw's skill scan skips), which OpenClaw reads in pages. A context window under 100K tokens lowers that budget to 16,000 characters, which this limit does not cover | `./setup --host openclaw`, or `./setup` inside OpenClaw | `openclaw skills list --json` shows `gstack` and the four task skills (source `openclaw-managed`, eligible); with several agents and explicit ownership, run it inside an agent's workspace or add `--agent <id>`, and `gstack-harness status` reports `unknown` with OpenClaw's error when the unscoped list fails | `gstack-harness unregister openclaw` |
-| Hermes | every skill, as `gstack-<skill>` in one `gstack` category, in `${HERMES_HOME:-~/.hermes}/skills/gstack`. Hermes's skills index lists only skills registered as folders, so a router would leave the rest out of the listing (`skill_view` still loads an unlisted skill by name, but nothing tells the model it exists) | `./setup --host hermes`, or `./setup` inside Hermes | `hermes skills list` shows the `gstack-*` skills in category `gstack` | `gstack-harness unregister hermes` |
+| OpenClaw | default `--skills hybrid`: `gstack-review`, `gstack-qa`, `gstack-ship` and `gstack-plan-eng-review` as top-level skills plus one `gstack` router skill whose body lists the remaining enabled skills and their paths (filtered by your enabled packs — Core-10 plus `/gstack-upgrade` by default; add packs with `--pack <name>` or `--add-include <skill>`), in `${OPENCLAW_STATE_DIR:-~/.openclaw}/skills`. With OpenClaw 2026.10.6's 19 eligible bundled skills, hybrid's skills section stays in full format under its 18,000-character budget; `--skills all` (17,971 when all skills are enabled, compact format, descriptions cut) lists every enabled skill as its own folder, `--skills router` (6,701) only the router. OpenClaw serves a registered skill's `SKILL.md` whole or refuses it ("Skill instructions cannot be partially served"), at most 32,768 bytes when its model catalog has no context window for the model and 32,000 characters with a 100K-200K-token window, so any registered skill over 32,000 bytes is a short entry `SKILL.md` with the same name and description that sends the agent to its full `SKILL.md` in a plain copy of every enabled skill (the router's `gstack/skills/`, or `.gstack-skills/` under `--skills all`, a folder OpenClaw's skill scan skips), which OpenClaw reads in pages. A context window under 100K tokens lowers that budget to 16,000 characters, which this limit does not cover | `./setup --host openclaw`, or `./setup` inside OpenClaw | `openclaw skills list --json` shows `gstack` and the four task skills (source `openclaw-managed`, eligible); with several agents and explicit ownership, run it inside an agent's workspace or add `--agent <id>`, and `gstack-harness status` reports `unknown` with OpenClaw's error when the unscoped list fails | `gstack-harness unregister openclaw` |
+| Hermes | every enabled skill (Core-10 plus `/gstack-upgrade` by default; add packs with `--pack <name>` or `--add-include <skill>`), as `gstack-<skill>` in one `gstack` category, in `${HERMES_HOME:-~/.hermes}/skills/gstack`. Hermes's skills index lists only skills registered as folders, so a router would leave the rest out of the listing (`skill_view` still loads an unlisted skill by name, but nothing tells the model it exists) | `./setup --host hermes`, or `./setup` inside Hermes | `hermes skills list` shows the `gstack-*` skills in category `gstack` | `gstack-harness unregister hermes` |
 | dots (feder-cr) | the `gstack` router in `/home/dot/skills/gstack`, which the Dot lists every turn | `./setup` on the Dot's computer, or `gstack-harness register dots` | the Dot's Skills page, or `GET /skills` | `gstack-harness unregister dots` |
 | QM | two skills (`gstack-review`, `gstack-plan`) from `qm/sandbox/skills/` plus one `gstack` tool from `qm/sandbox/tools/gstack/` (`tool.json` hint + `gstack-diff-base` on PATH), in QM's own format ([qm/README.md](../qm/README.md)). `gstack-harness register qm --yes` still stops before sending anything: QM imports a skill pack by cloning the whole repository and caps it at 32 MiB and 5,000 files, and gstack's repository is about 73 MiB ([why](troubleshooting.md#harness-qm-pack-too-large)) | copy `qm/sandbox/skills/gstack-*` into `<deploy dir>/sandbox/skills/` and `qm/sandbox/tools/gstack` into `<deploy dir>/sandbox/tools/`, then run `qm up` | ask it for a gstack skill | remove the folders and run `qm up` again |
 | Muse Code, Grok Build | nothing: both read `~/.claude/skills`, so the Claude install (`./setup`) is what they see, with Claude tool names | `./setup` | `gstack-harness status` runs `muse skills list` / `grok inspect` and reports *discovered (Claude-rendered, unverified)* | `gstack-uninstall` |
@@ -113,7 +113,7 @@ characters, the part of a description Hermes's skills index shows.
 <a id="start-hook"></a>
 ### Start hook (OpenClaw and Hermes, on by default for new registrations)
 
-Every gstack skill starts with a command in its Preamble (`gstack-skill-start`) that sets up the session: whether it runs unattended, questions, consent, upgrade checks. In OpenClaw and Hermes, agents read gstack's skills but almost never run that command (1 start in 29 chances, HARN-18). The start hook is a small `gstack-start` plugin that puts one note of about 210 characters on every user turn, telling the agent to run that command first, exactly as written, with no pipe.
+Every gstack skill starts with a command in its Preamble (`gstack-skill-start`) that sets up the session: whether it runs unattended, questions, consent, upgrade checks. In OpenClaw and Hermes, agents read gstack's skills but almost never run that command (1 start in 29 chances in harness tests). The start hook is a small `gstack-start` plugin that puts one note of about 210 characters on every user turn, telling the agent to run that command first, exactly as written, with no pipe.
 
 It is on by default (gstack-evals#369: a line on the prompt naming a skill got Opus 5.5 to load it in 58 of 60 sessions, where a skill relying on its description loaded in 0 of 60). Turning it on changes the harness's own settings:
 
@@ -132,7 +132,7 @@ It is on by default (gstack-evals#369: a line on the prompt naming a skill got O
 
 **Turn it off.** `gstack-harness register openclaw --no-start-hook` (or `hermes`), which that registration keeps, or `gstack-config set harness_start_hook off` followed by `./setup`, which every registration keeps. Either turns the plugin off through the harness's CLI and removes its folder. You can also switch it off in the harness (`openclaw config set plugins.entries.gstack-start.enabled false`, `hermes plugins disable gstack-start`); gstack then leaves it off and never turns it back on unless you pass `--start-hook` again. `gstack-harness unregister` and `gstack-uninstall` remove it with the rest (Hermes only disables it when its folder holds an edited file or a kept `.edited-*` copy, so your edit survives), and print the harness command to run when the harness CLI is not on `PATH`. In a profile with no harness config yet (no `openclaw.json` or `config.yaml`), the hook was never turned on, so turning it off or unregistering runs no harness command and leaves the config alone.
 
-**What it costs.** The note is about 50 tokens and lands on every user turn, and each copy stays in the session's history, so a long session pays more (mostly cache reads). HARN-18's panel measures the added cost per trial. OpenClaw also logs that it cannot verify where the plugin came from, because gstack writes it instead of installing it from npm or ClawHub.
+**What it costs.** The note is about 50 tokens and lands on every user turn, and each copy stays in the session's history, so a long session pays more (mostly cache reads). The harness evaluation panel measures the added cost per trial. OpenClaw also logs that it cannot verify where the plugin came from, because gstack writes it instead of installing it from npm or ClawHub.
 
 **One owner.** A `gstack-start` folder this registration did not write stops the hook (`HARNESS_HOOK_OWNED_ELSEWHERE`): turn it off from the gstack install that wrote it, or move it aside.
 
@@ -197,7 +197,12 @@ writes only `~/.gemini/antigravity-cli/skills/gstack*`: Gemini CLI's
 `~/.gemini/skills` and settings are never touched, and `--host auto` selects
 Antigravity only when `agy` is on `PATH` or `~/.gemini/antigravity-cli` exists,
 never for a Gemini-CLI-only `~/.gemini`. The Antigravity 2.0 app and IDE read
-`~/.gemini/config/skills`, which this host does not install.
+`~/.gemini/config/skills`, which this host does not install. Antigravity's
+`read_file` returns at most 800 lines or 45 KiB per call (the rendered glossary
+tells the agent to read remaining ranges on longer skills), and all active
+skills share a 20,000-token customization budget with subagents, workflows, and
+MCP tools (evicting the largest descriptions first when exceeded), so prefer the
+default Core-10 install plus targeted `--pack` additions over `--pack full`.
 
 Gemini CLI loads gstack skills itself when a task matches (`activate_skill`,
 after you approve); ask for `gstack-office-hours`, or list them with
@@ -223,8 +228,8 @@ digest's first line shows its gstack version; re-copy it after upgrading.
 
 For Codex, setup reads the top-level `model` from
 `${CODEX_HOME:-~/.codex}/config.toml` and generates the matching behavioral
-profile, falling back to `gpt-6.2-astra` when no usable model is configured.
-The current OpenAI tiers are `gpt-6.2-astra` (frontier), `gpt-6.2-sol` (smart, the
+profile, falling back to `gpt-6.3-astra` when no usable model is configured.
+The current OpenAI tiers are `gpt-6.3-astra` (frontier), `gpt-6.2-sol` (smart, the
 default eval tier) and `gpt-6-luna` (lowest cost). Every GPT-6 Astra release gets
 the Astra profile; `gpt-6.2-sol` and `gpt-6-luna` get the generic GPT profile. Only `gpt-5.6-sol` receives the
 bounded-scope instructions that finish the requested lake without expanding into
@@ -247,7 +252,7 @@ once you trust them at its startup prompt or in `/hooks`: see
 [Codex hooks](skill-routing-and-contracts.md#codex).
 
 **Plan-review and implementation tiers.** Plan workflows use an independent
-`frontier` reviewer: Fable 5.2 from Codex, or GPT-6.2 Astra from Claude Code.
+`frontier` reviewer: Fable 5.2 from Codex, or GPT-6.3 Astra from Claude Code.
 Implementation handoffs recommend the `smart` tier: Opus 5.5 or GPT-6.2 Sol.
 Choose a different tier, pin either provider's model, or use `host` mode to
 preserve native model settings. The read-only `gstack-models` command explains
@@ -261,7 +266,7 @@ models. See [model policy: setup, overrides and freshness](model-policy.md).
 order: a model you name for that request, then `GSTACK_CODEX_MODEL`, then
 `model` in your Codex `config.toml` (for native `codex review`, `review_model`
 first; a custom `CODEX_HOME` is honored), and only then gstack's default,
-`gpt-6.2-astra`. Before spending anything, it prints the choice and where it came
+`gpt-6.3-astra`. Before spending anything, it prints the choice and where it came
 from, for example `CODEX_MODEL: gpt-5.6-terra (exec; source: ~/.codex/config.toml model)`.
 If your choice is invalid or your account cannot use it, gstack stops with a
 repair message and reports the outside review as unavailable. It never silently
@@ -306,9 +311,12 @@ with Codex's built-in `$imagegen` skill instead, so it needs no
 
 With no OpenAI key, `$D` uses Google's Gemini instead, so people without an
 OpenAI key (or with an OpenAI organization that hasn't passed ID verification)
-get real mockups instead of wireframes. A Gemini key from
-[Google AI Studio](https://aistudio.google.com/apikey) is free to create:
-`export GEMINI_API_KEY=...` or `$D setup --provider gemini`.
+get real mockups instead of wireframes. A key from
+[Google AI Studio](https://aistudio.google.com/apikey) costs nothing to create,
+but Gemini image models have no free tier
+([pricing](https://ai.google.dev/gemini-api/docs/pricing)), so turn on billing
+for the key's project first: `export GEMINI_API_KEY=...` or
+`$D setup --provider gemini`.
 
 | | OpenAI | Gemini |
 |---|---|---|

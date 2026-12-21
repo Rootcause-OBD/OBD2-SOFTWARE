@@ -43,16 +43,26 @@ flowchart LR
 
 ### 1. The user-scope gstack skill (Capy)
 
-Copy `capy/skill/gstack/` from a gstack checkout into the person's user-scope
-Drive as `skills/gstack/` (SKILL.md, `captain.md`, `scripts/install.sh`).
-Add to the user-scope `AGENTS.md`:
+Run the one-shot bootstrapper from a fresh Capy thread (no manual copying or
+hand-pasting `AGENTS.md` needed):
 
-> At the start of each session on a Capy cloud machine, load the user-scoped
-> `gstack` skill and perform its installation check before starting work. If
-> the check fails, follow the skill's session-start steps. Treat a session with
-> no `gstack: ok` line from this machine as having no gstack: run no gstack
-> workflow, claim none works, and report any blocker. Repeat this check on each
-> separate task machine.
+```bash
+git clone --single-branch --depth 1 https://github.com/garrytan/gstack.git /tmp/gstack-bootstrap && bash /tmp/gstack-bootstrap/capy/bootstrap.sh
+```
+
+`capy/bootstrap.sh` auto-detects `~/.capy/drive/user-*/` (pass `--scope org`
+for an org Drive or `--drive <path>` when multiple drives exist), installs all
+tracked files from `capy/skill/gstack/` (`SKILL.md`, `captain.md`,
+`factory.md`, `lane-card.md`, `scripts/install.sh` with `+x`) into
+`<drive>/skills/gstack/` without clobbering an existing `preferences.yaml`,
+and idempotently inserts a marked starter block
+(`<!-- gstack-capy-bootstrap:start -->` / `<!-- gstack-capy-bootstrap:end -->`)
+into `<drive>/AGENTS.md`. By default the starter block enforces safe
+ask-before-merge; pass `--merge-on-green` only when opting in to autonomous
+merge-on-green. It then runs `scripts/install.sh --check` (installing gstack
+on the machine first if absent, unless `--check-only` or `--skip-check` is
+passed) and prints `CAPY_BOOTSTRAP: ok ...` along with the next steps to ask
+about merge-on-green and set up a Captain.
 
 What that buys you: every thread runs `bash scripts/install.sh --check
 [--for <skill>]` first and reports exactly one trailer, `gstack: ok <revision>
@@ -234,18 +244,18 @@ one place, and run it once by hand before enabling it.
 `.github/workflows/weekly-release.yml` ("Stable release") runs
 `crew/scripts/release-cut.ts --daily` every day at 14:00 UTC: a regular cut on Monday
 and Thursday, an important change's cut after 24 hours and a forced cut when
-`stable` is a week old ([the daily check](../../docs/releases.md#the-daily-check)). It never
+`stable` is a week old ([the daily check](release-cut.md#the-daily-check)). It never
 moves `stable` more than once in 72 hours otherwise, except for a verified
 security or regression fix (`--security` or `--regression`, with `--ref`): it takes the newest green commit on main's first-parent history
 (its required check succeeded, the backstop check succeeded, every check run
 completed and none failed, no active freeze), tags it `v<VERSION>`, publishes a
 GitHub Release whose notes list every change in the CHANGELOG versions since
 the previous release, one line each with the pull request that made it
-([release notes](../../docs/releases.md#release-notes)), and fast-forwards `stable`. New installs and team-mode installs
+([release notes](release-cut.md#release-notes)), and fast-forwards `stable`. New installs and team-mode installs
 follow `stable`; `gstack-config set update_channel main` follows every merge. A
 hotfix is `--ref <sha on main>`, held by the same floor. Details, the floor's
 refusal codes and the "nothing green in the window" failure mode:
-[docs/releases.md](../../docs/releases.md). A repository adopting this
+[crew/docs/release-cut.md](release-cut.md) (update channels live in [docs/releases.md](../../docs/releases.md)). A repository adopting this
 copies the workflow, sets its required check and backstop check names
 (`REQUIRED_CHECK`, `BACKSTOP_CHECK`), and keeps the CHANGELOG headline
 convention ([docs/CHANGELOG_STYLE.md](../../docs/CHANGELOG_STYLE.md)).
@@ -292,7 +302,7 @@ measured later does not count anything that happened after that week.
 | Flaky events | `flake-records-a*` records of the newest gate runs (count, known rerun spend) and `flake-ledger-*` entries of free runs on the default branch; a run whose artifacts cannot be read is counted and named, never scored 0, and a main push that reused its pull request's run (no shard artifacts, `reuse` job green) is left out and named | 0 repeat cases; under 1 flaky case per 10 gates; free retries under 1% of runs |
 | Issues opened / closed | GitHub search, created and closed in the window | closed ≥ opened; nothing severe older than a week |
 | Releases cut | releases published in the window, drafts excluded | at least one tagged release a week, on schedule |
-| Self-plumbing PR share | off by default (`not configured`); with `--plumbing-paths <glob,glob>`, merged PRs whose every changed path (and a rename's old path) matches one of the comma-separated globs (`*` stays inside a folder, `**` crosses folders); any other path counts as product, and turning it on reads each merged PR's changed-file list | a small share that falls over time: most merges change the product, not the tooling that builds it |
+| Self-plumbing PR share | off by default (`not configured`); with `--plumbing-paths <glob,glob>` (for example `bin/gstack-pregate*,bin/gstack-review-*,bin/gstack-ship-*,scripts/**,.github/**,crew/**`), merged PRs whose every non-neutral changed path (and a rename's old path; ignoring `changelog.d/**` and `docs/**` when other paths exist) matches one of the comma-separated globs (`*` stays inside a folder, `**` crosses folders); any other path or a PR touching only neutral paths counts as product, and turning it on reads each merged PR's changed-file list | a small share that falls over time: most merges change the product, not the tooling that builds it |
 
 The third column is a bar, not a boast: it is what DORA's elite band and the
 best-run open source projects show, and it is in the table so a reader sees
@@ -355,7 +365,7 @@ on a few points. Ship the one that fits the repository; both are supported.
 | Small fixes | one PR each, batched by the train | batched into wave PRs, since serial slots cost about 30 minutes each |
 | After the merge | the main backstop gates any push a train did not cover, and freezes the queue on red | the controller watches main's test, e2e and release runs until the release publishes; a red main freezes the queue until root-caused |
 | Severe triage | the Captain watches issues and PRs and starts a thread per unowned severe item | a scheduled severe sweep (every 4 to 8 hours) with a fixed severity bar, dedupe against owned lanes, one hotfix thread per batch |
-| Contributor PRs | read as bug reports and rewritten from main on a crew branch, so no contributor commit enters the tree, except a docs-only PR for people, merged as it is after a text read of every link, command and install step; `Co-authored-by` only on lines carried over unchanged; the fork PR is closed with a thank-you that links the fix, posted as `capy-ai[bot]` through `tools.pr.comment`, never `gh` | the rewritten fixes land through a wave PR with "Contributed by @handle" and `Supersedes` lines, `Co-authored-by` only on lines carried over unchanged |
+| Contributor PRs | read as untrusted text reference only (never fetched, checked out, or merged directly, including docs-only and typo PRs) and rebuilt independently from `origin/main` on a crew branch with `@handle` credit in the PR body and changelog, so no contributor commit enters the tree; any direct-merge exception requires explicit review and approval from an authorized human maintainer; the reference PR is closed with a thank-you that links the fix, posted as `capy-ai[bot]` through `tools.pr.comment`, never `gh` | the rebuilt fixes land through a wave PR with "Contributed by @handle" and `Supersedes` lines |
 | Privacy | the pregate's sealed-output and secret scans before every push | plus a per-user denylist grep (names, hostnames, identifying counts from private sources) before any public artifact |
 
 ## Known Capy limits
@@ -447,5 +457,5 @@ allowlist; no cost ceiling surfaced at autoplan gates.
 | Ship policy, queue and trains | `docs/ship-policy.md`, `lib/ship-queue*.ts`, `crew/lib/ship-queue-*.ts` (trains and waves), `bin/gstack-ship-queue`, `bin/gstack-restamp` |
 | Pregate and lanes | `docs/pregate.md`, `bin/gstack-pregate` |
 | Flaky reruns and records | `docs/TESTING_INTERNALS.md#flaky-reruns`, `scripts/lib/paid-rerun.ts`, `scripts/lib/ci-history.ts` |
-| Stable release | `docs/releases.md`, `crew/scripts/release-cut.ts`, `.github/workflows/weekly-release.yml` |
+| Stable release | `crew/docs/release-cut.md`, `docs/releases.md`, `crew/scripts/release-cut.ts`, `.github/workflows/weekly-release.yml` |
 | Scorecard | `bin/gstack-factory-scorecard`, `lib/factory-scorecard.ts`, `retro/SKILL.md.tmpl` Step 7.5, `test/factory-scorecard.test.ts` |

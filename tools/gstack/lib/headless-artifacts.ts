@@ -16,21 +16,23 @@ import * as path from 'node:path';
 import type { ResultCodeName } from './result-codes';
 import type { BoundLaneException } from './test-lane-exception';
 import { withFileLock } from './spend-ledger';
+import { E2E_RECEIPT_SCHEMA } from './e2e-receipt';
 
 export type Severity = 'Critical' | 'High' | 'Medium' | 'Low' | 'Informational';
 export type Disposition = 'open' | 'accepted' | 'partially_accepted' | 'rejected' | 'deferred' | 'fixed';
-export type Voice = 'native' | 'outside';
+export type Voice = 'native' | 'outside' | 'seat-2';
 export type DecisionKind = 'auto' | 'approval' | 'user_challenge';
 export type DecisionStatus = 'pending' | 'approved' | 'overridden' | 'rejected' | 'auto_kept';
 export type TaskStatus = 'pending' | 'ready' | 'blocked_on_dependency' | 'blocked_on_decision' | 'in_progress' | 'done';
 export type VoiceStatus = 'completed' | 'unavailable' | 'disabled' | 'skipped' | 'failed' | 'pending' | 'running';
-export type ResultStatus = 'complete' | 'reviewed' | 'gate_pending' | 'amend_pending' | 'incomplete' | 'interrupted' | 'refused';
+export type ResultStatus = 'complete' | 'reviewed' | 'gate_pending' | 'amend_pending' | 'blocked' | 'incomplete' | 'interrupted' | 'refused';
 export type RunStatus = ResultStatus | 'awaiting_result' | 'running';
 
 export interface FindingRow {
   schema_version: 1; run: string; id: string; phase: string; voice: Voice; severity: Severity; title: string;
   model?: string; file?: string; line?: number; disposition?: Disposition; resolution?: string;
   plan_items?: string[]; native_counterpart?: string | null; source?: string; changes?: 'scope' | 'cost' | 'direction' | 'packaging' | 'ordering';
+  evidence?: { kind?: 'file_line' | 'command' | 'test' | 'diff' | 'none'; ref?: string; quote?: string; verified?: boolean };
 }
 export interface DecisionRow {
   schema_version: 1; run: string; id: string; title: string; options: string[]; recommended: string | null;
@@ -63,7 +65,7 @@ export interface TimingFile {
   session_kind?: string; estimate?: Record<string, number | null>; [extra: string]: unknown;
 }
 export interface VoiceOutcome { status: VoiceStatus; model?: string; provider?: string; output?: string; [extra: string]: unknown }
-export interface RunPhase { snapshot?: string; native?: VoiceOutcome; outside?: VoiceOutcome }
+export interface RunPhase { snapshot?: string; native?: VoiceOutcome; outside?: VoiceOutcome; seats?: Partial<Record<Voice, VoiceOutcome>> }
 export interface RunManifest {
   schema_version: 1; run: string; status: RunStatus; required_phases: string[]; phases: Record<string, RunPhase>;
   artifacts: Record<string, { path: string; sha256: string }>; counts?: Record<string, number>;
@@ -73,7 +75,7 @@ export interface RunManifest {
 export interface PregateCheck {
   id: string; status: 'pass' | 'fail' | 'warn' | 'incomplete' | 'requires-remote' | 'not_installed'; ms?: number; detail?: string;
   // C-pregate (C8): stage, the input identity the check ran against, the fix clause and result code, and per-item lines.
-  stage?: 'preflight' | 'tests'; inputs?: Record<string, string>; fix?: string; code?: string; lines?: string[];
+  stage?: 'preflight' | 'tests'; inputs?: Record<string, string>; fix?: string; code?: string; lines?: string[]; log?: string;
   // Lane D (GSTA-112): a non-pass names its cause; an environment cause carries its kind and evidence.
   cause?: 'diff' | 'environment'; environment?: { kind: string; evidence: string; proof?: 'launch' | 'output' };
   /** `regen`: the touched outputs the generator recreated byte-identically from a deleted copy (what a receipt carry may set aside as generated). */
@@ -98,6 +100,9 @@ export interface PregateFile {
   scratch?: string;
   /** Obligations cleared from runs with failures under an owner's grant (`clear --flaky-exception`). */
   exceptions?: PregateException[];
+  tool_channel?: 'stable' | 'lab';
+  lab_name?: string;
+  tool_sha?: string;
 }
 export interface ShipReceipt {
   schema_version: 1; head: string; base: string; pr?: number; version?: string; gated_tree?: string;
@@ -119,13 +124,18 @@ export interface ShipReceipt {
   // Related open PRs by other authors (Lane D): `supersedes` / `credit` only on the owner's confirmation.
   issues?: { fixes: number[]; refs: number[]; flakes: Array<{ issue: number; run: string }>; related?: Array<{ pr: number; repo?: string; author: string; closes: number[]; supersedes?: boolean; credit?: boolean }> };
   /** Harness lane E: the review loop's counters (gstack-review-scope summary) and the carry record when the receipt followed a head whose product diff was unchanged (gstack-ship-receipt carry). */
-  review_loop?: { passes: number; blocking_found: number; deferred: number; noted?: number; fixed?: number; scope?: string; fix_checks?: number; rounds?: number; scoped?: number; dispatches?: Record<string, number>; est_input_tokens?: number; unrecorded?: number; ledgers_read?: number; unbound?: number };
+  review_loop?: {
+    mode?: 'strict' | 'legacy-unique-proof';
+    proof?: { run: string; head: string; tree: string; merge_base: string; since: string; pass: string; digest: string };
+    passes: number; blocking_found: number; deferred: number; noted?: number; fixed?: number; scope?: string; fix_checks?: number; rounds?: number; scoped?: number; dispatches?: Record<string, number>; est_input_tokens?: number; unrecorded?: number; ledgers_read?: number; unbound?: number;
+  };
   carry?: { from: string; reason: string; product_patch_id: string; changed_paths: string[]; merge_commits: number; range_diff: string; covers: string[]; reruns: string[]; trees?: string[]; ancestry?: 'linear' | 'rewritten' };
   /** The reviewed head's tree and its product patch-id against the base (gstack-ship-receipt write; carry rebinds both): what a carry across rewritten history compares. */
   head_tree?: string; product_patch_id?: string;
   /** The gstack release that wrote the receipt (its VERSION file, never the newer policy-key version it reads policies as), and the review depth the reviewed head needs, recomputed at write (lib/ship-receipt-depth.ts receiptDepthAtHead). */
   gstack_version?: string;
   review_depth?: { depth: 'platform' | 'light' | 'standard' | 'full'; class: 'docs' | 'tests' | 'code' | 'gate'; runtime_lines: number; rules: string; base: string; registry: string | null; gate_scan: { tagged: number | null; head: string }; reasons: string[]; risk?: string[]; mode?: 'lean' | 'panel' | 'platform'; platform_review?: { id: string; head: string; reviewer: string }; declared?: string[]; detected?: string[] };
+  tool_channel?: 'stable' | 'lab'; lab_name?: string; tool_sha?: string;
   /** The open blockers a Review-Finding trailer's fix closed because a later full round read it clean (clearByTrailer, #4597). */
   cleared_by_trailer?: Array<{ id: string; commit: string; review: string }>;
   /** The open blockers a fix with no Review-Finding trailer closed: it changed the finding's file after the finding was raised, and a later full round read it clean (clearByReview, GSKI-1 #4). */
@@ -158,10 +168,9 @@ export interface ShipReceipt {
 export const NO_STOP_CLASSES = ['scoped-fix-check', 'test-timeout-fix', 'pregate-flake-rerun', 'autoplan-regate'] as const;
 export type NoStopClass = typeof NO_STOP_CLASSES[number];
 
-export const RESULT_STATUSES: readonly ResultStatus[] = ['complete', 'reviewed', 'gate_pending', 'amend_pending', 'incomplete', 'interrupted', 'refused'];
-const TERMINAL_RUN: readonly string[] = ['complete', 'reviewed', 'gate_pending', 'amend_pending', 'refused', 'incomplete'];
+export const RESULT_STATUSES: readonly ResultStatus[] = ['complete', 'reviewed', 'gate_pending', 'amend_pending', 'blocked', 'incomplete', 'interrupted', 'refused'];
+const TERMINAL_RUN: readonly string[] = ['complete', 'reviewed', 'gate_pending', 'amend_pending', 'blocked', 'refused', 'incomplete'];
 const TERMINAL_VOICE: readonly string[] = ['completed', 'unavailable', 'disabled', 'skipped', 'failed'];
-const RESOLVED: readonly string[] = ['accepted', 'partially_accepted', 'rejected', 'deferred', 'fixed'];
 
 /** Shared exit table for every workflow command; printed by each bin's --help. */
 export const EXIT = { ok: 0, fail: 1, usage: 2, refused: 3 } as const;
@@ -203,10 +212,11 @@ export const ARTIFACT_SCHEMAS = {
     required: ['schema_version', 'run', 'id', 'phase', 'voice', 'severity', 'title'],
     properties: {
       schema_version: { const: 1 }, run: str, id: { ...str, description: '<run>-<phase>-<voice>-<n>' }, phase: str,
-      voice: { enum: ['native', 'outside'] }, model: str, severity: { enum: ['Critical', 'High', 'Medium', 'Low', 'Informational'] },
+      voice: { enum: ['native', 'outside', 'seat-2'] }, model: str, severity: { enum: ['Critical', 'High', 'Medium', 'Low', 'Informational'] },
       title: str, file: str, line: { type: 'integer' }, disposition: { enum: ['open', 'accepted', 'partially_accepted', 'rejected', 'deferred', 'fixed'] },
       resolution: str, plan_items: strList, native_counterpart: nullableStr, source: str,
       changes: { enum: ['scope', 'cost', 'direction', 'packaging', 'ordering'] },
+      evidence: { type: 'object' },
     },
   },
   decisions: {
@@ -246,7 +256,7 @@ export const ARTIFACT_SCHEMAS = {
     required: ['schema_version', 'run', 'status', 'required_phases', 'phases', 'artifacts'],
     properties: {
       schema_version: { const: 1 }, run: str,
-      status: { enum: ['complete', 'reviewed', 'gate_pending', 'amend_pending', 'incomplete', 'interrupted', 'refused', 'awaiting_result', 'running'] },
+      status: { enum: ['complete', 'reviewed', 'gate_pending', 'amend_pending', 'blocked', 'incomplete', 'interrupted', 'refused', 'awaiting_result', 'running'] },
       base: str, host: str, session_kind: str, required_phases: strList,
       phases: { type: 'object', description: 'phase id → { snapshot, native, outside }', properties: {} },
       counts: { type: 'object', description: 'decisions, decisions_pending, findings, tasks: each must equal the rows in its file' },
@@ -262,11 +272,12 @@ export const ARTIFACT_SCHEMAS = {
     type: 'object', required: ['schema_version', 'tree', 'checks'],
     properties: {
       schema_version: { const: 1 }, run: str, tree: str, stage1_ms: num, stage2_ms: num,
-      checks: { type: 'array', items: { type: 'object', required: ['id', 'status'], properties: { id: str, status: { enum: ['pass', 'fail', 'warn', 'incomplete', 'requires-remote', 'not_installed'] }, ms: num, detail: str, stage: { enum: ['preflight', 'tests'] }, inputs: { type: 'object' }, fix: str, code: str, lines: strList, cause: { enum: ['diff', 'environment'] }, environment: { type: 'object', required: ['kind', 'evidence'], properties: { kind: str, evidence: str } }, proven: strList, from_run: { type: 'object', required: ['receipt', 'files'], properties: { receipt: str, files: strList } } } } },
+      checks: { type: 'array', items: { type: 'object', required: ['id', 'status'], properties: { id: str, status: { enum: ['pass', 'fail', 'warn', 'incomplete', 'requires-remote', 'not_installed'] }, ms: num, detail: str, stage: { enum: ['preflight', 'tests'] }, inputs: { type: 'object' }, fix: str, code: str, lines: strList, log: str, cause: { enum: ['diff', 'environment'] }, environment: { type: 'object', required: ['kind', 'evidence'], properties: { kind: str, evidence: str } }, proven: strList, from_run: { type: 'object', required: ['receipt', 'files'], properties: { receipt: str, files: strList } } } } },
       head: str, base: str, generated_at: str, policy: str, policy_digest: str, policy_user_path: str, registry: str, verdict: str, scratch: str,
       requires_remote: { type: 'array', items: { type: 'object', required: ['lane', 'platform', 'tests', 'receipt'], properties: { lane: str, platform: str, workflow: str, job: str, tests: strList, receipt: nullableStr, cleared_by: str, command: str,
         substitution: { type: 'object', required: ['gated_tree', 'accepted_for', 'policy', 'files'], properties: { gated_tree: str, accepted_for: str, policy: str, files: { type: 'array', items: { type: 'object', required: ['path', 'rule'], properties: { path: str, rule: str } } } } } } } },
       exceptions: { type: 'array', items: { type: 'object', required: ['lane', 'repo', 'pr', 'head', 'tree', 'runs', 'cases', 'grant', 'by', 'words', 'binding'], properties: { lane: str, repo: str, pr: { type: 'integer' }, head: str, tree: str, runs: strList, cases: strList, grant: str, by: str, words: str, binding: str } } },
+      tool_channel: { enum: ['stable', 'lab'] }, lab_name: str, tool_sha: str,
     },
   },
   'ship-receipt': {
@@ -282,7 +293,7 @@ export const ARTIFACT_SCHEMAS = {
       thread: str, tree: { enum: ['same-modulo-stamps', 'changed', 'not-compared'] }, gate_reuse: str, policy: str, queue_mode: str, preregistration: str, history: str,
       pregate: { ...str, description: 'pass|warn|requires-remote cleared … @<tree> from pregate.json, current for this head' }, requires_remote: strList,
       approval: { type: 'object', description: 'approval classes: { source, status: checked|unavailable, classes: [{ class, scope, effects, citation: verified|unverified, approved_by, date, via, binding, evidence }], report_only }' },
-      review_loop: { type: 'object', required: ['passes', 'blocking_found', 'deferred'], properties: { passes: { type: 'integer', minimum: 0 }, blocking_found: { type: 'integer', minimum: 0 }, deferred: { type: 'integer', minimum: 0 }, noted: { type: 'integer', minimum: 0 }, fixed: { type: 'integer', minimum: 0 }, scope: str, fix_checks: { type: 'integer', minimum: 0 }, rounds: { type: 'integer', minimum: 0 }, scoped: { type: 'integer', minimum: 0, description: 'passes that were scoped repeats (GST-2673): a round, not a full round' }, dispatches: { type: 'object', description: 'reviewer dispatches by role' }, est_input_tokens: { type: 'integer', minimum: 0 }, unrecorded: { type: 'integer', minimum: 0 }, ledgers_read: { type: 'integer', minimum: 0 }, unbound: { type: 'integer', minimum: 0, description: 'rows, ledger ids or fix trailers gstack-review-scope summary could not bind (GST-1168)' } } },
+      review_loop: { type: 'object', required: ['passes', 'blocking_found', 'deferred'], properties: { mode: { enum: ['strict', 'legacy-unique-proof'] }, proof: { type: 'object', required: ['run', 'head', 'tree', 'merge_base', 'since', 'pass', 'digest'], properties: { run: str, head: str, tree: str, merge_base: str, since: str, pass: str, digest: str } }, passes: { type: 'integer', minimum: 0 }, blocking_found: { type: 'integer', minimum: 0 }, deferred: { type: 'integer', minimum: 0 }, noted: { type: 'integer', minimum: 0 }, fixed: { type: 'integer', minimum: 0 }, scope: str, fix_checks: { type: 'integer', minimum: 0 }, rounds: { type: 'integer', minimum: 0 }, scoped: { type: 'integer', minimum: 0, description: 'passes that were scoped repeats (GST-2673): a round, not a full round' }, dispatches: { type: 'object', description: 'reviewer dispatches by role' }, est_input_tokens: { type: 'integer', minimum: 0 }, unrecorded: { type: 'integer', minimum: 0 }, ledgers_read: { type: 'integer', minimum: 0 }, unbound: { type: 'integer', minimum: 0, description: 'rows, ledger ids or fix trailers gstack-review-scope summary could not bind (GST-1168)' } } },
       carry: { type: 'object', required: ['from', 'reason', 'product_patch_id'], properties: { from: str, reason: str, product_patch_id: str, changed_paths: strList, merge_commits: { type: 'integer', minimum: 0 }, range_diff: str, covers: strList, reruns: strList, trees: strList, ancestry: { enum: ['linear', 'rewritten'] } } },
       head_tree: str, product_patch_id: str, gstack_version: str,
       base_red: { type: 'object', required: ['cases', 'files', 'base', 'lane', 'expires_at'], properties: { cases: strList, files: strList, base: str, lane: str, expires_at: str } },
@@ -293,6 +304,7 @@ export const ARTIFACT_SCHEMAS = {
       review_exclude_fallback: { type: 'object', required: ['source', 'errors'], properties: { source: str, errors: strList } },
       docs_audit_read: { type: 'object', required: ['paths', 'reviewer', 'packet_sha256'], properties: { paths: strList, reviewer: str, packet_sha256: str } },
       outside_voice: { type: 'object', required: ['status', 'provider', 'model', 'family'], properties: { status: { enum: ['completed', 'unavailable', 'skipped'] }, provider: str, model: str, family: str, native_family: str, reason: str } },
+      tool_channel: { enum: ['stable', 'lab'] }, lab_name: str, tool_sha: str,
       // Legacy (GST-3562 part 4): receipts written before fix-check and round grants were removed may carry these; nothing reads them.
       review_loop_exception: { type: 'object' }, review_round_grants: { type: 'array' }, cleared_by_grant: { type: 'object' },
       cleared_by_trailer: { type: 'array', items: { type: 'object', required: ['id', 'commit', 'review'], properties: { id: str, commit: str, review: str } } },
@@ -305,12 +317,13 @@ export const ARTIFACT_SCHEMAS = {
       issues: { type: 'object', properties: { fixes: { type: 'array', items: { type: 'integer' } }, refs: { type: 'array', items: { type: 'integer' } }, flakes: { type: 'array', items: { type: 'object', required: ['issue', 'run'], properties: { issue: { type: 'integer' }, run: str } } }, related: { type: 'array', items: { type: 'object', required: ['pr', 'author', 'closes'], properties: { pr: { type: 'integer' }, repo: str, author: str, closes: { type: 'array', items: { type: 'integer' } }, supersedes: { type: 'boolean' }, credit: { type: 'boolean' } } } } } },
     },
   },
+  'e2e-receipt': E2E_RECEIPT_SCHEMA,
 } as const satisfies Record<string, Schema>;
 
 export type ArtifactName = keyof typeof ARTIFACT_SCHEMAS;
 export const ARTIFACT_NAMES = Object.keys(ARTIFACT_SCHEMAS) as ArtifactName[];
 export const SCHEMA_VERSIONS: Record<ArtifactName, number> = {
-  findings: 1, decisions: 1, tasks: 2, timing: 1, run: 1, pregate: 1, 'ship-receipt': 1,
+  findings: 1, decisions: 1, tasks: 2, timing: 1, run: 1, pregate: 1, 'ship-receipt': 1, 'e2e-receipt': 1,
 };
 
 /** JSON Schema document for one artifact, as `gstack-artifact schema <name>` prints it. */
@@ -455,12 +468,16 @@ function checkPhases(m: RunManifest, out: ValidationError[]): void {
     out.push({ code: 'ARTIFACT_RUN_INTERRUPTED', path: 'run.json.status', message: `status ${m.status} is not terminal` });
   }
   // A run stopped by its budget (status incomplete with a stop object) records the phases it never reached as such, not as missing.
-  const stopped = m.status === 'incomplete' && !!(m as { stop?: unknown }).stop;
+  const stopped = (m.status === 'incomplete' || m.status === 'blocked') && !!(m as { stop?: unknown }).stop;
   for (const phase of m.required_phases ?? []) {
     const p = m.phases?.[phase];
     if (!p) { if (!stopped) out.push({ code: 'ARTIFACT_REVIEWER_MISSING', path: `run.json.phases.${phase}`, message: 'required phase absent' }); continue; }
-    for (const voice of ['native', 'outside'] as const) {
-      const v = p[voice];
+    const voices: Array<[string, VoiceOutcome | undefined]> = [
+      ['native', p.native],
+      ['outside', p.outside],
+      ...Object.entries(p.seats ?? {}).filter(([k]) => k !== 'native' && k !== 'outside'),
+    ];
+    for (const [voice, v] of voices) {
       if (!v || typeof v !== 'object') { out.push({ code: 'ARTIFACT_REVIEWER_MISSING', path: `run.json.phases.${phase}.${voice}`, message: 'voice has no outcome' }); continue; }
       checkSchema(v, voiceOutcome, `.phases.${phase}.${voice}`, out, 'run.json');
       if (['pending', 'running'].includes(String(v.status))) {
@@ -569,7 +586,11 @@ export function validateRun(runJson: string): ValidationResult {
 
 /** Voices bound from a hand-run record on the parent's attestation rather than a reviewer receipt. */
 function countAttested(m: RunManifest): number {
-  return (m.required_phases ?? []).reduce((n, p) => n + (['native', 'outside'] as const).filter(v => m.phases?.[p]?.[v]?.receipt === 'attested').length, 0);
+  return (m.required_phases ?? []).reduce((n, p) => {
+    const ph = m.phases?.[p];
+    const extras = Object.entries(ph?.seats ?? {}).filter(([k]) => k !== 'native' && k !== 'outside').map(([, v]) => v);
+    return n + [ph?.native, ph?.outside, ...extras].filter(v => v?.receipt === 'attested').length;
+  }, 0);
 }
 
 /** A complete run has no pending approval at its last gate revision and no pending plan amendment. */
@@ -604,35 +625,9 @@ export function validateFile(file: string, name: ArtifactName, run?: string): Va
 
 // ---------------------------------------------------------------------------
 // Derivations shared with the review log (B7) and the final report (B12)
+// Owned canonically by lib/review-finding-state.ts and re-exported here.
 // ---------------------------------------------------------------------------
-export interface DerivedReviewStatus {
-  status: 'clean' | 'issues_open'; unresolved: number; issues_found: number; critical_gaps: number;
-  findings_total: number; findings_open: number; findings_resolved: number;
-}
-export function isOpenFinding(row: Record<string, unknown>): boolean {
-  if (row.action === 'open') return true;
-  if (typeof row.disposition === 'string') return !RESOLVED.includes(row.disposition);
-  if (typeof row.status === 'string') return !['resolved', 'fixed', 'closed'].includes(row.status);
-  return isOpenByAction(row);
-}
-/** A finding's `action` alone: fixed and auto-fixed resolve it; deferred and noted resolve only one marked `blocking: false` that is not CRITICAL (review policy's floor). */
-export function isOpenByAction(row: Record<string, unknown>): boolean {
-  if (row.action === 'fixed' || row.action === 'auto-fixed') return false;
-  if (row.action === 'deferred' || row.action === 'noted') return row.blocking !== false || isCriticalFinding(row);
-  return true;
-}
-export function isCriticalFinding(row: Record<string, unknown>): boolean {
-  return typeof row.severity === 'string' && row.severity.toLowerCase() === 'critical';
-}
-/** `clean` only when no finding is open; counts are over the whole file. */
-export function deriveReviewStatus(rows: Record<string, unknown>[]): DerivedReviewStatus {
-  const open = rows.filter(isOpenFinding);
-  return {
-    status: open.length === 0 ? 'clean' : 'issues_open',
-    unresolved: open.length, issues_found: rows.length, critical_gaps: open.filter(isCriticalFinding).length,
-    findings_total: rows.length, findings_open: open.length, findings_resolved: rows.length - open.length,
-  };
-}
+export { deriveReviewStatus, isCriticalFinding, isOpenByAction, isOpenFinding, type DerivedReviewStatus } from './review-finding-state';
 
 const URGENT_HEADING = '## URGENT, outside this plan';
 /** Fixed first block of the final report and plan.md: security or data-loss findings the plan does not own. */
