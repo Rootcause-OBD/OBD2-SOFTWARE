@@ -66,6 +66,10 @@ test('Linux terminal starter is wired to the private workspace backend', async (
  assert.match(workspace, /cargo/);
  assert.match(workspace, /nodejs\.org/);
  assert.match(workspace, /\/home\/jarvis\/\.cargo/);
+ assert.match(workspace, /CARGO_HOME=\/usr\/local\/cargo/);
+ assert.match(workspace, /export PATH="\/usr\/local\/bin:\/usr\/bin:\/bin"/);
+ assert.match(workspace, /PATH=\/usr\/local\/bin:\/usr\/bin:\/bin/);
+ assert.doesNotMatch(workspace, /export PATH="\/home\/jarvis\/\.cargo\/bin/);
  assert.match(workspace, /-o "\/tmp\/node-\$\{NODE_VERSION\}-linux-/);
  assert.doesNotMatch(workspace, /\/tmp\/node\.tar\.xz/);
  assert.match(worker, /namedTask:kind==='command'&&!explicitShell/);
