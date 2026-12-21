@@ -73,6 +73,12 @@ test('Linux terminal starter is wired to the private workspace backend', async (
  assert.match(workspace, /cargo --version >\/dev\/null/);
  assert.match(workspace, /test -L "\$home"/);
  assert.match(workspace, /chown -R --no-dereference/);
+ assert.match(workspace, /chown --no-dereference jarvis:jarvis/);
+ assert.match(workspace, /mkdir -m 0700/);
+ assert.match(workspace, /kill_uid_10000/);
+ assert.match(workspace, /test "\$uid" = 10000/);
+ assert.doesNotMatch(workspace, /install -d -o jarvis -g jarvis "\$home"/);
+ assert.doesNotMatch(workspace, /install -d -o jarvis -g jarvis \/home\/jarvis\/\.rustup/);
  assert.match(workspace, /test ! -L \/home\/jarvis\/\.cargo/);
  assert.doesNotMatch(workspace, /settings\.toml/);
  assert.match(workspace, /-o "\/tmp\/node-\$\{NODE_VERSION\}-linux-/);

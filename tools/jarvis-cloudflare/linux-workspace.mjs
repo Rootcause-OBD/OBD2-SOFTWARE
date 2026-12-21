@@ -21,9 +21,41 @@ export DEBIAN_FRONTEND=noninteractive
 export PATH="/usr/local/bin:/usr/bin:/bin"
 export CARGO_HOME=/usr/local/cargo
 export RUSTUP_HOME=/usr/local/rustup
+# A timed-out terminal command can leave a uid 10000 process behind via setsid.
+# Stop those processes before root touches paths that user can replace with a symlink.
+kill_uid_10000() {
+  local attempt status uid pid found
+  for attempt in 1 2 3 4 5 6 7 8; do
+    found=0
+    for status in /proc/[0-9]*/status; do
+      test -r "$status" || continue
+      uid=$(awk '/^Uid:/{print $2; exit}' "$status" 2>/dev/null || true)
+      test "$uid" = 10000 || continue
+      pid=\${status#/proc/}
+      pid=\${pid%/status}
+      kill -KILL "$pid" 2>/dev/null || true
+      found=1
+    done
+    test "$found" = 0 && return 0
+    sleep 0.05
+  done
+  echo "uid 10000 processes are still running" >&2
+  return 1
+}
+ensure_user_home() {
+  home=$1
+  if test -L "$home" || { test -e "$home" && ! test -d "$home"; }; then rm -rf "$home"; fi
+  if ! test -d "$home" || test -L "$home"; then
+    rm -rf "$home"
+    mkdir -m 0700 "$home"
+  fi
+  test ! -L "$home" && test -d "$home"
+  chown --no-dereference jarvis:jarvis "$home"
+}
 apt-get update -qq >/tmp/apt-init.log 2>&1
 apt-get install -y -qq --no-install-recommends git ca-certificates curl xz-utils unzip ripgrep python3 python3-venv python3-pip just build-essential >/tmp/apt-install.log 2>&1
 id jarvis >/dev/null 2>&1 || useradd -m -u 10000 -s /bin/bash jarvis
+kill_uid_10000
 install -d -o jarvis -g jarvis /workspace
 if test -f /etc/cloudflare/certs/cloudflare-containers-ca.crt; then
   cp /etc/cloudflare/certs/cloudflare-containers-ca.crt /usr/local/share/ca-certificates/cloudflare-containers.crt
@@ -61,14 +93,14 @@ for t in cargo rustc rustup rustfmt; do
   ln -sfn "/usr/local/cargo/bin/$t" "/usr/local/bin/$t"
 done
 chmod -R a+rX,go-w /usr/local/cargo /usr/local/rustup
+kill_uid_10000
 for home in /home/jarvis/.cargo /home/jarvis/.rustup; do
-  if test -L "$home" || { test -e "$home" && ! test -d "$home"; }; then rm -rf "$home"; fi
-  install -d -o jarvis -g jarvis "$home"
-  test ! -L "$home" && test -d "$home"
+  ensure_user_home "$home"
 done
 if ! su -s /bin/sh jarvis -c 'export HOME=/home/jarvis PATH=/usr/local/bin:/usr/bin:/bin CARGO_HOME=/home/jarvis/.cargo RUSTUP_HOME=/home/jarvis/.rustup; cargo --version >/dev/null'; then
+  kill_uid_10000
   rm -rf /home/jarvis/.rustup
-  install -d -o jarvis -g jarvis /home/jarvis/.rustup
+  mkdir -m 0700 /home/jarvis/.rustup
   test ! -L /home/jarvis/.rustup && test -d /home/jarvis/.rustup
   cp -a /usr/local/rustup/. /home/jarvis/.rustup/
   chown -R --no-dereference jarvis:jarvis /home/jarvis/.rustup
