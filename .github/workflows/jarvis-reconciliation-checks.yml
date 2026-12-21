@@ -36,5 +36,7 @@ jobs:
         run: bash tools/jarvis-cloudflare/scripts/check-no-stubs.sh
       - name: Pack browser assets from source
         run: node tools/jarvis-cloudflare/build-assets.mjs
+      - name: Fail if packed assets drifted from source
+        run: git diff --exit-code -- tools/jarvis-cloudflare/assets.mjs
       - name: Run synthetic project regressions
         run: node --test tools/jarvis-cloudflare/tests/*.test.mjs

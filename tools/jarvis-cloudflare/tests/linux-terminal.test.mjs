@@ -1,12 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
-import {linuxChat,taskCommand,linuxStatusRequest,linuxPublishRequest,linuxAgentRequest,linuxCommandRequest,terminalCheckTask} from '../linux-terminal.mjs';
+import {linuxChat,taskCommand,linuxStatusRequest,linuxPublishRequest,linuxAgentRequest,linuxCommandRequest,terminalCheckTask,requiredTaskBins} from '../linux-terminal.mjs';
 const policy={mode:'autonomous',paused:0};
 function service(results=[]){let calls=[];return {calls,env:{LINUX_TERMINAL:{status:async()=>({running:false,repo:'Rootcause-OBD/OBD2-SOFTWARE',root:'/workspace/OBD2-SOFTWARE',checkpoint:{savedAt:'2026-12-20'}}),execute:async input=>{calls.push(input);return results.shift()||{ok:true,exitCode:0,stdout:'done',stderr:'',checkpoint:{saved:true}};}}}};}
 test('explicit terminal requests and named test commands are routed without a runner',async()=>{
- const {env,calls}=service();assert(linuxStatusRequest('/terminal status'));assert(linuxPublishRequest('/terminal publish'));assert.equal(linuxAgentRequest('/terminal-agent fix tests'),'fix tests');assert.equal(linuxCommandRequest('/terminal git status'),'git status');
+ const {env,calls}=service();assert(linuxStatusRequest('/terminal status'));assert(linuxPublishRequest('/terminal publish'));assert.equal(linuxAgentRequest('/terminal-agent fix tests'),'fix tests');assert.equal(linuxAgentRequest('/agent Add a project feature and test it'),undefined);assert.equal(linuxCommandRequest('/terminal git status'),'git status');
  assert.equal(terminalCheckTask('run web tests'),'web-test');
+ assert.deepEqual(requiredTaskBins(taskCommand('web-test')),['pnpm']);
  assert.match(taskCommand('api-test tests/test_billing.py'),/pytest/);
  assert.throws(()=>taskCommand('git status; whoami'),/Unknown task/);
  const r=await linuxChat(env,{kind:'command',command:'git status',policy});assert.match(r.reply,/Linux exit code: 0/);assert.equal(calls.length,1);assert.equal(calls[0].command,'git status');assert.match(calls[0].requestId,/^[a-f0-9-]{36}$/);
@@ -53,8 +54,24 @@ test('Linux terminal starter is wired to the private workspace backend', async (
  const app = await readFile(new URL('../ui/app.js', import.meta.url), 'utf8');
  const worker = await readFile(new URL('../worker.mjs', import.meta.url), 'utf8');
  const wrangler = await readFile(new URL('../wrangler.toml', import.meta.url), 'utf8');
+ const workspace = await readFile(new URL('../linux-workspace.mjs', import.meta.url), 'utf8');
  assert.match(app, /Linux terminal/);
  assert.match(app, /\/terminal status/);
  assert.match(worker, /linuxChat/);
+ assert.match(worker, /namedResume/);
  assert.match(wrangler, /binding = "LINUX_TERMINAL"/);
+ assert.match(workspace, /pnpm/);
+ assert.match(workspace, /just/);
+ assert.match(workspace, /\buv\b/);
+ assert.match(workspace, /cargo/);
+ assert.match(workspace, /nodejs\.org/);
+});
+
+test('named Linux tasks fail closed when required tools are missing', async () => {
+ const calls=[];
+ const env={LINUX_TERMINAL:{execute:async input=>{calls.push(input);return {ok:true,exitCode:0,stdout:'MISSING:pnpm\n',stderr:'',checkpoint:{saved:true}};}}};
+ const r=await linuxChat(env,{kind:'command',command:taskCommand('web-test'),policy});
+ assert.match(r.reply,/missing pnpm/);
+ assert.match(r.reply,/No GitHub Actions fallback/);
+ assert.equal(calls.length,1);
 });

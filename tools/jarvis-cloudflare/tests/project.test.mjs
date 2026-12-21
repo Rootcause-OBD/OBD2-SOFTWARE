@@ -624,10 +624,35 @@ test('agent slash command is handled directly without a runner job, and stays in
   const {env,db}=await environment(t);
   github(t,()=>({content:[{type:'text',text:'Looked at the project and here is what I would change.'}]}));
   const result=await(await route(request('/agent Add a project feature and test it'),env)).json();
-  assert.ok(result.reply);
+  assert.match(result.reply,/Looked at the project/);
+  assert.doesNotMatch(result.reply,/Linux workspace is not connected|Linux exit code|Nothing was pushed/);
   assert.equal(db.prepare('SELECT count(*) AS n FROM code_jobs').get().n,0,'no runner job queued for an agent request');
   assert.ok(menuEntries().some(e=>e.prefix==='/agent '));
   assert.equal(gstackRequest('/code inspect this project').skill,'gstack');
+});
+
+test('slash /agent stays on gstack when the Linux workspace is bound',async t=>{
+  const {env,db}=await environment(t);
+  const calls=[];
+  env.LINUX_TERMINAL={execute:async input=>{calls.push(input);return {exitCode:0,stdout:'linux proof',checkpoint:{saved:true}}},status:async()=>({running:true,repo:'Rootcause',root:'/workspace/OBD2-SOFTWARE',checkpoint:{savedAt:'2026-12-20'}})};
+  github(t,()=>({content:[{type:'text',text:'Looked at the project and here is what I would change.'}]}));
+  const result=await(await route(request('/agent Add a project feature and test it'),env)).json();
+  assert.match(result.reply,/Looked at the project/);
+  assert.equal(calls.length,0);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM code_jobs').get().n,0);
+});
+
+test('paused gstack answers resume instead of running Linux checks',async t=>{
+  const {env,db}=await environment(t);
+  const job=await queueJob(env,{title:'gstack review',kind:'gstack',profile:'gstack',base_sha:SHA,edits:[{skill:'review',message:'Inspect authentication',thread:'legacy'}]});
+  db.prepare("UPDATE code_jobs SET status='needs_input' WHERE id=?").run(job.id);
+  db.prepare("UPDATE gstack_runs SET status='needs_input' WHERE id=?").run(job.id);
+  const calls=[];
+  env.LINUX_TERMINAL={execute:async input=>{calls.push(input);return {exitCode:0,stdout:'linux proof',checkpoint:{saved:true}}},status:async()=>({running:true})};
+  const resumed=await(await route(request('Continue review: run the tests'),env)).json();
+  assert.match(resumed.reply,/checkpoint is from the runner.*Nothing was queued or changed/);
+  assert.equal(calls.length,0);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM code_jobs').get().n,1);
 });
 
 test('project search excludes secrets and exact edits reject ambiguous matches and traversal',async t=>{

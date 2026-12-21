@@ -3,7 +3,9 @@
 The `jarvis-linux-workspace` Worker exposes a private service entrypoint
 `TerminalService` only. The JARVIS HQ Worker binds it as `LINUX_TERMINAL`.
 There is no public shell or VPS. The isolated Debian checkout starts at
-`/workspace/OBD2-SOFTWARE`, with Git, Node, Python and Bun. The terminal
+`/workspace/OBD2-SOFTWARE`, with Git, Node 22+, pnpm, just, uv, cargo, Python and Bun.
+Named tasks that need those binaries fail closed if a tool is missing; they do
+not fall back to GitHub Actions. The terminal
 uses a dedicated non-root user, outbound package/repository allowlist,
 per-command deadline and durable filesystem snapshots. The runtime TLS CA must
 be refreshed at every container start, including snapshot restoration.
@@ -17,6 +19,7 @@ Project Shell and Code Patch are enabled. Use:
 - `/terminal git status --short` — run a direct shell command.
 - `run task: jarvis-test` — run a predefined task inside Linux.
 - `/terminal-agent fix the failing test` — bounded model-driven inspect/edit/test loop.
+- `/agent` remains the gstack coding agent. Linux coding uses `/terminal-agent`.
 - `/terminal backup` — export supported exact UTF-8 source changes into durable
   request storage; if a private R2 binding named LINUX_BACKUPS exists, also
   store a versioned object. Snapshots alone have a finite retention period.
@@ -34,10 +37,14 @@ reviewed changes or a future bulk-publishing implementation.
 
 This source is the Linux workspace bundle production HQ already serves. Land it
 on `main` before any production deploy. Do not deploy a tree that lacks
-`LINUX_TERMINAL` over the live Worker. After merge, deploy only through
-`.github/workflows/deploy-jarvis-rootcause.yml` and confirm live public assets
-with `scripts/check-live-assets.sh`. Test in an isolated staging environment
-first; do not attach Workspace 002 or production secrets to staging. Test with
+`LINUX_TERMINAL` over the live Worker. After merge, deploy HQ only through
+`.github/workflows/deploy-jarvis-rootcause.yml`. That workflow packs
+`assets.mjs` from `ui/` and fails if the packed module drifted. Confirm live
+public assets with `scripts/check-live-assets.sh`. Toolchain changes in
+`linux-workspace.mjs` apply only after the private `jarvis-linux-workspace`
+Worker is redeployed; this HQ workflow does not deploy that Worker. Test in an
+isolated staging environment first; do not attach Workspace 002 or production
+secrets to staging. Test with
 `node --test tools/jarvis-cloudflare/tests/linux-terminal.test.mjs tools/jarvis-cloudflare/tests/project.test.mjs`.
 For an offline terminal, report the failure; do not dispatch a runner fallback
 when LINUX_TERMINAL is configured.

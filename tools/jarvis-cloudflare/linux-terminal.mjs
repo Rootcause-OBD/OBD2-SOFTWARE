@@ -10,7 +10,7 @@ const MAX_STEPS = 5;
 export const linuxStatusRequest = text => /^\s*(?:\/terminal\s+status|terminal status|linux terminal status)\s*$/i.test(text);
 export const linuxPublishRequest = text => /^\s*(?:\/terminal\s+publish|publish terminal changes)\s*$/i.test(text);
 export const linuxBackupRequest = text => /^\s*(?:\/terminal\s+backup|backup terminal changes)\s*$/i.test(text);
-export const linuxAgentRequest = text => text.match(/^\s*\/(?:terminal-agent|agent)\s+([\s\S]+)$/i)?.[1];
+export const linuxAgentRequest = text => text.match(/^\s*\/terminal-agent\s+([\s\S]+)$/i)?.[1];
 export const linuxCommandRequest = text => text.match(/^\s*\/terminal\s+([\s\S]+)$/i)?.[1];
 export function taskCommand(input) {
   return parseTask(input).steps.map(([cmd,args,cwd]) =>
@@ -24,6 +24,9 @@ export function terminalCheckTask(text) {
   if (/\b(rust|cargo|daemon)\b/i.test(text)) return 'cargo-test';
   if (/\b(jarvis|self.check|smoke)\b/i.test(text)) return 'jarvis-test';
   return /build/i.test(text)?'build':'test';
+}
+export function requiredTaskBins(command) {
+  return ['pnpm','just','uv','cargo','node'].filter(bin => command.includes("'"+bin+"'") || new RegExp('\\b'+bin+'\\b').test(command));
 }
 function report(result) {
   const status = result?.checkpoint?.saved === true ? 'Workspace checkpoint saved.' : 'Workspace checkpoint not confirmed.';
@@ -108,6 +111,14 @@ export async function linuxChat(env,{kind,command,request,policy,model,propose,s
   requireMode(policy);
   if(kind==='command'){
     status('Executing in the private Linux workspace…');
+    const bins=requiredTaskBins(command);
+    if(bins.length){
+      const probe=await execute(env,'for t in '+bins.join(' ')+'; do command -v "$t" >/dev/null 2>&1 || printf "MISSING:%s\\n" "$t"; done');
+      const missing=[...String(probe.stdout||'').matchAll(/MISSING:(\S+)/g)].map(match=>match[1]);
+      if(probe.exitCode!==0||missing.length){
+        return reply('Linux workspace is missing '+(missing.join(', ')||'required tools')+'. Named checks were not run. No GitHub Actions fallback.');
+      }
+    }
     return reply(report(await execute(env,command)));
   }
   if(kind==='publish'||kind==='backup'){

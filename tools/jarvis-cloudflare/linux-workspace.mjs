@@ -1,7 +1,10 @@
 import {DurableObject,WorkerEntrypoint} from "cloudflare:workers";
 const REPO="https://github.com/Rootcause-OBD/OBD2-SOFTWARE.git", ROOT="/workspace/OBD2-SOFTWARE";
-const HOSTS=["github.com","deb.debian.org","security.debian.org","registry.npmjs.org","pypi.org","files.pythonhosted.org","index.crates.io","static.crates.io","crates.io","static.rust-lang.org"];
+const HOSTS=["github.com","deb.debian.org","security.debian.org","registry.npmjs.org","pypi.org","files.pythonhosted.org","index.crates.io","static.crates.io","crates.io","static.rust-lang.org","nodejs.org"];
 const opts={main:"workspace-001",idle:300000};
+const NODE_VERSION="v22.24.0";
+const PNPM_VERSION="10.28.0";
+const RUST_VERSION="1.97.0";
 export class JarvisLinux extends DurableObject {}
 export class BootstrapEgress extends WorkerEntrypoint {
  async fetch(req){
@@ -13,6 +16,59 @@ export class BootstrapEgress extends WorkerEntrypoint {
  }
 }
 const decode=(x)=>new TextDecoder().decode(x);
+const TOOLCHAIN = `set -eu
+export DEBIAN_FRONTEND=noninteractive
+export PATH="/usr/local/cargo/bin:/usr/local/bin:/usr/bin:/bin"
+export CARGO_HOME=/usr/local/cargo
+export RUSTUP_HOME=/usr/local/rustup
+apt-get update -qq >/tmp/apt-init.log 2>&1
+apt-get install -y -qq --no-install-recommends git ca-certificates curl xz-utils unzip ripgrep python3 python3-venv python3-pip just build-essential >/tmp/apt-install.log 2>&1
+id jarvis >/dev/null 2>&1 || useradd -m -u 10000 -s /bin/bash jarvis
+install -d -o jarvis -g jarvis /workspace
+if test -f /etc/cloudflare/certs/cloudflare-containers-ca.crt; then
+  cp /etc/cloudflare/certs/cloudflare-containers-ca.crt /usr/local/share/ca-certificates/cloudflare-containers.crt
+  update-ca-certificates >/dev/null
+fi
+if ! node -e 'process.exit(Number(process.versions.node.split(".")[0])>=22?0:1)' >/dev/null 2>&1; then
+  arch=$(uname -m)
+  case "$arch" in
+    x86_64) node_arch=x64 ;;
+    aarch64|arm64) node_arch=arm64 ;;
+    *) echo "Unsupported architecture: $arch" >&2; exit 1 ;;
+  esac
+  curl -fsSL "https://nodejs.org/dist/${NODE_VERSION}/SHASUMS256.txt" -o /tmp/SHASUMS256.txt
+  curl -fsSL "https://nodejs.org/dist/${NODE_VERSION}/node-${NODE_VERSION}-linux-\${node_arch}.tar.xz" -o /tmp/node.tar.xz
+  grep " node-${NODE_VERSION}-linux-\${node_arch}.tar.xz\$" /tmp/SHASUMS256.txt | sha256sum -c -
+  tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1
+fi
+corepack enable
+corepack prepare pnpm@${PNPM_VERSION} --activate
+if ! command -v uv >/dev/null 2>&1; then
+  python3 -m pip install --break-system-packages uv >/tmp/uv-install.log 2>&1
+fi
+if ! command -v rustup >/dev/null 2>&1; then
+  arch=$(uname -m)
+  case "$arch" in
+    x86_64) rust_arch=x86_64-unknown-linux-gnu ;;
+    aarch64|arm64) rust_arch=aarch64-unknown-linux-gnu ;;
+    *) echo "Unsupported architecture: $arch" >&2; exit 1 ;;
+  esac
+  curl -fsSL "https://static.rust-lang.org/rustup/dist/\${rust_arch}/rustup-init" -o /tmp/rustup-init
+  chmod +x /tmp/rustup-init
+  /tmp/rustup-init -y --default-toolchain ${RUST_VERSION} --profile minimal --component rustfmt
+fi
+if ! command -v bun >/dev/null 2>&1; then
+  npm install -g bun >/tmp/bun-install.log 2>&1
+fi
+git --version
+node --version
+python3 --version
+pnpm --version
+just --version
+uv --version
+cargo --version
+bun --version
+`;
 export class JarvisTerminal extends DurableObject {
  busy=false;
  async start(){
@@ -34,12 +90,20 @@ export class JarvisTerminal extends DurableObject {
   await this.ctx.storage.put("checkpoint",checkpoint);
   return {saved:true,savedAt:checkpoint.savedAt,size:checkpoint.size};
  }
+ async toolsReady(){
+  const r=await this.collect(await this.ctx.container.exec(["bash","-lc","set -eu; export PATH=/usr/local/cargo/bin:/usr/local/bin:/usr/bin:/bin; node -e 'process.exit(Number(process.versions.node.split(\".\")[0])>=22?0:1)'; for t in git python3 pnpm just uv cargo bun; do command -v \"$t\" >/dev/null; done"]));
+  return r.exitCode===0;
+ }
+ async ensureTools(){
+  if(await this.toolsReady())return false;
+  const r=await this.collect(await this.ctx.container.exec(["timeout","600","bash","-lc",TOOLCHAIN]));
+  if(r.exitCode!==0)throw Error("Tool installation failed: "+(r.stderr||r.stdout).slice(-500));
+  return true;
+ }
  async init(){
   const fresh=await this.start();
+  const installed=await this.ensureTools();
   if(fresh){
-   const script="set -eu; export DEBIAN_FRONTEND=noninteractive; apt-get update -qq >/tmp/apt-init.log 2>&1; apt-get install -y -qq --no-install-recommends git ca-certificates ripgrep python3 python3-venv build-essential >/tmp/apt-install.log 2>&1; id jarvis >/dev/null 2>&1 || useradd -m -u 10000 -s /bin/bash jarvis; install -d -o jarvis -g jarvis /workspace; if test -f /etc/cloudflare/certs/cloudflare-containers-ca.crt; then cp /etc/cloudflare/certs/cloudflare-containers-ca.crt /usr/local/share/ca-certificates/cloudflare-containers.crt; update-ca-certificates >/dev/null; fi; git --version; node --version; python3 --version";
-   const r=await this.collect(await this.ctx.container.exec(["timeout","240","bash","-lc",script]));
-   if(r.exitCode!==0)throw Error("Tool installation failed: "+r.stderr.slice(-500));
    const clone=await this.collect(await this.ctx.container.exec(["timeout","180","git","clone","--no-tags",REPO,ROOT],{user:"10000:10000",cwd:"/workspace",env:{HOME:"/home/jarvis",GIT_TERMINAL_PROMPT:"0"}}));
    if(clone.exitCode!==0)throw Error("Clone failed: "+clone.stderr.slice(-500));
    const config=await this.collect(await this.ctx.container.exec(["bash","-lc","set -eu; git config user.name 'JARVIS'; git config user.email 'jarvis@local.invalid'; git switch -c jarvis/workspace-001; git rev-parse HEAD; git ls-files | wc -l"],{user:"10000:10000",cwd:ROOT,env:{HOME:"/home/jarvis"}}));
@@ -47,6 +111,7 @@ export class JarvisTerminal extends DurableObject {
    await this.save();
    return {initialized:true,...config};
   }
+  if(installed)await this.save();
   return {initialized:true,restored:true};
  }
  async status(){const cp=await this.ctx.storage.get("checkpoint");return {running:this.ctx.container?.running??false,checkpoint:cp?{savedAt:cp.savedAt,size:cp.size}:null,repo:REPO,root:ROOT,busy:this.busy}}
@@ -59,7 +124,7 @@ export class JarvisTerminal extends DurableObject {
    if(previous)return previous;
    await this.ctx.storage.put(key,{ok:false,state:"outcome_unknown",message:"Do not retry this request ID blindly"});
    await this.init();
-   const p=await this.ctx.container.exec(["timeout","--kill-after=5s","180s","/bin/bash","-lc",input.command],{user:"10000:10000",cwd:ROOT,env:{HOME:"/home/jarvis",GIT_TERMINAL_PROMPT:"0",TERM:"dumb",PATH:"/home/jarvis/.local/bin:/home/jarvis/.bun/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",NODE_EXTRA_CA_CERTS:"/etc/cloudflare/certs/cloudflare-containers-ca.crt",npm_config_cafile:"/etc/cloudflare/certs/cloudflare-containers-ca.crt",SSL_CERT_FILE:"/etc/cloudflare/certs/cloudflare-containers-ca.crt",GIT_SSL_CAINFO:"/etc/cloudflare/certs/cloudflare-containers-ca.crt"}});
+   const p=await this.ctx.container.exec(["timeout","--kill-after=5s","180s","/bin/bash","-lc",input.command],{user:"10000:10000",cwd:ROOT,env:{HOME:"/home/jarvis",GIT_TERMINAL_PROMPT:"0",TERM:"dumb",PATH:"/usr/local/cargo/bin:/home/jarvis/.local/bin:/home/jarvis/.bun/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",NODE_EXTRA_CA_CERTS:"/etc/cloudflare/certs/cloudflare-containers-ca.crt",npm_config_cafile:"/etc/cloudflare/certs/cloudflare-containers-ca.crt",SSL_CERT_FILE:"/etc/cloudflare/certs/cloudflare-containers-ca.crt",GIT_SSL_CAINFO:"/etc/cloudflare/certs/cloudflare-containers-ca.crt",CARGO_HOME:"/usr/local/cargo",RUSTUP_HOME:"/usr/local/rustup"}});
    const r=await this.collect(p);
    let checkpoint;try{checkpoint=await this.save()}catch(e){checkpoint={saved:false,error:String(e).slice(0,300)}}
    const result={ok:r.exitCode===0&&checkpoint.saved,...r,checkpoint};

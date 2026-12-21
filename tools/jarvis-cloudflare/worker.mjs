@@ -440,7 +440,10 @@ async function chatTurn(env,b,thread,content,attachments,hooks={},userMessage=nu
   // RootCause's private service binding replaces routine runner jobs. Keep the
   // legacy path for historical installations that have not connected Linux.
   // Once connected, terminal errors never fall back to GitHub Actions.
-  if(!b.connection&&!attachments.length){
+  // Paused gstack answers such as "Continue review: run the tests" must resume
+  // the saved workflow instead of matching the Linux check heuristic.
+  const namedResume=!b.connection&&!auditOnly?namedGstackResume(content):null;
+  if(!b.connection&&!attachments.length&&!namedResume){
    const explicitAgent=linuxAgentRequest(content),explicitShell=linuxCommandRequest(content);
    const statusOnly=linuxStatusRequest(content),publish=linuxPublishRequest(content),backup=linuxBackupRequest(content);
    const directTask=env.LINUX_TERMINAL&&content.match(/^run\s+(?:this\s+)?(?:command|task)\s*:\s*([\s\S]+)$/i);
@@ -460,7 +463,7 @@ async function chatTurn(env,b,thread,content,attachments,hooks={},userMessage=nu
     return result;
    }
   }
-  const named=!b.connection&&!auditOnly?namedGstackResume(content):null;
+  const named=namedResume;
   const historySql="SELECT g.id,g.skill,CASE WHEN c.status='needs_input' AND g.status<>'needs_input' THEN 'unavailable' ELSE c.status END AS status,c.base_sha FROM gstack_runs g JOIN code_jobs c ON c.id=g.id WHERE g.thread_id=?";
   const previous=named?await first(env,historySql+' AND g.skill=? ORDER BY c.created_at DESC,g.rowid DESC LIMIT 1',thread,named.skill):await first(env,historySql+' ORDER BY c.created_at DESC,g.rowid DESC LIMIT 1',thread);
   if(named&&previous?.status!=='needs_input'&&!['queued','running'].includes(previous?.status)){
