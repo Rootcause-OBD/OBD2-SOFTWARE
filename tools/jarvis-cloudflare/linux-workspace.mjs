@@ -62,8 +62,12 @@ for t in cargo rustc rustup rustfmt; do
 done
 chmod -R a+rX,go-w /usr/local/cargo /usr/local/rustup
 install -d -o jarvis -g jarvis /home/jarvis/.cargo /home/jarvis/.rustup
-if ! test -f /home/jarvis/.rustup/settings.toml; then
+if ! su -s /bin/sh jarvis -c 'export HOME=/home/jarvis PATH=/usr/local/bin:/usr/bin:/bin CARGO_HOME=/home/jarvis/.cargo RUSTUP_HOME=/home/jarvis/.rustup; cargo --version >/dev/null'; then
+  rm -rf /home/jarvis/.rustup
+  install -d -o jarvis -g jarvis /home/jarvis/.rustup
   cp -a /usr/local/rustup/. /home/jarvis/.rustup/
+  chown -R jarvis:jarvis /home/jarvis/.rustup
+  su -s /bin/sh jarvis -c 'export HOME=/home/jarvis PATH=/usr/local/bin:/usr/bin:/bin CARGO_HOME=/home/jarvis/.cargo RUSTUP_HOME=/home/jarvis/.rustup; cargo --version >/dev/null'
 fi
 chown -R jarvis:jarvis /home/jarvis/.cargo /home/jarvis/.rustup
 if ! command -v bun >/dev/null 2>&1; then
@@ -100,7 +104,7 @@ export class JarvisTerminal extends DurableObject {
   return {saved:true,savedAt:checkpoint.savedAt,size:checkpoint.size};
  }
  async toolsReady(){
-  const r=await this.collect(await this.ctx.container.exec(["bash","-lc","set -eu; export PATH=/usr/local/bin:/usr/bin:/bin; /usr/local/bin/node -e 'process.exit(Number(process.versions.node.split(\".\")[0])>=22?0:1)'; for t in git python3 pnpm just uv cargo bun; do command -v \"$t\" >/dev/null; done; test -x /usr/local/bin/cargo; su -s /bin/sh jarvis -c 'test -w /home/jarvis/.cargo && test -w /home/jarvis/.rustup'"]));
+  const r=await this.collect(await this.ctx.container.exec(["bash","-lc","set -eu; export PATH=/usr/local/bin:/usr/bin:/bin; /usr/local/bin/node -e 'process.exit(Number(process.versions.node.split(\".\")[0])>=22?0:1)'; for t in git python3 pnpm just uv cargo bun; do command -v \"$t\" >/dev/null; done; test -x /usr/local/bin/cargo; su -s /bin/sh jarvis -c 'test -w /home/jarvis/.cargo && test -w /home/jarvis/.rustup && export HOME=/home/jarvis PATH=/usr/local/bin:/usr/bin:/bin CARGO_HOME=/home/jarvis/.cargo RUSTUP_HOME=/home/jarvis/.rustup && cargo --version >/dev/null'"]));
   return r.exitCode===0;
  }
  async ensureTools(){
