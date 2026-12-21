@@ -77,6 +77,7 @@ test('Linux terminal starter is wired to the private workspace backend', async (
  assert.match(workspace, /mkdir -m 0700/);
  assert.match(workspace, /kill_uid_10000/);
  assert.match(workspace, /test "\$uid" = 10000/);
+ assert.match(workspace, /test "\$state" = Z/);
  assert.doesNotMatch(workspace, /install -d -o jarvis -g jarvis "\$home"/);
  assert.doesNotMatch(workspace, /install -d -o jarvis -g jarvis \/home\/jarvis\/\.rustup/);
  assert.match(workspace, /test ! -L \/home\/jarvis\/\.cargo/);
