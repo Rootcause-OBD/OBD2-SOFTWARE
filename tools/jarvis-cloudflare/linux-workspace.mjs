@@ -24,19 +24,28 @@ export RUSTUP_HOME=/usr/local/rustup
 # A timed-out terminal command can leave a uid 10000 process behind via setsid.
 # Stop those processes before root touches paths that user can replace with a symlink.
 kill_uid_10000() {
-  local attempt status uid state pid found
+  local attempt status uid state pid task live seen found
   for attempt in 1 2 3 4 5 6 7 8; do
     found=0
     for status in /proc/[0-9]*/status; do
       test -r "$status" || continue
       uid=$(awk '/^Uid:/{print $2; exit}' "$status" 2>/dev/null || true)
       test "$uid" = 10000 || continue
-      # PID 1 is sleep infinity and does not reap. A killed leftover stays a
-      # zombie, and a zombie cannot replace a home path.
-      state=$(awk '/^State:/{print $2; exit}' "$status" 2>/dev/null || true)
-      test "$state" = Z && continue
       pid=\${status#/proc/}
       pid=\${pid%/status}
+      # /proc lists the thread-group leader only. The leader can be a zombie
+      # while another thread is still running and can replace a home path.
+      # PID 1 is sleep infinity and does not reap, so a fully dead leftover
+      # stays visible as zombies. Skip only when every task is a zombie.
+      live=0
+      seen=0
+      for task in /proc/"$pid"/task/[0-9]*/status; do
+        test -r "$task" || continue
+        seen=1
+        state=$(awk '/^State:/{print $2; exit}' "$task" 2>/dev/null || true)
+        test "$state" = Z || live=1
+      done
+      test "$seen" = 1 && test "$live" = 0 && continue
       kill -KILL "$pid" 2>/dev/null || true
       found=1
     done
