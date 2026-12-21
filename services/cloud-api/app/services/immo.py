@@ -98,8 +98,13 @@ def _now() -> datetime:
 
 
 def _hmac(vin: str) -> str:
-    key = resolve_secret(get_settings().vin_hmac_key_ref)
-    return vin_hmac(vin, key)
+    try:
+        key = resolve_secret(get_settings().vin_hmac_key_ref)
+        return vin_hmac(vin, key)
+    except (RuntimeError, OSError, ValueError) as exc:
+        raise ImmoDenied(
+            503, "VIN hashing is not configured on this server. Ask an administrator."
+        ) from exc
 
 
 def _today() -> date:

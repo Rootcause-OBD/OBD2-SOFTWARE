@@ -9,9 +9,9 @@ import { Badge, Banner, Button, Card, Field, Mono, PageHeader, Spinner, TextArea
 import { useAuth } from "@/context/auth";
 import { useEdge } from "@/context/edge";
 import { ApiError, api, type Job, type JobList, type VehiclePlatform } from "@/lib/api";
-import { parseVin } from "@obd2/core/diag";
 import { EdgeRequestError } from "@/lib/edge-client";
 import { syntheticSessionId } from "@/lib/job-sync";
+import { readEngineVin } from "@/lib/obd-reads";
 import { redactVin } from "@obd2/core/vin";
 
 const VIN_RE = /^[A-HJ-NPR-Z0-9]{17}$/;
@@ -58,19 +58,18 @@ export default function NewJobPage() {
     setReading(true);
     setReadError(null);
     try {
-      const res = await edge.diag({ tx: 0x7e0, rx: 0x7e8, protocol: "OBD", payloadHex: "0902" });
-      const v = res.positive ? parseVin(res.response_hex) : null;
-      if (!v) {
+      const r = await readEngineVin(edge.diag);
+      if (r.status !== "ok") {
         setReadError(
-          res.positive
-            ? "The vehicle answered but didn't report a valid VIN. Type it from the plate."
+          r.status === "failed"
+            ? r.reason
             : "The engine ECU doesn't report a VIN on this vehicle. Type it from the plate.",
         );
         return;
       }
-      setVin(v);
+      setVin(r.value);
       setVinSource("vehicle");
-      await decode(v);
+      await decode(r.value);
     } catch (e) {
       setReadError(e instanceof EdgeRequestError ? `${e.message} ${e.hint}` : String(e));
     } finally {
@@ -126,7 +125,7 @@ export default function NewJobPage() {
           complaint: complaint.trim() || null,
         },
       });
-      router.push(`/jobs/${job.id}${linked ? "?scan=1" : ""}`);
+      router.push(`/jobs/${job.id}${linked ? "/scan?scan=1" : ""}`);
     } catch (e) {
       setError(e instanceof ApiError ? e.message : String(e));
       setBusy(false);

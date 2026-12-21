@@ -40,6 +40,10 @@ const securityHeaders = [
   { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=(), usb=(), serial=(), bluetooth=()" },
 ];
 
+/** Local cloud-api. Browser calls stay same-origin via rewrite to avoid CORS/PNA issues. */
+const cloudApi =
+  (process.env.CLOUD_API_PROXY_TARGET ?? "http://127.0.0.1:8000").replace(/\/+$/, "");
+
 const nextConfig: NextConfig = {
   devIndicators: false,
   // Shared TypeScript helpers (packages/core) ship as source.
@@ -56,6 +60,14 @@ const nextConfig: NextConfig = {
       { source: "/immo", destination: "/key-programming", permanent: false },
       { source: "/can-studio", destination: "/jobs", permanent: false },
       { source: "/copilot/:id", destination: "/jobs", permanent: false },
+    ];
+  },
+  async rewrites() {
+    return [
+      {
+        source: "/api/v1/:path*",
+        destination: `${cloudApi}/api/v1/:path*`,
+      },
     ];
   },
 };

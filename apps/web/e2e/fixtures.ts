@@ -60,6 +60,7 @@ function route(method: string, path: string, mode: ApiMode): unknown {
   if (p === "/api/v1/jobs" && method === "GET") return mode === "empty_jobs" ? { jobs: [], open: 0, closed: 0 } : { jobs: [job], open: 1, closed: 0 };
   // Updates return the full job, like the real API.
   if (p === "/api/v1/jobs/j1") return job;
+  if (p === "/api/v1/jobs/j1/telemetry") return { pids: [], samples: [], truncated: false };
   if (p.startsWith("/api/v1/jobs/j1/")) return method === "GET" ? job : { ...job, status: "OPEN" };
   if (p === "/api/v1/vehicles") return { platforms: [platform], vehicles: [platform] };
   if (p.startsWith("/api/v1/vehicles/") && p.endsWith("/services")) return { adapter_id: null, source: "none", note: "", modules: platform.modules, functions: [] };

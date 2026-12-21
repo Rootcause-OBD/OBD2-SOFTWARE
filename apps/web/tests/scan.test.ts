@@ -41,6 +41,16 @@ describe("parseKwpDtcs", () => {
 
 describe("scanModule", () => {
   const engine = { module: "PCM", tx: 0x7e0, rx: 0x7e8, protocol: "UDS" as const, obd: true };
+  it("sends OBD modes on 0x7DF, UDS on the module id", async () => {
+    const seen: { tx: number; protocol: string; payloadHex: string }[] = [];
+    const diag: DiagFn = async (req) => {
+      seen.push({ tx: req.tx, protocol: req.protocol, payloadHex: req.payloadHex });
+      return ok("4300");
+    };
+    await scanModule(diag, engine);
+    expect(seen.filter((s) => s.protocol === "OBD").every((s) => s.tx === 0x7df)).toBe(true);
+    expect(seen.filter((s) => s.protocol === "UDS").every((s) => s.tx === 0x7e0)).toBe(true);
+  });
   it("merges OBD and UDS results per code", async () => {
     const diag: DiagFn = async ({ payloadHex }) =>
       ({ "03": ok("43010171"), "07": ok("47010174"), "0A": ok("4A00"), "1902FF": ok("5902FF01710009") })[payloadHex]!;
@@ -57,6 +67,16 @@ describe("scanModule", () => {
       throw new EdgeRequestError("TIMEOUT", "no reply", "");
     };
     expect((await scanModule(diag, engine)).outcome).toBe("no_response");
+  });
+  it("still reads pending codes if stored-code mode times out", async () => {
+    const diag: DiagFn = async ({ payloadHex }) => {
+      if (payloadHex === "03") throw new EdgeRequestError("TIMEOUT", "no reply", "");
+      if (payloadHex === "07") return ok("47010174");
+      throw new EdgeRequestError("TIMEOUT", "no reply", "");
+    };
+    const r = await scanModule(diag, { module: "ENGINE", tx: 0x7e0, rx: 0x7e8, protocol: null, obd: true });
+    expect(r.outcome).toBe("codes");
+    expect(r.dtcs.map((d) => d.code)).toEqual(["P0174"]);
   });
   it("reports refusals honestly", async () => {
     const t = { module: "ABS", tx: 0x760, rx: 0x768, protocol: "UDS" as const, obd: false };

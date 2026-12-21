@@ -104,12 +104,12 @@ async fn run_actor(
         // Drain pending sends before starting a recv so a 20 ms slice cannot
         // starve outbound frames.
         while let Ok(cmd) = cmd_rx.try_recv() {
-            handle(&mut adapter, cmd).await;
+            handle(&mut adapter, cmd, &subs).await;
         }
         tokio::select! {
             cmd = cmd_rx.recv() => {
                 match cmd {
-                    Some(cmd) => handle(&mut adapter, cmd).await,
+                    Some(cmd) => handle(&mut adapter, cmd, &subs).await,
                     None => return,
                 }
             }
@@ -126,10 +126,23 @@ async fn run_actor(
     }
 }
 
-async fn handle(adapter: &mut Box<dyn VehicleBusAdapter>, cmd: Command) {
+async fn handle(
+    adapter: &mut Box<dyn VehicleBusAdapter>,
+    cmd: Command,
+    subs: &Arc<Mutex<Vec<Sub>>>,
+) {
     match cmd {
         Command::Send { frame, reply } => {
-            let _ = reply.send(adapter.send_frame(&frame).await);
+            let result = adapter.send_frame(&frame).await;
+            // ELM clones only speak while a command runs; replies sit on the
+            // adapter queue. Drain them now so ISO-TP/OBD don't wait on the
+            // idle recv slice.
+            if result.is_ok() {
+                while let Ok(rx) = adapter.recv_frame(Duration::ZERO).await {
+                    fanout(subs, rx);
+                }
+            }
+            let _ = reply.send(result);
         }
     }
 }

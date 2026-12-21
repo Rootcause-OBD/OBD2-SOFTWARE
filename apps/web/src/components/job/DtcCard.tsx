@@ -75,7 +75,11 @@ export function DtcCard() {
       let list: ScanTarget[] = given ?? targets;
       let elsewhere: ModuleResult[] = [];
       const notes: string[] = [];
-      if (!given && !virtual) {
+      const elm = edge.link?.adapter?.kind === "STN_ELM" || (edge.link?.adapterId ?? "").startsWith("serial-");
+      if (!given && elm) {
+        list = [{ module: "ENGINE", tx: 0x7e0, rx: 0x7e8, protocol: null, obd: true }];
+        notes.push("This adapter is ELM/J1850: scan is OBD modes on the engine, not a UDS address sweep.");
+      } else if (!given && !virtual) {
         const plan = buildPlan({ family, registryModules, protocol: edge.link?.protocol });
         elsewhere = plan.elsewhere;
         notes.push(...plan.notes);

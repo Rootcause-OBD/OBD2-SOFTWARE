@@ -43,6 +43,7 @@ export type DiagFn = (req: {
   rx: number;
   protocol: DiagProtocol;
   payloadHex: string;
+  timeoutMs?: number;
 }) => Promise<DiagCommandResponse>;
 
 const ENGINE: ScanTarget = { module: "ENGINE", tx: 0x7e0, rx: 0x7e8, protocol: "UDS", obd: true };
@@ -108,7 +109,15 @@ export function parseKwpDtcs(responseHex: string): ReadDtc[] {
 
 async function ask(diag: DiagFn, t: ScanTarget, protocol: DiagProtocol, payloadHex: string) {
   try {
-    const res = await diag({ tx: t.tx, rx: t.rx, protocol, payloadHex });
+    const tx = protocol === "OBD" ? 0x7df : t.tx;
+    const rx = protocol === "OBD" ? 0x7e8 : t.rx;
+    const res = await diag({
+      tx,
+      rx,
+      protocol,
+      payloadHex,
+      timeoutMs: protocol === "OBD" ? 25_000 : 8_000,
+    });
     return { res, err: null as EdgeRequestError | Error | null };
   } catch (e) {
     return { res: null, err: e as Error };
@@ -138,11 +147,6 @@ export async function scanModule(diag: DiagFn, t: ScanTarget): Promise<ModuleRes
     if (err) {
       if (err instanceof EdgeRequestError && (err.code === "TIMEOUT" || err.code === "CLIENT_TIMEOUT")) {
         notes.push(`${source}: no response`);
-        // A module that ignores one service may still answer another; but if
-        // the first request times out the module is almost certainly absent.
-        if (!answered && steps[0][2] === source) {
-          return { target: t, outcome: "no_response", dtcs: [], message: "The module didn't respond." };
-        }
         continue;
       }
       failure = err instanceof EdgeRequestError ? `${err.message} ${err.hint}` : err.message;
@@ -170,6 +174,9 @@ export async function scanModule(diag: DiagFn, t: ScanTarget): Promise<ModuleRes
   }
 
   if (failure && !answered) return { target: t, outcome: "error", dtcs, message: failure };
+  if (!answered) {
+    return { target: t, outcome: "no_response", dtcs: [], message: notes.join(" ") || "The module didn't respond." };
+  }
   const merged = mergeDtcs(dtcs);
   if (merged.length > 0) {
     return { target: t, outcome: "codes", dtcs: merged, message: `${merged.length} code${merged.length === 1 ? "" : "s"}` };

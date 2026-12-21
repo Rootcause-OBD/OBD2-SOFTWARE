@@ -13,4 +13,4 @@ Shipped web: `/home` `/jobs` `/devices` `/key-programming` `/knowledge` `/worksh
 
 `plan_features.json` COMMUNITY keys with no web page: `READINESS`, `FREEZE_FRAME`, `VIN` (header only). Android `dongle/scan.tsx` already reads them.
 
-PLAN 4.3 `WiringTopologyViewer` has no file. Team/sites live inside Workshop cards. No `/settings`, vehicle garage, fleet dashboard, session history, or audit-log UI.
+Shipped 2026-12-13: job tabs Scan / Readiness / Freeze / Vehicle info / Wiring / History; nav Vehicles, Fleet, Help; Account settings + Activity log. `WiringTopologyViewer` is a node wrap from Copilot cited IDs until Neo4j is connected.

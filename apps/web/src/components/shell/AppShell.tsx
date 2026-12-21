@@ -27,11 +27,14 @@ function KeyIcon() {
 
 const NAV: { href: string; label: string; icon: React.ReactNode }[] = [
   { href: "/home", label: "Home", icon: "⌂" },
-  { href: "/jobs", label: "Vehicles & jobs", icon: "▤" },
+  { href: "/jobs", label: "Jobs", icon: "▤" },
+  { href: "/vehicles", label: "Vehicles", icon: "▣" },
   { href: "/devices", label: "Devices", icon: "⎔" },
   { href: "/key-programming", label: "Key programming", icon: <KeyIcon /> },
   { href: "/knowledge", label: "Knowledge", icon: "❖" },
+  { href: "/fleet", label: "Fleet", icon: "▦" },
   { href: "/workshop", label: "Workshop", icon: "⚙" },
+  { href: "/help", label: "Help", icon: "?" },
 ];
 
 const ADMIN_NAV = [
@@ -330,6 +333,22 @@ function UserMenu() {
               {me ? (ROLE_LABEL[me.workspace.role as TeamRole] ?? me.workspace.role).toLowerCase() : ""} at {me?.workspace.name}
             </p>
           </div>
+          <MenuItem
+            onSelect={() => {
+              close();
+              router.push("/settings");
+            }}
+          >
+            Account settings
+          </MenuItem>
+          <MenuItem
+            onSelect={() => {
+              close();
+              router.push("/audit");
+            }}
+          >
+            Activity log
+          </MenuItem>
           <MenuItem
             onSelect={() => {
               toggle();

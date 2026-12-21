@@ -49,6 +49,16 @@ describe("parseVin", () => {
     expect(parseVin(`490201${hex}`)).toBe(vin);
     expect(parseVin(`4902${hex}`)).toBe(vin);
   });
+  it("skips an ISO-TP PCI prefix and spaced hex", () => {
+    expect(parseVin(`10 14 49 02 01 ${hex}`)).toBe(vin);
+  });
+  it("joins J1850 record frames that repeat 49 02 <n>", () => {
+    const chunks = [vin.slice(0, 4), vin.slice(4, 8), vin.slice(8, 12), vin.slice(12, 16), vin.slice(16)];
+    const framed = chunks
+      .map((part, i) => `4902${(i + 1).toString(16).padStart(2, "0")}${Array.from(part, (c) => c.charCodeAt(0).toString(16)).join("")}`)
+      .join("");
+    expect(parseVin(framed)).toBe(vin);
+  });
   it("rejects invalid replies", () => {
     expect(parseVin("7F0912")).toBeNull();
     expect(parseVin("490201414243")).toBeNull();

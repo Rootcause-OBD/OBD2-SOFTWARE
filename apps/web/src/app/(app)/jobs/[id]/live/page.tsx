@@ -6,7 +6,7 @@ import { Gauge } from "@/components/charts/Gauge";
 import { Sparkline } from "@/components/charts/LineChart";
 import { Oscilloscope } from "@/components/charts/Oscilloscope";
 import { RecordingReplay, type ReadingsView } from "@/components/job/RecordingReplay";
-import { Badge, Banner, Button, Card, EmptyState, Select, Spinner } from "@/components/ui";
+import { Badge, Banner, Button, ButtonLink, Card, EmptyState, Select, Spinner } from "@/components/ui";
 import { useAuth } from "@/context/auth";
 import { PID_WINDOW_MS, useEdge, type PidSeries } from "@/context/edge";
 import { useJob } from "@/context/job";
@@ -194,6 +194,9 @@ export default function LivePage() {
                 </Button>
               )
             ) : null}
+            <ButtonLink href={job ? `/jobs/${job.id}/history` : "/jobs"} size="sm">
+              History
+            </ButtonLink>
           </>
         }
       >

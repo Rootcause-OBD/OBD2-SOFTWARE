@@ -85,7 +85,7 @@ export default function ModulesPage() {
     <div className="grid grid-cols-1 gap-4 xl:grid-cols-[1.6fr_1fr]">
       <Card
         title="Modules"
-        subtitle={scan ? "Scan results from this visit; identification read on demand." : "Scan from Overview to see each module's codes."}
+        subtitle={scan ? "Scan results from this visit; identification read on demand." : "Scan from the Scan tab to see each module's codes."}
         actions={
           <Button size="sm" variant="blue" busy={readingAll} disabled={!connected || !targets.length} onClick={() => void readAll()}>
             Read identification

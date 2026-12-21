@@ -137,8 +137,14 @@ def _vin_fields(vin: str | None) -> tuple[str | None, str | None]:
         clean = normalize_vin(vin)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    key = resolve_secret(get_settings().vin_hmac_key_ref)
-    return vin_hmac(clean, key), clean[:9] + "•" * 8
+    try:
+        key = resolve_secret(get_settings().vin_hmac_key_ref)
+        return vin_hmac(clean, key), clean[:9] + "•" * 8
+    except (RuntimeError, OSError, ValueError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="VIN hashing is not configured on this server. Ask an administrator.",
+        ) from exc
 
 
 def _clean_dtcs(items: list[DtcIn]) -> list[dict[str, Any]]:

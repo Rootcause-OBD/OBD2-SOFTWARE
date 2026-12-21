@@ -43,7 +43,7 @@ test("the phone menu covers the screen and shows what the top bar hides", async 
   // header's height and the links drew over the page.
   const box = await menu.boundingBox();
   expect(box?.height).toBe(915);
-  for (const name of [/Vehicles & jobs/, /plan.*AI \d+\/\d+/i, /Lease:/]) {
+  for (const name of [/Jobs/, /Vehicles/, /plan.*AI \d+\/\d+/i, /Lease:/]) {
     await expect(menu.getByRole("link", { name })).toBeVisible();
   }
 });

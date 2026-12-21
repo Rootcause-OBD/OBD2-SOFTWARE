@@ -499,7 +499,7 @@ export function EdgeProvider({ children }: { children: React.ReactNode }) {
           payload_hex: req.payloadHex,
           safety_token: req.safetyToken ?? null,
         },
-        req.timeoutMs ?? 10_000,
+        req.timeoutMs ?? (req.protocol === "OBD" ? 25_000 : 8_000),
       );
     },
     [client],

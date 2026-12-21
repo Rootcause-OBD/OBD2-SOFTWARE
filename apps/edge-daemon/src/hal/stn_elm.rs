@@ -172,6 +172,75 @@ fn wrap_obd_sf(id: u32, payload: &[u8]) -> Option<CanFrame> {
     CanFrame::new(id, false, &data).ok()
 }
 
+/// Same as [`wrap_obd_sf`], plus ISO-TP First/Consecutive frames when the OBD
+/// payload is longer than 7 bytes (Mode 09 VIN, CALID, long DTC lists).
+fn wrap_obd_isotp(id: u32, payload: &[u8]) -> Vec<CanFrame> {
+    if payload.is_empty() {
+        return Vec::new();
+    }
+    if payload.len() <= 7 {
+        return wrap_obd_sf(id, payload).into_iter().collect();
+    }
+    let len = payload.len().min(0xFFF);
+    let mut frames = Vec::new();
+    let mut first = vec![0x10 | (len >> 8) as u8, (len & 0xFF) as u8];
+    first.extend_from_slice(&payload[..6]);
+    if let Ok(f) = CanFrame::new(id, false, &first) {
+        frames.push(f);
+    }
+    let mut offset = 6;
+    let mut sn = 1u8;
+    while offset < len {
+        let end = (offset + 7).min(len);
+        let mut cf = vec![0x20 | (sn & 0x0F)];
+        cf.extend_from_slice(&payload[offset..end]);
+        if let Ok(f) = CanFrame::new(id, false, &cf) {
+            frames.push(f);
+        }
+        offset = end;
+        sn = sn.wrapping_add(1);
+    }
+    frames
+}
+
+/// How many leading bytes a later J1850/K-line frame repeats from `sofar`.
+fn legacy_repeat_prefix(next: &[u8], sofar: &[u8]) -> usize {
+    if next.first() != sofar.first() {
+        return 0;
+    }
+    // Mode 09: `49 <infotype> <record#>` on every line after the first.
+    if next.first() == Some(&0x49)
+        && next.len() >= 3
+        && sofar.len() >= 2
+        && next[1] == sofar[1]
+        && (1..=0x0F).contains(&next[2])
+    {
+        return 3;
+    }
+    1
+}
+
+/// Joins multi-line J1850/K-line OBD replies (same header) into one payload
+/// per module, dropping the repeated SID / Mode 09 record prefix.
+fn join_legacy_obd(msgs: &[StnMessage]) -> Vec<Vec<u8>> {
+    let mut groups: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+    for msg in msgs {
+        let Some(&sid) = msg.data.first() else {
+            continue;
+        };
+        if sid & 0x40 == 0 {
+            continue;
+        }
+        if let Some((_, joined)) = groups.iter_mut().find(|(h, _)| *h == msg.header) {
+            let skip = legacy_repeat_prefix(&msg.data, joined).min(msg.data.len());
+            joined.extend_from_slice(&msg.data[skip..]);
+        } else {
+            groups.push((msg.header.clone(), msg.data.clone()));
+        }
+    }
+    groups.into_iter().map(|(_, d)| d).collect()
+}
+
 /// Turns one ELM reply line into an ISO-TP frame. CAN replies (headers on)
 /// keep their own id; J1850 and K-line replies are reported on 0x7E8.
 fn obd_reply_to_can(line: &str, can: bool, extended: bool) -> Option<CanFrame> {
@@ -263,6 +332,32 @@ pub fn parse_j1850_line(line: &str) -> Result<StnMessage> {
         header: body[..3].to_vec(),
         data: body[3..].to_vec(),
     })
+}
+
+/// J1850/K-line OBD line: verified checksum when present, otherwise a headered
+/// line with a bad CRC or a headerless `43 …` clone reply (ATH1 dropped).
+fn parse_legacy_obd_line(line: &str, j1850: bool) -> Option<StnMessage> {
+    if j1850 {
+        if let Ok(msg) = parse_j1850_line(line) {
+            return Some(msg);
+        }
+    } else if let Ok(msg) = parse_kline_line(line) {
+        return Some(msg);
+    }
+    let bytes = parse_hex(line).ok()?;
+    if bytes.len() >= 5 && bytes[3] & 0x40 != 0 {
+        return Some(StnMessage {
+            header: bytes[..3].to_vec(),
+            data: bytes[3..bytes.len() - 1].to_vec(),
+        });
+    }
+    if bytes.first().is_some_and(|b| *b & 0x40 != 0) {
+        return Some(StnMessage {
+            header: Vec::new(),
+            data: bytes,
+        });
+    }
+    None
 }
 
 /// STN/ELM adapter over any serial link.
@@ -467,6 +562,11 @@ impl<L: SerialLink> StnElmAdapter<L> {
         let info = DeviceInfo { elm_version, stn };
         tracing::info!(?info, protocol = ?self.protocol, ascii = self.obd_ascii, "STN/ELM adapter ready");
         self.device = Some(info.clone());
+        if self.obd_ascii {
+            // Default ATST is 200 ms; J1850 Mode 03/09 on cheap clones often
+            // needs the full 1 s window or the chip prints NO DATA.
+            let _ = self.command_allow_errors("ATSTFF").await;
+        }
         Ok(info)
     }
 
@@ -552,6 +652,11 @@ impl<L: SerialLink> StnElmAdapter<L> {
         let pci = *data
             .first()
             .ok_or_else(|| HalError::InvalidFrame("empty CAN frame for ELM OBD ASCII".into()))?;
+        // ISO-TP Flow Control from our own tester after we queued FF+CF for a
+        // long J1850 reply (VIN). The vehicle already sent every line.
+        if pci >> 4 == 0x3 {
+            return Ok(());
+        }
         if pci >> 4 != 0 {
             return Err(HalError::Unsupported(
                 "this ELM clone only supports single-frame OBD requests".into(),
@@ -573,17 +678,45 @@ impl<L: SerialLink> StnElmAdapter<L> {
                 )));
             }
             self.set_header(frame.id(), extended).await?;
-        } else if frame.is_extended() || frame.id() != 0x7DF {
-            return Err(HalError::Unsupported(format!(
-                "{:?} has no mapping for CAN id {:#X}; only functional OBD (0x7DF) requests",
-                self.protocol,
-                frame.id()
-            )));
+        } else {
+            // J1850 / K-line ELM has no CAN headers. Functional 0x7DF and the
+            // engine physical range (0x7E0–0x7E7) are the same OBD request on
+            // the chip; other ids (ABS, cluster) stay refused so a UDS write
+            // is never broadcast on the default header.
+            let sid = payload.first().copied().unwrap_or(0);
+            let obd_mode = (0x01..=0x0A).contains(&sid);
+            let engine = (0x7E0..=0x7E7).contains(&frame.id());
+            if frame.is_extended() || !(frame.id() == 0x7DF || (engine && obd_mode)) {
+                return Err(HalError::Unsupported(format!(
+                    "{:?} has no mapping for CAN id {:#X}; only functional OBD (0x7DF) or engine OBD modes",
+                    self.protocol,
+                    frame.id()
+                )));
+            }
         }
         let extended = can.is_some_and(|(_, ext)| ext);
         let lines = self.command_allow_errors(&to_hex(payload)).await?;
-        for line in lines {
-            if let Some(rx) = obd_reply_to_can(&line, can.is_some(), extended) {
+        if can.is_some() {
+            for line in lines {
+                if let Some(rx) = obd_reply_to_can(&line, true, extended) {
+                    if passes(&self.filters, &rx) {
+                        self.queue.push_back(rx);
+                    }
+                }
+            }
+            return Ok(());
+        }
+        // J1850 / K-line: join every line of one module into a single ISO-TP
+        // message. VIN is ~20 bytes, so this emits FF+CF rather than dropping
+        // the payload at 7 bytes.
+        let mut msgs = Vec::new();
+        for line in &lines {
+            if let Some(msg) = parse_legacy_obd_line(line, self.protocol.is_j1850()) {
+                msgs.push(msg);
+            }
+        }
+        for payload in join_legacy_obd(&msgs) {
+            for rx in wrap_obd_isotp(0x7E8, &payload) {
                 if passes(&self.filters, &rx) {
                     self.queue.push_back(rx);
                 }
@@ -856,7 +989,7 @@ mod tests {
     #[tokio::test]
     async fn plain_elm_and_guards() {
         let script = "> ATZ\\r\n< ATZ\\r\\r\\rELM327 v1.5\\r\\r>\n> ATE0\\r\n< ATE0\\rOK\\r\\r>\n> ATL0\\r\n< OK\\r\\r>\n\
-                      > ATS1\\r\n< OK\\r\\r>\n> ATH1\\r\n< OK\\r\\r>\n> STI\\r\n< ?\\r\\r>\n> ATSP2\\r\n< OK\\r\\r>\n";
+                      > ATS1\\r\n< OK\\r\\r>\n> ATH1\\r\n< OK\\r\\r>\n> STI\\r\n< ?\\r\\r>\n> ATSP2\\r\n< OK\\r\\r>\n> ATSTFF\\r\n< OK\\r\\r>\n";
         let mut a = StnElmAdapter::new(
             ReplaySerial::from_script(script).unwrap(),
             StnProtocol::J1850Vpw,
@@ -887,7 +1020,7 @@ mod tests {
     fn elm_after_atz() -> &'static str {
         "> ATE0\\r\n< OK\\r\\r>\n> ATL0\\r\n< OK\\r\\r>\n\
          > ATS1\\r\n< OK\\r\\r>\n> ATH1\\r\n< OK\\r\\r>\n> STI\\r\n< ?\\r\\r>\n\
-         > ATSP6\\r\n< OK\\r\\r>\n> ATCAF0\\r\n< OK\\r\\r>\n"
+         > ATSP6\\r\n< OK\\r\\r>\n> ATSTFF\\r\n< OK\\r\\r>\n"
     }
 
     fn elm_init_script(atz_reply: &str) -> String {
@@ -939,7 +1072,7 @@ mod tests {
     #[tokio::test]
     async fn j1850_ascii_0100_via_can_frame() {
         let script = "> ATZ\\r\n< ELM327 v2.3\\r\\r>\n> ATE0\\r\n< OK\\r\\r>\n> ATL0\\r\n< OK\\r\\r>\n\
-                      > ATS1\\r\n< OK\\r\\r>\n> ATH1\\r\n< OK\\r\\r>\n> STI\\r\n< ?\\r\\r>\n> ATSP2\\r\n< OK\\r\\r>\n\
+                      > ATS1\\r\n< OK\\r\\r>\n> ATH1\\r\n< OK\\r\\r>\n> STI\\r\n< ?\\r\\r>\n> ATSP2\\r\n< OK\\r\\r>\n> ATSTFF\\r\n< OK\\r\\r>\n\
                       > 0100\\r\n< 48 6B 10 41 00 BF BF F9 90 B5\\r\\r>\n";
         let mut a = StnElmAdapter::new(
             ReplaySerial::from_script(script).unwrap(),
@@ -947,7 +1080,7 @@ mod tests {
         );
         a.open(500_000).await.unwrap();
         a.send_frame(&CanFrame::std(
-            0x7DF,
+            0x7E0,
             &[0x02, 0x01, 0x00, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA],
         ))
         .await
@@ -957,12 +1090,109 @@ mod tests {
         assert_eq!(&rx.data()[..3], &[0x06, 0x41, 0x00]);
     }
 
+    fn j1850_vpw_line(data: &[u8]) -> String {
+        let mut body = vec![0x48, 0x6B, 0x10];
+        body.extend_from_slice(data);
+        let crc = j1850_crc(&body);
+        body.push(crc);
+        body.iter()
+            .map(|b| format!("{b:02X}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    #[test]
+    fn wrap_obd_isotp_segments_a_20_byte_vin() {
+        let mut payload = vec![0x49, 0x02, 0x01];
+        payload.extend_from_slice(b"1GNEK13ZX3R123456");
+        let frames = wrap_obd_isotp(0x7E8, &payload);
+        assert_eq!(frames.len(), 3);
+        assert_eq!(frames[0].data()[0] >> 4, 0x1);
+        assert_eq!(frames[1].data()[0] >> 4, 0x2);
+        assert_eq!(&payload[..6], &frames[0].data()[2..]);
+    }
+
+    #[test]
+    fn legacy_obd_line_accepts_headerless_and_bad_crc() {
+        let headerless = parse_legacy_obd_line("43 01 01 71", true).unwrap();
+        assert_eq!(headerless.data, vec![0x43, 0x01, 0x01, 0x71]);
+        let bad_crc = parse_legacy_obd_line("48 6B 10 43 01 01 71 00", true).unwrap();
+        assert_eq!(bad_crc.data[0], 0x43);
+        assert_eq!(&bad_crc.data[1..], &[0x01, 0x01, 0x71]);
+    }
+
+    #[test]
+    fn join_legacy_drops_mode09_record_prefix() {
+        let hdr = vec![0x48, 0x6B, 0x10];
+        let msgs = [
+            StnMessage {
+                header: hdr.clone(),
+                data: vec![0x49, 0x02, 0x01, b'1', b'G', b'N', b'E'],
+            },
+            StnMessage {
+                header: hdr,
+                data: vec![0x49, 0x02, 0x02, b'K', b'1', b'3', b'Z'],
+            },
+        ];
+        let joined = join_legacy_obd(&msgs);
+        assert_eq!(joined[0], b"\x49\x02\x011GNEK13Z");
+    }
+
+    #[tokio::test]
+    async fn j1850_ascii_vin_is_isotp_multiframe() {
+        let vin: &[u8] = b"1GNEK13ZX3R123456";
+        let reply = vin
+            .chunks(4)
+            .enumerate()
+            .map(|(i, chunk)| {
+                let mut data = vec![0x49, 0x02, (i + 1) as u8];
+                data.extend_from_slice(chunk);
+                j1850_vpw_line(&data)
+            })
+            .collect::<Vec<_>>()
+            .join("\\r");
+        let script = format!(
+            "> ATZ\\r\n< ELM327 v2.3\\r\\r>\n> ATE0\\r\n< OK\\r\\r>\n> ATL0\\r\n< OK\\r\\r>\n\
+             > ATS1\\r\n< OK\\r\\r>\n> ATH1\\r\n< OK\\r\\r>\n> STI\\r\n< ?\\r\\r>\n> ATSP2\\r\n< OK\\r\\r>\n> ATSTFF\\r\n< OK\\r\\r>\n\
+             > 0902\\r\n< {reply}\\r\\r>\n"
+        );
+        let mut a = StnElmAdapter::new(
+            ReplaySerial::from_script(&script).unwrap(),
+            StnProtocol::J1850Vpw,
+        );
+        a.open(500_000).await.unwrap();
+        a.send_frame(&CanFrame::std(
+            0x7DF,
+            &[0x02, 0x09, 0x02, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA],
+        ))
+        .await
+        .unwrap();
+        let ff = a.recv_frame(T).await.unwrap();
+        assert_eq!(ff.id(), 0x7E8);
+        assert_eq!(ff.data()[0] >> 4, 0x1);
+        a.send_frame(&CanFrame::std(
+            0x7DF,
+            &[0x30, 0x00, 0x00, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA],
+        ))
+        .await
+        .unwrap();
+        let mut payload = ff.data()[2..].to_vec();
+        while payload.len() < 20 {
+            let cf = a.recv_frame(T).await.unwrap();
+            assert_eq!(cf.data()[0] >> 4, 0x2);
+            payload.extend_from_slice(&cf.data()[1..]);
+        }
+        payload.truncate(20);
+        assert_eq!(&payload[..3], &[0x49, 0x02, 0x01]);
+        assert_eq!(&payload[3..], vin);
+    }
+
     #[tokio::test]
     async fn auto_skips_dead_can_and_finds_j1850() {
         let script =
             "> ATZ\\r\n< ELM327 v2.3\\r\\r>\n> ATE0\\r\n< OK\\r\\r>\n> ATL0\\r\n< OK\\r\\r>\n\
                       > ATS1\\r\n< OK\\r\\r>\n> ATH1\\r\n< OK\\r\\r>\n> STI\\r\n< ?\\r\\r>\n\
-                      > ATSP2\\r\n< OK\\r\\r>\n> 0100\\r\n< 48 6B 10 41 00 BF BF F9 90 B5\\r\\r>\n";
+                      > ATSP2\\r\n< OK\\r\\r>\n> 0100\\r\n< 48 6B 10 41 00 BF BF F9 90 B5\\r\\r>\n> ATSTFF\\r\n< OK\\r\\r>\n";
         let mut a = StnElmAdapter::new(
             ReplaySerial::from_script(script).unwrap(),
             StnProtocol::Auto,
@@ -975,7 +1205,7 @@ mod tests {
     #[tokio::test]
     async fn ascii_mode_refuses_physical_ids_off_can() {
         let script = "> ATZ\\r\n< ELM327 v2.3\\r\\r>\n> ATE0\\r\n< OK\\r\\r>\n> ATL0\\r\n< OK\\r\\r>\n\
-                      > ATS1\\r\n< OK\\r\\r>\n> ATH1\\r\n< OK\\r\\r>\n> STI\\r\n< ?\\r\\r>\n> ATSP2\\r\n< OK\\r\\r>\n";
+                      > ATS1\\r\n< OK\\r\\r>\n> ATH1\\r\n< OK\\r\\r>\n> STI\\r\n< ?\\r\\r>\n> ATSP2\\r\n< OK\\r\\r>\n> ATSTFF\\r\n< OK\\r\\r>\n";
         let mut a = StnElmAdapter::new(
             ReplaySerial::from_script(script).unwrap(),
             StnProtocol::J1850Vpw,
@@ -994,7 +1224,7 @@ mod tests {
         // Plain ELM (STI fails) on CAN: OBD ASCII with the header set per frame.
         let script = "> ATZ\\r\n< ELM327 v1.5\\r\\r>\n> ATE0\\r\n< OK\\r\\r>\n> ATL0\\r\n< OK\\r\\r>\n\
                       > ATS1\\r\n< OK\\r\\r>\n> ATH1\\r\n< OK\\r\\r>\n> STI\\r\n< ?\\r\\r>\n> ATSP6\\r\n< OK\\r\\r>\n\
-                      > ATSH7E0\\r\n< OK\\r\\r>\n> 22F190\\r\n< 7E8 03 7F 22 31\\r\\r>\n";
+                      > ATSTFF\\r\n< OK\\r\\r>\n> ATSH7E0\\r\n< OK\\r\\r>\n> 22F190\\r\n< 7E8 03 7F 22 31\\r\\r>\n";
         let mut a = StnElmAdapter::new(
             ReplaySerial::from_script(script).unwrap(),
             StnProtocol::Can11_500,

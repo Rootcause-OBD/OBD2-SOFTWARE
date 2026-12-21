@@ -21,4 +21,4 @@ Direct ATZ through the PTY should print `ELM327 v2.3`. Keep `vlink_bridge.ps1` a
 
 This VLink car is **J1850 VPW** (`ATSP2`, header `48 6B 10`). ATRV 11.1V. `ATSP0` auto-search returns UNABLE TO CONNECT; `ATSP6` is CAN ERROR. Sweep ATSP 1–9 with `0100`. Plain ELM uses OBD ASCII (`0100`) rather than ATCAF0 ISO-TP.
 
-OBD ASCII mode limits (audited 2026-12-13): on CAN the header is set from each frame's id (`ATSH`); on J1850/K-line only functional `0x7DF` requests go out, and any physical id (UDS to `0x7E0`) is refused rather than broadcast. Only single-frame replies come back (no flow control), and lines failing their checksum are dropped. The PID stream tries multi-PID first and drops to one PID per request when a group isn't fully answered.
+OBD ASCII on J1850/K-line: functional `0x7DF` and engine `0x7E0–0x7E7` with OBD modes 01–0A share the chip default header. Other CAN ids (UDS writes) stay refused. Web scan/readiness/VIN send OBD on `0x7DF`.

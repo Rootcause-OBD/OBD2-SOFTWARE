@@ -18,9 +18,10 @@ import {
   type ImmoSessionStart,
   type OwnerDeclarationInfo,
 } from "@/lib/api";
-import { bytesOf, hexId, nrcText, parseVin } from "@obd2/core/diag";
+import { bytesOf, hexId, nrcText } from "@obd2/core/diag";
 import { EdgeRequestError } from "@/lib/edge-client";
 import { formatTime } from "@/lib/format";
+import { readEngineVin } from "@/lib/obd-reads";
 import {
   EMPTY_OWNER_FORM,
   IMMO_SESSION_KEY,
@@ -153,10 +154,15 @@ export default function KeyProgrammingPage() {
     setVinBusy(true);
     setError(null);
     try {
-      const r = await edge.diag({ tx: 0x7e0, rx: 0x7e8, protocol: "OBD", payloadHex: "0902" });
-      const v = r.positive ? parseVin(r.response_hex) : null;
-      if (v) setVin(v);
-      else setError("The engine ECU didn't report a VIN. Enter it from the compliance plate.");
+      const r = await readEngineVin(edge.diag);
+      if (r.status === "ok") setVin(r.value);
+      else {
+        setError(
+          r.status === "failed"
+            ? r.reason
+            : "The engine ECU didn't report a VIN. Enter it from the compliance plate.",
+        );
+      }
     } catch (e) {
       setError(errText(e));
     } finally {

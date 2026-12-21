@@ -26,7 +26,7 @@
 use std::{
     collections::{HashMap, VecDeque},
     sync::{
-        atomic::{AtomicI64, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering},
         Arc, Mutex,
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -1128,6 +1128,8 @@ struct Connected {
     adapter_id: String,
     bus: BusHandle,
     bus_lock: Arc<tokio::sync::Mutex<()>>,
+    /// PID poller yields while a technician DiagCommand holds the bus.
+    pause_pids: Arc<AtomicBool>,
     tasks: Vec<JoinHandle<()>>,
     channels: HashMap<(u32, u32), DiagChannel>,
     /// Channel keys, least recently used first (see [`MAX_DIAG_CHANNELS`]).
@@ -1763,6 +1765,7 @@ impl Session {
             };
             let bus = BusHandle::Physical(shared.clone());
             let bus_lock = Arc::new(tokio::sync::Mutex::new(()));
+            let pause_pids = Arc::new(AtomicBool::new(false));
             let mut tasks = vec![tokio::spawn(stream_can(
                 shared.port(),
                 self.tx.clone(),
@@ -1783,6 +1786,7 @@ impl Session {
                     Arc::clone(&self.interlock),
                     self.tx.clone(),
                     self.stream_period,
+                    Arc::clone(&pause_pids),
                 ))),
                 Err(e) => tracing::warn!("no OBD poller on physical adapter: {e}"),
             }
@@ -1811,6 +1815,7 @@ impl Session {
                 adapter_id: adapter_id.to_owned(),
                 bus,
                 bus_lock,
+                pause_pids,
                 tasks,
                 channels: HashMap::new(),
                 channel_lru: VecDeque::new(),
@@ -1850,6 +1855,7 @@ impl Session {
         }
         let bus_handle = BusHandle::Virtual(bus.clone());
         let bus_lock = Arc::new(tokio::sync::Mutex::new(()));
+        let pause_pids = Arc::new(AtomicBool::new(false));
         let mut tasks = vec![tokio::spawn(stream_can(
             frames,
             self.tx.clone(),
@@ -1870,6 +1876,7 @@ impl Session {
                 Arc::clone(&self.interlock),
                 self.tx.clone(),
                 self.stream_period,
+                Arc::clone(&pause_pids),
             ))),
             Err(e) => tracing::warn!("no OBD poller: {e}"),
         }
@@ -1905,6 +1912,7 @@ impl Session {
             adapter_id: adapter_id.to_owned(),
             bus: bus_handle,
             bus_lock,
+            pause_pids,
             tasks,
             channels: HashMap::new(),
             channel_lru: VecDeque::new(),
@@ -2021,6 +2029,7 @@ impl Session {
             }
         }
         let conn = self.conn.as_mut().expect("checked above");
+        conn.pause_pids.store(true, Ordering::SeqCst);
         conn.touch_channel(key);
         let ch = conn.channels.get_mut(&key).expect("inserted above");
         let token = r.safety_token.as_ref().map(|t| t.as_str());
@@ -2031,6 +2040,9 @@ impl Session {
                 safety_token: token,
             })
             .await;
+        if let Some(conn) = self.conn.as_ref() {
+            conn.pause_pids.store(false, Ordering::SeqCst);
+        }
         match result {
             Ok(resp) => {
                 let negative = resp.first() == Some(&0x7F);
@@ -2232,6 +2244,7 @@ async fn stream_pids(
     interlock: Arc<SafetyInterlock>,
     tx: mpsc::Sender<Outbound>,
     period: Duration,
+    pause: Arc<AtomicBool>,
 ) {
     let mut tick = tokio::time::interval(period);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -2267,6 +2280,9 @@ async fn stream_pids(
     let mut single_pid = false;
     loop {
         tick.tick().await;
+        if pause.load(Ordering::SeqCst) {
+            continue;
+        }
         cycle = cycle.wrapping_add(1);
         let mut values = Vec::new();
         let slow_due = cycle % SLOW_EVERY == 1;

@@ -77,13 +77,34 @@ export function parseUdsDtcs(responseHex: string): ReadDtc[] {
   return out;
 }
 
-/** OBD 49 02 01 <17 ASCII bytes>; tolerant of the count byte being absent. */
+const VIN_CHARS = /^[A-HJ-NPR-Z0-9]{17}$/;
+
+/** SAE VIN alphabet (no I, O, Q). */
+function isVinByte(c: number): boolean {
+  return (c >= 0x30 && c <= 0x39) || (c >= 0x41 && c <= 0x48) || (c >= 0x4a && c <= 0x4e) || c === 0x50 || (c >= 0x52 && c <= 0x5a);
+}
+
+/**
+ * OBD Mode 09 InfoType 02. Accepts a bare `49 02 01` + 17 ASCII bytes, the same
+ * payload with an ISO-TP PCI prefix, or J1850/K-line record frames that repeat
+ * `49 02 <n>` every few bytes.
+ */
 export function parseVin(responseHex: string): string | null {
-  const b = bytesOf(responseHex);
-  if (b[0] !== 0x49 || b[1] !== 0x02) return null;
-  const ascii = String.fromCharCode(...b.slice(2).filter((c) => c >= 0x30 && c <= 0x5a));
-  const vin = ascii.slice(-17);
-  return /^[A-HJ-NPR-Z0-9]{17}$/.test(vin) ? vin : null;
+  const b = bytesOf(responseHex.replace(/[^0-9a-fA-F]/g, ""));
+  let start = 0;
+  for (let i = 0; i + 1 < b.length; i++) {
+    if (b[i] === 0x49 && b[i + 1] === 0x02) {
+      start = i + 2;
+      break;
+    }
+  }
+  const text = String.fromCharCode(...b.slice(start).filter(isVinByte));
+  for (let i = 0; i + 17 <= text.length; i++) {
+    const cand = text.slice(i, i + 17);
+    if (VIN_CHARS.test(cand)) return cand;
+  }
+  const vin = text.slice(-17);
+  return VIN_CHARS.test(vin) ? vin : null;
 }
 
 /** Plain-English negative response codes (ISO 14229-1 Annex A). */

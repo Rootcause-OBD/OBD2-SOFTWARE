@@ -15,37 +15,58 @@ function Tabs({ id }: { id: string }) {
   const { me } = useAuth();
   const { lease } = useEdge();
   const canLocked = featureAccess(me, lease, "CAN_RE_PRO") === "plan_locked";
-  const tabs = [
-    ["", "Overview"],
-    ["/live", "Live data"],
-    ["/modules", "Modules"],
-    ["/service", "Service functions"],
-    ["/copilot", "AI Copilot"],
-    ["/can", canLocked ? "CAN Studio 🔒" : "CAN Studio"],
-    ["/closeout", "Close out & report"],
+  const groups: { label: string; tabs: [string, string][] }[] = [
+    {
+      label: "Diagnose",
+      tabs: [
+        ["", "Overview"],
+        ["/scan", "Scan"],
+        ["/readiness", "Readiness"],
+        ["/freeze", "Freeze frame"],
+        ["/vehicle", "Vehicle info"],
+        ["/live", "Live data"],
+      ],
+    },
+    {
+      label: "Repair",
+      tabs: [
+        ["/modules", "Modules"],
+        ["/service", "Service functions"],
+        ["/wiring", "Wiring"],
+        ["/copilot", "AI Copilot"],
+        ["/can", canLocked ? "CAN Studio 🔒" : "CAN Studio"],
+        ["/history", "History"],
+        ["/closeout", "Close out"],
+      ],
+    },
   ];
   return (
-    <nav aria-label="Job sections" className="no-print -mx-1 overflow-x-auto">
-      <ul className="flex min-w-max gap-1 border-b border-line px-1">
-        {tabs.map(([suffix, label]) => {
-          const href = `/jobs/${id}${suffix}`;
-          const active = suffix === "" ? path === href : path.startsWith(href);
-          return (
-            <li key={suffix}>
-              <Link
-                href={href}
-                aria-current={active ? "page" : undefined}
-                className={cx(
-                  "inline-flex min-h-[44px] items-center border-b-2 px-3 text-sm font-semibold",
-                  active ? "border-accent text-text" : "border-transparent text-muted hover:text-text",
-                )}
-              >
-                {label}
-              </Link>
-            </li>
-          );
-        })}
-      </ul>
+    <nav aria-label="Job sections" className="no-print space-y-1 border-b border-line pb-1">
+      {groups.map((g) => (
+        <div key={g.label}>
+          <p className="px-1 text-[10px] font-semibold uppercase tracking-wide text-faint">{g.label}</p>
+          <ul className="flex flex-wrap gap-1 px-1">
+            {g.tabs.map(([suffix, label]) => {
+              const href = `/jobs/${id}${suffix}`;
+              const active = suffix === "" ? path === href : path.startsWith(href);
+              return (
+                <li key={suffix}>
+                  <Link
+                    href={href}
+                    aria-current={active ? "page" : undefined}
+                    className={cx(
+                      "inline-flex min-h-[44px] items-center rounded-md px-3 text-sm font-semibold",
+                      active ? "bg-raised text-text shadow-[inset_0_-2px_0_var(--accent)]" : "text-muted hover:bg-raised hover:text-text",
+                    )}
+                  >
+                    {label}
+                  </Link>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      ))}
     </nav>
   );
 }
