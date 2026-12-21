@@ -888,10 +888,12 @@ test('a verify job’s approved edits are applied into the tree streamed to the 
   await execFile('git',[...g,'add','-A']);
   await execFile('git',[...g,'commit','-q','-m','base']);
   const sha=(await execFile('git',['-C',repo,'rev-parse','HEAD'])).stdout.trim();
-  // sourceStream applies the approved edits on the host and streams the patched tree.
-  const {child,cleanup}=await sourceStream({},['-C',repo],sha,[{path:'tools/jarvis-cloudflare/catalog.mjs',find:'old text',replace:'new text'}]);
   const out=await mkdtemp(join(tmpdir(),'jarvis-out-'));
   t.after(()=>rm(out,{recursive:true,force:true}));
+  // sourceStream applies the approved edits on the host and streams the patched tree.
+  // Listen before any later await: this tar can finish in a few milliseconds, and a
+  // missed close leaves the promise pending until the test file is cancelled.
+  const {child,cleanup}=await sourceStream({},['-C',repo],sha,[{path:'tools/jarvis-cloudflare/catalog.mjs',find:'old text',replace:'new text'}]);
   await new Promise((resolve,reject)=>{
     const untar=spawnChild('tar',['-xf','-','-C',out],{stdio:['pipe','ignore','pipe']});
     let stderr='';
@@ -902,9 +904,11 @@ test('a verify job’s approved edits are applied into the tree streamed to the 
       if(sourceCode===0&&extractCode===0)resolve();
       else reject(new Error('extract exit '+extractCode+' source exit '+sourceCode+(stderr.trim()?': '+stderr.trim():'')));
     };
+    const sourceDone=code=>{sourceCode=code;finish();};
     child.on('error',reject);
     untar.on('error',reject);
-    child.on('close',code=>{sourceCode=code;finish();});
+    if(child.exitCode!==null||child.signalCode!==null)sourceDone(child.exitCode);
+    else child.on('close',sourceDone);
     untar.on('close',code=>{extractCode=code;finish();});
     untar.stdin.on('error',()=>{});
     child.stdout.pipe(untar.stdin);
