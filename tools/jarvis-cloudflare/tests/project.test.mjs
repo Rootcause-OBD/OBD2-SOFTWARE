@@ -1,4 +1,4 @@
-import {businessReportProviders} from '../business-connections.mjs';
+import {businessReportProviders,readStripeTestSnapshot} from '../business-connections.mjs';
 import stagingPilot from '../pilot.mjs';
 import {oneCheck, sandboxArguments, sourceStream, config as dedicatedConfig} from '../dedicated-smoke.mjs';
 import {execFile as execFileCb, spawn as spawnChild} from 'node:child_process';
@@ -338,11 +338,17 @@ test('slash menu includes every saved skill, custom skills and supported tools',
   const entries=menuEntries([{id:'custom-check',title:'My custom check',category:'Engineering'}],[{id:'cloudflare',has_secret:1},{id:'sentry',has_secret:0}]);
   assert.equal(entries.find(e=>e.skill==='custom-check').title,'My custom check');
   assert.equal(entries.find(e=>e.id==='tool-command').prefix,'run task: ');
-  assert.ok(entries.some(e=>e.id==='tool-merge'));
+  assert.ok(!entries.some(e=>e.id==='tool-merge'), 'merge is never executable in HQ');
+  assert.ok(!entries.some(e=>e.id==='tool-deploy'), 'deploy is never executable in HQ');
   assert.ok(entries.some(e=>e.connection==='cloudflare'));
   assert.ok(!entries.some(e=>e.connection==='sentry'));
   assert.deepEqual(filterEntries(entries,'custom-check').map(e=>e.skill),['custom-check']);
   assert.equal(filterEntries(entries,'no-such-tool').length,0);
+  const blocked=menuEntries([{id:'gstack-design-shotgun',title:'Design shotgun',command:'design-shotgun',origin:'gstack',requires:'An image-generation provider',description:'x'}],[]);
+  const blockedEntry=blocked.find(e=>e.skill==='gstack-design-shotgun');
+  assert.equal(blockedEntry.runnable,false);
+  assert.match(blockedEntry.description,/Unavailable here/);
+  assert.equal(blockedEntry.prefix,undefined);
 });
 
 test('slash query detects typing at a word boundary without mistaking repository paths', () => {
@@ -395,7 +401,8 @@ test('gstack imports the complete pinned skill catalog with canonical slash comm
   assert.equal(menu[0].command,'review');
   assert.equal(menu[0].prefix,'/review ');
   assert.match(ASSETS['/gstack-catalog.mjs'].body,/12bd33b648db98b981b480572bec1ac9eae34177/);
-  assert.match(ASSETS['/slash-menu.mjs'].body,/skill.origin==='gstack'/);
+  assert.match(ASSETS['/slash-menu.mjs'].body,/skill\.origin\s*===\s*'gstack'/);
+  assert.equal(menuEntries(GSTACK.skills).find(e=>e.command==='ios-qa')?.runnable,false);
 });
 
 test('gstack requests preserve real slash invocation and owner question continuation',()=>{
@@ -1018,12 +1025,31 @@ test('read-only manual chat can use the existing fallback without an Ollama key;
 
 
 test('business reporting selects only existing scoped read-only connectors and avoids action or planning requests',()=>{
-  assert.deepEqual(businessReportProviders('How much money is RootCause making and where is it spending?'),['xero']);
+  assert.deepEqual(businessReportProviders('How much money is RootCause making and where is it spending?'),['stripe','xero']);
+  assert.deepEqual(businessReportProviders('Show current subscription and billing status'),['stripe']);
+  assert.deepEqual(businessReportProviders('What is our SaaS MRR and churn?'),['stripe']);
   assert.deepEqual(businessReportProviders('Show current marketing performance'),['google-ads','meta-ads','ga4']);
   assert.deepEqual(businessReportProviders('Show our current sales pipeline'),['hubspot']);
+  assert.deepEqual(businessReportProviders('Check Resend email domain status'),['resend']);
+  assert.deepEqual(businessReportProviders('Check transactional email deliverability'),['resend']);
+  assert.deepEqual(businessReportProviders('How many emails are in the mailbox?'),['gmail']);
   assert.deepEqual(businessReportProviders('Send emails to our sales leads'),[]);
   assert.deepEqual(businessReportProviders('How to plan a marketing campaign'),[]);
   assert.deepEqual(businessReportProviders('Forecast revenue for next year'),[]);
+});
+
+test('Stripe test snapshot keeps subscriptions when products are unauthorized',async()=>{
+  const snap=await readStripeTestSnapshot('sk_test_fixture',async(url)=>{
+    if(String(url).includes('/v1/subscriptions'))return Response.json({data:[{id:'sub_1',status:'active',livemode:false,currency:'aud'}],has_more:false});
+    if(String(url).includes('/v1/products'))return new Response('{}',{status:403});
+    throw Error('unexpected '+url);
+  });
+  assert.equal(snap.testMode,true);
+  assert.equal(snap.statuses.active,1);
+  assert.equal(snap.currencies.aud,1);
+  assert.equal(snap.productsUnavailable,true);
+  assert.deepEqual(snap.products,[]);
+  assert.match(snap.scope,/subscription status sample/);
 });
 
 test('natural language business report retrieves scoped Xero sample and prevents claims of full ledger',async t=>{
@@ -1283,13 +1309,14 @@ test('GitHub and Stripe menu selections fetch only scoped fixture data; conflict
    const body=JSON.parse(opts.body);
    assert.match(body.system,/Read-only connector evidence/);
    assert.doesNotMatch(body.system,/sk_test_fixture|test-github-fixture|sub_private/);
-   assert.match(body.system,/Fixture pull request|read-only subscription status sample/);
+   assert.match(body.system,/Fixture pull request|read-only SaaS subscription \+ product sample|subscription status sample/);
    return Response.json({type:'message',stop_reason:'end_turn',content:[{type:'text',text:'Read-only summary'}]});
   }
   calls.push(String(url));assert.equal(opts.method??'GET','GET');
   if(String(url).includes('api.github.com/repos/Rootcause-OBD/OBD2-SOFTWARE/pulls'))return Response.json([{number:9,title:'Fixture pull request',draft:true}]);
-  if(String(url)==='https://api.stripe.com/v1/subscriptions?limit=10')return Response.json({data:[{id:'sub_private',status:'active',livemode:false}],has_more:false});
-  throw Error('Unexpected route');
+  if(String(url).startsWith('https://api.stripe.com/v1/subscriptions?'))return Response.json({data:[{id:'sub_private',status:'active',livemode:false,currency:'aud'}],has_more:false});
+  if(String(url).startsWith('https://api.stripe.com/v1/products?'))return Response.json({data:[{id:'prod_fixture',name:'Fleet',active:true,livemode:false}],has_more:false});
+  throw Error('Unexpected route '+url);
  };
  await assert.rejects(route(chatRequest({message:'Check pulls',skill:'tool-health',connection:'github'}),env),/Clear the skill/);
  await assert.rejects(route(chatRequest({message:'Check pulls',connection:'github',execute:true}),env),/Clear the skill/);
@@ -1299,7 +1326,8 @@ test('GitHub and Stripe menu selections fetch only scoped fixture data; conflict
   const out=await(await route(chatRequest({message:'Show evidence',connection}),env)).json();
   assert.equal(out.reply,'Read-only summary');assert.equal(out.job,null);
  }
- assert.equal(calls.length,2);
+ // github: 1 fetch; stripe: subscriptions + products
+ assert.equal(calls.length,3);
  assert.equal(db.prepare('SELECT count(*) n FROM code_jobs').get().n,0);
 });
 

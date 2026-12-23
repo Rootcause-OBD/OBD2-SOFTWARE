@@ -1,0 +1,1 @@
+Read `.jarvis/memory/INDEX.md` first. Open only the memory files whose titles match the current task. After useful discoveries, add or update a memory under `.jarvis/memory/` with YAML frontmatter (`titulo`, `tags`, `categoria`, `creado`, `actualizado`, `estado: vigente`) and wikilinks to related slugs. Regenerate INDEX grouping if Jarvis has not already.

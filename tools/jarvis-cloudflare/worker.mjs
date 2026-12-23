@@ -13,7 +13,8 @@ import {IDS,configFor,inspectConnection} from './connections.mjs';
 import {chatConnector} from './slash-menu.mjs';
 import {threadPreferences,changeThreadPreferences,ensureThreadPreferences,personalPreferences,savePersonalPreferences,personalGuidance} from './chat-preferences.mjs';
 import {externalProvider,verifyExternalModel,externalReply,hasExternalSecret} from './external-models.mjs';
-import {businessReportProviders} from './business-connections.mjs';
+import {businessReportProviders,readStripeTestSnapshot} from './business-connections.mjs';
+import {connectorInventory,runBusinessPulse,businessPulseState,MANUAL_OAUTH_IDS} from './business-automations.mjs';
 import {dedicatedSmokeClaims,workstationEnabled,WORKSTATION_ORIGIN,DEDICATED_CHECKS} from './dedicated-policy.mjs';
 import {runnerState,queueJob,claimJob,finishJob,verifyRunnerToken,patchPrompt,validateEdits} from './runner.mjs';
 import {parseTask,taskList} from './runner-tasks.mjs';
@@ -22,6 +23,7 @@ import {commitAndOpenPR} from './github-write.mjs';
 import {customerPilotIntent,pilotReply,validatePilotNote} from './customer-pilot.mjs';
 import {listMissions,getMission,createMissionRoute,controlMission,missionScope,customerPilotTurn} from './mission-api.mjs';
 import {buildRegistrySnapshot,loadDisabledSet,isCapabilityEnabled,setPluginEnabled,deleteSkillOverride,ensurePluginTable} from './registry.mjs';
+import {listMutedAttentionIds,muteAttentionItem,unmuteAttentionItem,ensureAttentionMuteTable} from './attention.mjs';
 import {getUnifiedSettings,updateUnifiedSettings,loadSettingsMap,ensureSettingsTable} from './settings.mjs';
 import {ASSETS} from './assets.mjs';
 import {CATALOG,MODEL,MODELS,modelLabel,isModelId} from './catalog.mjs';
@@ -207,9 +209,11 @@ export async function route(req,env,ctx){const url=new URL(req.url),path=url.pat
   const [tasks,memories,messages,overrides,approvals,activity,integrations,usage]=await Promise.all([rows(env,'SELECT * FROM tasks ORDER BY created_at DESC LIMIT 250'),rows(env,'SELECT * FROM memories ORDER BY created_at DESC LIMIT 100'),threadMessages(env,selected,80),rows(env,'SELECT * FROM skills'),rows(env,'SELECT * FROM approvals ORDER BY created_at DESC LIMIT 100'),rows(env,'SELECT * FROM activity ORDER BY created_at DESC LIMIT 60'),rows(env,'SELECT id,config,updated_at,length(secret)>0 AS has_secret FROM integrations'),first(env,'SELECT count FROM limits WHERE key=?','ai:'+now().slice(0,10))]);
   const parsedIntegrations=integrations.map(x=>({...x,config:x.id==='github'?{repo:REPO}:JSON.parse(x.config)}));
   const owner=await sessionEmail(req,env);
-  const [registry,settings]=await Promise.all([buildRegistrySnapshot(env,{overrides,integrations:parsedIntegrations}),getUnifiedSettings(env,{ownerEmail:owner})]);
-  return json({chatWork:await chatWork(env,selected,{workstation:workstationEnabled(env,url.origin)}),releaseReadiness:{enforcementEnabled:false,checks:releaseSelfTests()},upgrade:await control(env),upgradeProposals:await rows(env,'SELECT * FROM upgrade_proposals ORDER BY created_at DESC LIMIT 30'),...(await listThreads(env)),thread:selected,personalization:await personalPreferences(env),tasks,memories,messages,skills:registry.skills,registry,settings,approvals,activity,integrations:parsedIntegrations,owner,model:await resolveModel(env),models:MODELS,ai:await modelConfigured(env),aiUsed:(await llmStats(env)).manual||0,aiLimit:null,llmUsage:await llmStats(env),brain:await brainState(env),runner:await runnerState(env),gstack:{version:GSTACK.version,revision:GSTACK.revision,skills:GSTACK.skills.length,runs:await gstackRuns(env,selected)}});
+  const [registry,settings,attentionMutedIds]=await Promise.all([buildRegistrySnapshot(env,{overrides,integrations:parsedIntegrations}),getUnifiedSettings(env,{ownerEmail:owner}),listMutedAttentionIds(env)]);
+  return json({chatWork:await chatWork(env,selected,{workstation:workstationEnabled(env,url.origin)}),releaseReadiness:{enforcementEnabled:false,checks:releaseSelfTests()},upgrade:await control(env),upgradeProposals:await rows(env,'SELECT * FROM upgrade_proposals ORDER BY created_at DESC LIMIT 30'),...(await listThreads(env)),thread:selected,personalization:await personalPreferences(env),tasks,memories,messages,skills:registry.skills,registry,settings,approvals,activity,integrations:parsedIntegrations,owner,model:await resolveModel(env),models:MODELS,ai:await modelConfigured(env),aiUsed:(await llmStats(env)).manual||0,aiLimit:null,llmUsage:await llmStats(env),brain:await brainState(env),runner:await runnerState(env),attentionMutedIds,gstack:{version:GSTACK.version,revision:GSTACK.revision,skills:GSTACK.skills.length,runs:await gstackRuns(env,selected)}});
  }
+ if(path==='/api/attention/mute'&&method==='POST'){const b=await body(req);const out=await muteAttentionItem(env,String(b.id||''));await audit(env,'attention','Muted attention item '+out.id);return json(out);}
+ if(path==='/api/attention/unmute'&&method==='POST'){const b=await body(req);const out=await unmuteAttentionItem(env,String(b.id||''));await audit(env,'attention','Unmuted attention item '+out.id);return json(out);}
  if(path==='/api/plugins'&&method==='GET'){
   const [overrides,integrations]=await Promise.all([rows(env,'SELECT * FROM skills'),rows(env,'SELECT id,config,updated_at,length(secret)>0 AS has_secret FROM integrations')]);
   return json(await buildRegistrySnapshot(env,{overrides,integrations:integrations.map(x=>({...x,config:x.id==='github'?{repo:REPO}:JSON.parse(x.config)}))}));
@@ -253,6 +257,21 @@ export async function route(req,env,ctx){const url=new URL(req.url),path=url.pat
  if(path.match(/^\/api\/approvals\/[a-f0-9-]+$/)&&method==='PATCH'){const b=await body(req);if(!['approved','rejected'].includes(b.status))fail(400,'Invalid decision.');const r=await run(env,"UPDATE approvals SET status=? WHERE id=? AND status='pending'",b.status,path.split('/').pop());if(!r.meta.changes)fail(409,'Proposal is missing or already reviewed.');await audit(env,'decision','Proposal '+b.status+'; no external action executed.');return json({ok:true,executed:false});}
  if(path==='/api/connections'&&method==='POST'){const b=await body(req);if(!IDS.includes(b.id))fail(400,'Unsupported connection.');await checkConnectorRead(env,b.id);if(!env.ENCRYPTION_KEY)fail(503,'Secure storage unavailable.');const cfg=configFor(b.id,b.id==='ollama'?b.model:b.resource);await quota(env,'connector-save:'+b.id,8,3600);const facts=await inspectConnection(b.id,cfg,b.secret);const secret=await seal(b.secret,env.ENCRYPTION_KEY);await run(env,'INSERT INTO integrations VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET config=excluded.config,secret=excluded.secret,updated_at=excluded.updated_at',b.id,JSON.stringify(cfg),secret,now());await audit(env,'integration','Verified and saved '+b.id+(b.id==='ollama'?' model connection.':' read connector.'));return json(facts);}
  if(path==='/api/connections/check'&&method==='POST'){const b=await body(req);return json(await readConnection(env,b.id));}
+ if(path==='/api/connections/status'&&method==='GET'){
+  const disabled=await loadDisabledSet(env);
+  const integrations=await rows(env,'SELECT id,config,updated_at,length(secret)>0 AS has_secret FROM integrations');
+  const inventory=connectorInventory(integrations,disabled);
+  const pulse=await businessPulseState(env);
+  return json({...inventory,oauthManualIds:[...MANUAL_OAUTH_IDS],pulse,readOnly:true});
+ }
+ if(path==='/api/connections/pulse'&&method==='POST'){
+  await quota(env,'business-pulse',6,3600);
+  const result=await runBusinessPulse(env,{force:true,trigger:'owner',readConnection});
+  await audit(env,'business_pulse',result.skipped
+   ?('Business pulse skipped ('+result.reason+').')
+   :('Owner ran business pulse: '+(result.samples||[]).filter(s=>s.ok).length+' ok / '+(result.samples||[]).length+' sampled.'));
+  return json(result);
+ }
  if(path==='/api/model-providers'&&method==='POST'){
   const b=await body(req,8000);
   if(!externalProvider(b.id))fail(400,'Choose OpenAI or Anthropic.');
@@ -274,7 +293,7 @@ export async function route(req,env,ctx){const url=new URL(req.url),path=url.pat
  if(path==='/api/connections/disconnect'&&method==='POST'){const b=await body(req);if(!IDS.includes(b.id)&&!['github','stripe'].includes(b.id))fail(400,'Unsupported connection.');await run(env,"UPDATE integrations SET secret='',updated_at=? WHERE id=?",now(),b.id);await audit(env,'integration','Removed saved '+b.id+' credential. Revoke at provider separately.');return json({ok:true});}
  if(path==='/api/integrations'&&method==='POST'){const b=await body(req);if(!['github','stripe'].includes(b.id))fail(400,'Unsupported integration.');let config={};if(b.id==='github'){const repo=text(b.repo,150);if(!/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(repo))fail(400,'Use owner/repository.');if(repo!==REPO)fail(400,'This workspace is dedicated to '+REPO+'.');config={repo};}if(b.id==='stripe'&&b.secret&&!/^(sk|rk)_test_/.test(b.secret))fail(400,'Only Stripe test-mode keys are supported.');if(b.secret&&(!env.ENCRYPTION_KEY||b.secret.length>1000))fail(400,'Secret cannot be saved.');const old=await first(env,'SELECT secret FROM integrations WHERE id=?',b.id);const secret=b.secret?await seal(b.secret,env.ENCRYPTION_KEY):old?.secret||'';await run(env,'INSERT INTO integrations VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET config=excluded.config,secret=excluded.secret,updated_at=excluded.updated_at',b.id,JSON.stringify(config),secret,now());await audit(env,'integration','Updated '+b.id+' configuration.');return json({ok:true});}
  if(path==='/api/integrations/github'&&method==='GET'){await checkConnectorRead(env,'github');await quota(env,'github',30,3600);const row=await first(env,"SELECT * FROM integrations WHERE id='github'");const repo=REPO;const headers={'User-Agent':'RootCause-Jarvis','Accept':'application/vnd.github+json'};if(row?.secret)headers.Authorization='Bearer '+await unseal(row.secret,env.ENCRYPTION_KEY);const r=await fetch('https://api.github.com/repos/'+repo+'/pulls?state=open&per_page=8',{headers,signal:AbortSignal.timeout(15000)});if(!r.ok)fail(502,'GitHub could not be read. Check the repository and token permissions.');const data=await r.json();return json({repo,pulls:data.map(p=>({number:p.number,title:p.title,url:p.html_url,state:p.state})),fetchedAt:now()});}
- if(path==='/api/integrations/stripe'&&method==='GET'){await checkConnectorRead(env,'stripe');const row=await first(env,"SELECT * FROM integrations WHERE id='stripe'");if(!row?.secret)fail(409,'Connect a Stripe test-mode key first.');await quota(env,'stripe',30,3600);const key=await unseal(row.secret,env.ENCRYPTION_KEY);if(!/^(sk|rk)_test_/.test(key))fail(409,'Only Stripe test-mode credentials are allowed.');const r=await fetch('https://api.stripe.com/v1/subscriptions?limit=10',{headers:{Authorization:'Bearer '+key},signal:AbortSignal.timeout(15000)});if(!r.ok)fail(502,'Stripe could not be read. Check test-mode key permissions.');const d=await r.json();if(!Array.isArray(d.data)||d.data.some(x=>x.livemode!==false))fail(502,'Stripe did not confirm this is test data.');return json({testMode:true,subscriptions:d.data.map(x=>({id:x.id,status:x.status,currency:x.currency})),fetchedAt:now()});}
+ if(path==='/api/integrations/stripe'&&method==='GET'){await checkConnectorRead(env,'stripe');const row=await first(env,"SELECT * FROM integrations WHERE id='stripe'");if(!row?.secret)fail(409,'Connect a Stripe test-mode key first.');await quota(env,'stripe',30,3600);const key=await unseal(row.secret,env.ENCRYPTION_KEY);return json(await readStripeTestSnapshot(key));}
  if(path==='/api/chat'&&method==='POST'){
   const b=await body(req,150000),content=text(b.message,4000);const thread=await threadId(env,b.thread);
   const attachments=validateAttachments(b.attachments??[]);
@@ -295,7 +314,7 @@ export async function route(req,env,ctx){const url=new URL(req.url),path=url.pat
   if(b.stream===true)return streamChat(env,ctx,thread,replyMessage,turn);
   return json(await finishChat(env,thread,replyMessage,turn,{}));
  }
- if(path==='/api/export'&&method==='GET'){await ensurePluginTable(env);await ensureSettingsTable(env);await ensureThreadPreferences(env);await auditCheckpointTable(env);await auditReceiptTable(env);const tables=['tasks','memories','messages','chat_threads','chat_thread_messages','chat_thread_preferences','skills','jarvis_plugin_state','jarvis_settings','approvals','activity','brain_config','repo_snapshot','repo_documents','brain_runs','brain_artifacts','code_jobs','runner_config','upgrade_control','upgrade_proposals','gstack_runs','chat_audit_checkpoints','chat_audit_receipts'];const data={version:2.2,exportedAt:now()};for(const table of tables){try{data[table]=await rows(env,`SELECT * FROM ${table}`);}catch{data[table]=[];}}return json(data,200,{'content-disposition':'attachment; filename="jarvis-backup.json"'});}
+ if(path==='/api/export'&&method==='GET'){await ensurePluginTable(env);await ensureSettingsTable(env);await ensureThreadPreferences(env);await ensureAttentionMuteTable(env);await auditCheckpointTable(env);await auditReceiptTable(env);const tables=['tasks','memories','messages','chat_threads','chat_thread_messages','chat_thread_preferences','skills','jarvis_plugin_state','jarvis_settings','approvals','activity','attention_mutes','brain_config','repo_snapshot','repo_documents','brain_runs','brain_artifacts','code_jobs','runner_config','upgrade_control','upgrade_proposals','gstack_runs','chat_audit_checkpoints','chat_audit_receipts'];const data={version:2.2,exportedAt:now()};for(const table of tables){try{data[table]=await rows(env,`SELECT * FROM ${table}`);}catch{data[table]=[];}}return json(data,200,{'content-disposition':'attachment; filename="jarvis-backup.json"'});}
  fail(404,'Not found.');
 }
 // One chat turn. Every outcome, including a failure, leaves an assistant entry in
@@ -394,6 +413,7 @@ async function chatTurn(env,b,thread,content,attachments,hooks={},userMessage=nu
   if(b.skill){
    if(!isCapabilityEnabled(disabled,'skill:'+b.skill,skillOrigin))fail(409,'The selected skill is disabled in Skills & Plugins.');
    skill=await first(env,'SELECT * FROM skills WHERE id=?',b.skill)||definedSkill;
+   if(skill?.requires)fail(409,'Skill /'+(skill.command||b.skill)+' is unavailable here — requires: '+skill.requires+'. Nothing was queued.');
    if(!skill)fail(400,'The selected skill is unavailable. Choose an enabled skill or General assistant.');
    if(attachments.length)fail(400,'Clear the selected skill to review attached files; attachments use a separate review mode.');
   }
@@ -436,6 +456,7 @@ async function chatTurn(env,b,thread,content,attachments,hooks={},userMessage=nu
   if(requested){
    const gstackSkillObj=GSTACK.skills.find(s=>s.command===requested.skill||s.id===requested.skill);
    if(!isCapabilityEnabled(disabled,'skill:'+(gstackSkillObj?.id||requested.skill),'gstack'))fail(409,'Skill /'+requested.skill+' is disabled. Enable it in Skills & Plugins to run it.');
+   if(gstackSkillObj?.requires)return {reply:'Skill /'+requested.skill+' is unavailable here — requires: '+gstackSkillObj.requires+'. Nothing was queued.',job:null,source:null};
    if(requested.resume)return {reply:'The saved /'+requested.skill+' checkpoint is from the runner. This direct-chat build cannot resume it. Nothing was queued or changed.',job:null,source:null};
    // No runner: a gstack request is handled directly in chat. A review reads and
    // reviews the live source now; a change prepares exact edits and opens a pull
@@ -558,16 +579,15 @@ async function readConnection(env,id){
   if(!Array.isArray(result))fail(502,'GitHub returned an invalid PR list.');
   return {provider:id,repository:REPO,scope:'read-only first 8 open pull requests',fetchedAt:now(),pulls:result.slice(0,8).map(p=>({number:p.number,title:String(p.title||'').slice(0,200),draft:!!p.draft}))};
  }
- if(id==='stripe'){
-  if(!/^(sk|rk)_test_/.test(key))fail(409,'Stripe chat only accepts a test-mode credential.');
-  let response;try{response=await fetch('https://api.stripe.com/v1/subscriptions?limit=10',{headers:{Authorization:'Bearer '+key},redirect:'manual',signal:AbortSignal.timeout(12000)});}catch{fail(502,'Stripe test mode could not be reached.');}
-  if(!response.ok)fail(response.status===429?429:502,'Stripe test mode could not be read. Check the saved test credential.');
-  let result;try{result=await response.json();}catch{fail(502,'Stripe returned an invalid test subscription response.');}
-  if(!Array.isArray(result.data)||result.data.some(x=>x.livemode!==false))fail(502,'Stripe did not confirm this is test data.');
-  const statuses={};for(const x of result.data.slice(0,10)){const status=['trialing','active','past_due','unpaid','canceled','incomplete','incomplete_expired','paused'].includes(x.status)?x.status:'unknown';statuses[status]=(statuses[status]||0)+1;}
-  return {provider:id,testMode:true,scope:'read-only subscription status sample, not revenue',sampleSize:Math.min(result.data.length,10),more:!!result.has_more,statuses,fetchedAt:now()};
- }
+ if(id==='stripe')return readStripeTestSnapshot(key);
  return inspectConnection(id,JSON.parse(row.config),key);
 }
 async function brainToken(env){const integration=await first(env,"SELECT secret FROM integrations WHERE id='github'");return integration?.secret?unseal(integration.secret,env.ENCRYPTION_KEY):'';}
-export default {async scheduled(controller,env,ctx){const task=(async()=>{if((await control(env)).paused)return;return runBrain(env,{trigger:'cron',getToken:()=>brainToken(env)});})();ctx.waitUntil(task);await task;},async fetch(req,env,ctx){let response;try{response=await route(req,env,ctx);}catch(e){const status=e.status||500;if(status===500)console.error(JSON.stringify({event:'request_error',path:new URL(req.url).pathname}));response=json({error:status===500?'Something went wrong. Please try again.':e.message},status);}const h=new Headers(response.headers);h.set('X-Content-Type-Options','nosniff');h.set('Referrer-Policy','no-referrer');h.set('X-Frame-Options','DENY');h.set('Permissions-Policy','microphone=(self), camera=(), geolocation=()');h.set('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");h.set('Strict-Transport-Security','max-age=31536000');if(new URL(req.url).pathname.startsWith('/api/'))h.set('Cache-Control','no-store');return new Response(response.body,{status:response.status,headers:h});}};
+export default {async scheduled(controller,env,ctx){const task=(async()=>{
+  if((await control(env)).paused)return;
+  // Brain and pulse are independent — a brain failure must not skip an enabled pulse.
+  let brain=null,pulse=null;
+  try{brain=await runBrain(env,{trigger:'cron',getToken:()=>brainToken(env)});}catch(e){console.error(JSON.stringify({event:'brain_cron_error',message:String(e?.message||e).slice(0,200)}));}
+  try{pulse=await runBusinessPulse(env,{trigger:'cron',readConnection});}catch(e){console.error(JSON.stringify({event:'business_pulse_error',message:String(e?.message||e).slice(0,200)}));}
+  return {brain,pulse};
+ })();ctx.waitUntil(task);await task;},async fetch(req,env,ctx){let response;try{response=await route(req,env,ctx);}catch(e){const status=e.status||500;if(status===500)console.error(JSON.stringify({event:'request_error',path:new URL(req.url).pathname}));response=json({error:status===500?'Something went wrong. Please try again.':e.message},status);}const h=new Headers(response.headers);h.set('X-Content-Type-Options','nosniff');h.set('Referrer-Policy','no-referrer');h.set('X-Frame-Options','DENY');h.set('Permissions-Policy','microphone=(self), camera=(), geolocation=()');h.set('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");h.set('Strict-Transport-Security','max-age=31536000');if(new URL(req.url).pathname.startsWith('/api/'))h.set('Cache-Control','no-store');return new Response(response.body,{status:response.status,headers:h});}};

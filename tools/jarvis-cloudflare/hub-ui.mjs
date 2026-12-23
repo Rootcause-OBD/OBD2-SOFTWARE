@@ -1,12 +1,28 @@
 // Modular Chat Workstation Hubs for JARVIS:
 //  - Unified Skills & Plugins Hub (`renderSkillsHubHTML`)
 //  - Unified 5-Tab Settings Hub (`renderSettingsHubHTML`)
+//  - Awareness hub: Attention Inbox + Capability dashboard (`renderAwarenessHubHTML`)
 // Zero inline styles (strict CSP `style-src 'self'` compliant).
 // Works identically in the browser (served as `/hub-ui.mjs`) and Node.js tests.
+
+import {
+  buildAttentionItems,
+  attentionBadgeCount,
+} from './attention.mjs';
+import {
+  buildCapabilityDashboard,
+  capabilityStatusLabel,
+  capabilityBadgeClass,
+} from './capability-status.mjs';
 
 const escHtml = s => String(s ?? '').replace(/[&<>"']/g, c => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
 }[c]));
+
+export const AWARENESS_TABS = [
+  ['inbox', 'Attention Inbox'],
+  ['capabilities', 'Capabilities'],
+];
 
 export const SETTINGS_TABS = [
   ['general', 'General & Workspace'],
@@ -244,6 +260,7 @@ export function renderSettingsHubHTML(data, {
       `<div class="check-stack">` +
       `<label class="check-row"><input type="checkbox" name="runnerEnabled" ${ex.runnerEnabled ? 'checked' : ''}><span>Enable Code &amp; gstack Runner queue</span></label>` +
       `<label class="check-row"><input type="checkbox" name="brainEnabled" ${ex.brainEnabled ? 'checked' : ''}><span>Enable 5-minute scheduled Autonomous Brain observer</span></label>` +
+      `<label class="check-row"><input type="checkbox" name="businessPulseEnabled" ${ex.businessPulseEnabled ? 'checked' : ''}><span>Enable business connector pulse (read-only sample of connected providers every ~6 hours)</span></label>` +
       `<label class="check-row"><input type="checkbox" name="limitsEnabled" ${ex.limitsEnabled ? 'checked' : ''}><span>Enforce concurrent &amp; daily job rate limits</span></label>` +
       `</div>` +
       `<div class="form-grid-3">` +
@@ -251,7 +268,7 @@ export function renderSettingsHubHTML(data, {
       `<label class="field"><span>Max daily code jobs (1–100)</span><input type="number" name="maxDailyCodeJobs" min="1" max="100" required value="${Number(ex.maxDailyCodeJobs || 8)}"></label>` +
       `<label class="field"><span>Max daily gstack runs (1–50)</span><input type="number" name="maxDailyGstackRuns" min="1" max="50" required value="${Number(ex.maxDailyGstackRuns || 5)}"></label>` +
       `</div>` +
-      `<h4 class="subhead">Autonomous Missions v1 Default Budgets</h4>` +
+      `<h4 class="subhead">Mission draft default budgets</h4>` +
       `<div class="form-grid-3">` +
       `<label class="field"><span>Deadline hours (1–24)</span><input type="number" name="missionDefaultHours" min="1" max="24" required value="${Number(ms.defaultHours || 12)}"></label>` +
       `<label class="field"><span>Max slices (1–48)</span><input type="number" name="missionDefaultMaxSlices" min="1" max="48" required value="${Number(ms.defaultMaxSlices || 24)}"></label>` +
@@ -273,7 +290,7 @@ export function renderSettingsHubHTML(data, {
         `<div class="card-grid">` +
         conns.map(cn =>
           `<article class="card"><div class="card-top"><strong>${escHtml(cn.title)}</strong>` +
-          `<span class="badge ${cn.connected ? 'ok' : ''}">${cn.connected ? 'Secret saved' : 'Unconnected'}</span></div>` +
+          `<span class="badge ${cn.connected ? 'ok' : 'warn'}">${cn.connected ? 'Connected' : 'Disconnected'}</span></div>` +
           `<p class="card-desc">${escHtml(cn.description)}</p>` +
           `<div class="card-foot">${toggleButton(cn.pluginId, cn.enabled, cn.title)}` +
           `<button type="button" class="btn secondary sm" data-page="plugins">Configure</button></div></article>`
@@ -286,3 +303,91 @@ export function renderSettingsHubHTML(data, {
     `<p class="ws-sub">Workspace isolation, models, skills &amp; plugins, execution guardrails, and encrypted connections.</p></div></div>` +
     `<div class="ws-body">${tabsBar}${body}</div>`;
 }
+
+function goButton(go, label = 'Go') {
+  if (!go) return '';
+  if (go.href) {
+    return `<a class="btn primary sm" href="${escHtml(go.href)}" target="_blank" rel="noopener noreferrer">${escHtml(label)}</a>`;
+  }
+  const attrs = [
+    `data-page="${escHtml(go.page || 'chat')}"`,
+    go.settingsTab ? `data-open-settings-tab="${escHtml(go.settingsTab)}"` : '',
+    go.workTab ? `data-work-tab="${escHtml(go.workTab)}"` : '',
+    go.runnerTab ? `data-runner-tab="${escHtml(go.runnerTab)}"` : '',
+  ].filter(Boolean).join(' ');
+  return `<button type="button" class="btn primary sm" ${attrs}>${escHtml(label)}</button>`;
+}
+
+/** Attention Inbox + live capability dashboard (HQ P2 foundations). */
+export function renderAwarenessHubHTML(data, uiState = {}) {
+  const tab = uiState.awarenessTab === 'capabilities' ? 'capabilities' : 'inbox';
+  const mutedIds = data?.attentionMutedIds || [];
+  const items = buildAttentionItems({
+    approvals: data?.approvals || [],
+    upgradeProposals: data?.upgradeProposals || [],
+    tasks: data?.tasks || [],
+    runner: data?.runner || {},
+    brain: data?.brain || {},
+    mutedIds,
+  });
+  const openCount = attentionBadgeCount(items);
+  const caps = buildCapabilityDashboard({
+    registry: data?.registry || {},
+    runner: data?.runner || {},
+    brain: data?.brain || {},
+    ai: Boolean(data?.ai),
+    upgrade: data?.upgrade || {},
+    workspaceUrl: uiState.workspaceUrl,
+  });
+
+  const tabsBar = `<div class="pill-tabs" role="tablist" aria-label="Awareness sections">` +
+    AWARENESS_TABS.map(([id, label]) =>
+      `<button type="button" role="tab" aria-selected="${tab === id}" ` +
+      `class="pill-tab ${tab === id ? 'is-active' : ''}" data-awareness-tab="${escHtml(id)}">` +
+      `${escHtml(label)}${id === 'inbox' && openCount ? ` (${openCount})` : ''}</button>`
+    ).join('') + `</div>`;
+
+  let body = '';
+  if (tab === 'inbox') {
+    body =
+      `<div class="callout">HQ Attention Inbox aggregates live owner actions from approvals, exact code proposals, high-priority tasks, and failed runner/brain signals. Local Workspace watches (mail/page/atencion) join after the Workspace↔HQ bridge — they are not mocked here.</div>` +
+      (items.length
+        ? `<div class="ws-stack">` + items.map(item =>
+          `<article class="card">` +
+            `<div class="card-top"><h3 class="card-title">${escHtml(item.title)}</h3>` +
+            `<span class="badge ${escHtml(item.severity)}">${escHtml(item.source)}</span></div>` +
+            `<p class="card-desc">${escHtml(item.detail)}</p>` +
+            `<div class="card-foot">` +
+              goButton(item.go, 'Go') +
+              `<button type="button" class="btn secondary sm" data-attention-mute="${escHtml(item.id)}">Mute</button>` +
+            `</div></article>`
+        ).join('') + `</div>`
+        : `<div class="empty-state"><strong>Inbox clear</strong><p>No unmuted HQ attention items. Muted items stay hidden until the underlying signal resolves or you clear mutes from export/DB.</p></div>`);
+  } else {
+    const s = caps.summary;
+    body =
+      `<div class="callout">Live HQ readiness from the Skills &amp; Plugins registry, runner, brain, and model connection. Desktop control and always-on wake stay <strong>Workspace only</strong> — open Workspace when those are required.</div>` +
+      `<div class="stat-grid">` +
+        `<div class="stat-card"><span>Ready</span><strong>${s.ready}</strong><small>Live on HQ</small></div>` +
+        `<div class="stat-card"><span>Needs setup</span><strong>${s.needsSetup}</strong><small>Keys / heartbeat</small></div>` +
+        `<div class="stat-card"><span>Paused / off</span><strong>${s.paused + s.disabled}</strong><small>Owner toggles</small></div>` +
+        `<div class="stat-card"><span>Workspace only</span><strong>${s.workspaceOnly}</strong><small>Not in this Worker</small></div>` +
+      `</div>` +
+      `<div class="ws-stack">` + caps.rows.map(row =>
+        `<article class="card">` +
+          `<div class="card-top"><h3 class="card-title">${escHtml(row.title)}</h3>` +
+          `<span class="badge ${capabilityBadgeClass(row.status)}">${escHtml(capabilityStatusLabel(row.status))}</span></div>` +
+          `<p class="card-desc">${escHtml(row.detail)}</p>` +
+          `<div class="card-foot">${goButton(row.go, row.plane === 'workspace' ? 'Open Workspace' : 'Open')}</div>` +
+        `</article>`
+      ).join('') + `</div>`;
+  }
+
+  return `<div class="ws-head"><div><h1>Awareness</h1>` +
+    `<p class="ws-sub">Attention inbox with Go/Mute, plus a live “what can Jarvis do now” capability dashboard.</p></div>` +
+    `<button type="button" class="btn secondary sm" data-page="overview">Overview</button></div>` +
+    `<div class="ws-body">${tabsBar}${body}</div>`;
+}
+
+export { buildAttentionItems, attentionBadgeCount, buildCapabilityDashboard };
+

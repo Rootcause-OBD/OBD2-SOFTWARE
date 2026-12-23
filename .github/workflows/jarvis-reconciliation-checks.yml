@@ -32,5 +32,9 @@ jobs:
           rg --version
       - name: Check JavaScript syntax
         run: find tools/jarvis-cloudflare -path '*/deployed' -prune -o -name '*.mjs' -print0 | xargs -0 -n 1 node --check
+      - name: Reject hollow stub / planned UI copy
+        run: bash tools/jarvis-cloudflare/scripts/check-no-stubs.sh
+      - name: Pack browser assets from source
+        run: node tools/jarvis-cloudflare/build-assets.mjs
       - name: Run synthetic project regressions
         run: node --test tools/jarvis-cloudflare/tests/*.test.mjs

@@ -1,11 +1,36 @@
 import { attachSlashMenu, menuEntries } from '/slash-menu.mjs';
-import { renderSkillsHubHTML, renderSettingsHubHTML } from '/hub-ui.mjs';
+import { renderSkillsHubHTML, renderSettingsHubHTML, renderAwarenessHubHTML, buildAttentionItems, attentionBadgeCount, buildCapabilityDashboard } from '/hub-ui.mjs';
+import { DEFAULT_WORKSPACE_VOICE_URL } from '/voice.js';
 import { createVoiceAssistant } from '/voice.js';
 
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
 }[c]));
+
+/** Format Stripe Settings “Check test subs” from readStripeTestSnapshot (no per-sub id list). */
+function formatStripeCheck(r) {
+  if (!r || r.provider !== 'stripe') return 'Connected to Stripe test mode.';
+  const lines = [];
+  const sampleSize = Number.isFinite(Number(r.sampleSize)) ? Number(r.sampleSize) : null;
+  const sampleLabel = sampleSize === null
+    ? 'Subscription sample'
+    : `Subscription sample (${sampleSize}${r.more ? '+; more exist' : ''} shown)`;
+  lines.push(sampleLabel + '.');
+  const statuses = r.statuses && typeof r.statuses === 'object' ? Object.entries(r.statuses) : [];
+  if (statuses.length) lines.push('Statuses: ' + statuses.map(([k, n]) => `${k}×${n}`).join(', '));
+  else lines.push('No subscriptions in sample.');
+  const currencies = r.currencies && typeof r.currencies === 'object' ? Object.entries(r.currencies) : [];
+  if (currencies.length) lines.push('Currencies: ' + currencies.map(([k, n]) => `${k.toUpperCase()}×${n}`).join(', '));
+  if (Array.isArray(r.products) && r.products.length) {
+    const productCap = Number.isFinite(Number(r.productSampleSize)) ? Number(r.productSampleSize) : r.products.length;
+    lines.push(`Products (${productCap}${r.productsMore ? '+' : ''} shown): ` + r.products.map(p => `${p.name || p.id}${p.active === false ? ' (inactive)' : ''}`).join(', '));
+  } else if (r.productsUnavailable) {
+    lines.push('Products: unavailable for this credential (subscription sample still OK).');
+  }
+  lines.push('Test mode only — not live MRR.');
+  return lines.join('\n');
+}
 
 const REPO_URL = 'https://github.com/Rootcause-OBD/OBD2-SOFTWARE';
 
@@ -14,6 +39,8 @@ const PAGES = [
   ['tasks', 'Tasks & Approvals'],
   ['approvals', 'Tasks & Approvals'],
   ['activity', 'Tasks & Approvals'],
+  ['attention', 'Awareness'],
+  ['capabilities', 'Awareness'],
   ['runner', 'Code Runner'],
   ['brain', 'Code Runner'],
   ['missions', 'Missions'],
@@ -64,13 +91,6 @@ const CONNECTOR_UI = [
   ['brave-search', 'Brave Web Research', 'Fixed RootCause research topic', 'Search API key. Runs scoped AU vehicle diagnostics searches as untrusted data.', 'https://api.search.brave.com/'],
 ];
 
-const PLANNED_UI = [
-  ['Direct bank feeds', 'Use authorized accounting provider; separate banking API not implemented.'],
-  ['Automatic OAuth renewal', 'Register provider applications and encrypted refresh-token flow; temporary tokens renew manually.'],
-  ['Self-hosted n8n', 'Requires an approved fixed endpoint and separately scoped signed workflow execution.'],
-  ['External write actions', 'Approval policy, account authorization, staging tests, and action-specific controls required.'],
-];
-
 // ── State ────────────────────────────────────────────────────────────────────
 let data = null;
 let page = 'chat';
@@ -96,7 +116,12 @@ let pluginQuery = '';
 let workTab = 'tasks';
 let runnerTab = 'queue';
 let knowledgeTab = 'library';
+let awarenessTab = 'inbox';
 let connQuery = '';
+/** Last successful local pulse payload (never a skipped run — those are toast-only). */
+let pulseResultView = null;
+/** One-shot skip reason shown above the last successful detail, then cleared. */
+let pulseSkipNote = null;
 let missionsLoading = false;
 let toastTimer;
 
@@ -180,7 +205,8 @@ function isVoiceToolEnabled() {
 }
 
 function enabledSkills() {
-  return (data?.skills || []).filter(s => s.enabled !== false);
+  // Exclude gstack skills that need device/provider extras HQ cannot satisfy.
+  return (data?.skills || []).filter(s => s.enabled !== false && !s.requires);
 }
 
 function iconSvg(id) {
@@ -192,6 +218,7 @@ function iconSvg(id) {
     knowledge: 'M4 5a2 2 0 0 1 2-2h12v18H6a2 2 0 0 1-2-2V5z M8 7h6 M8 11h6',
     skills: 'M12 2l2.4 7.4H22l-6.2 4.5 2.4 7.4L12 16.8l-6.2 4.5 2.4-7.4L2 9.4h7.6L12 2z',
     overview: 'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
+    attention: 'M12 3a6 6 0 0 1 6 6c0 4-6 10-6 10S6 13 6 9a6 6 0 0 1 6-6z M12 11a2 2 0 1 0 0-4 2 2 0 0 0 0 4z',
     brain: 'M12 4v16 M7 5a4 4 0 0 0-3 6.5A4 4 0 0 0 8 19h4 M17 5a4 4 0 0 1 3 6.5A4 4 0 0 1 16 19h-4',
     code: 'M8 7l-5 5 5 5 M16 7l5 5-5 5 M13.5 4l-3 16',
     finance: 'M4 3h16v18H4z M8 8h8 M8 12h2 M14 12h2 M8 16h2 M14 16h2',
@@ -220,6 +247,8 @@ function applyCanonicalRoute(id) {
   if (id === 'models') { page = 'settings'; settingsTab = 'models'; return; }
   if (id === 'plugins') { page = 'settings'; settingsTab = 'connections'; return; }
   if (id === 'command' || id === 'more') { page = 'overview'; return; }
+  if (id === 'capabilities') { page = 'attention'; awarenessTab = 'capabilities'; return; }
+  if (id === 'attention') { page = 'attention'; awarenessTab = 'inbox'; return; }
   page = id;
 }
 
@@ -236,6 +265,7 @@ function urlFor(targetId) {
   if (targetId === 'knowledge' && knowledgeTab === 'memory') return '/dashboard/memory';
   if (targetId === 'settings' && settingsTab === 'models') return '/dashboard/models';
   if (targetId === 'settings' && settingsTab === 'connections') return '/dashboard/plugins';
+  if (targetId === 'attention' && awarenessTab === 'capabilities') return '/dashboard/capabilities';
   return '/dashboard/' + targetId;
 }
 
@@ -443,6 +473,14 @@ function renderSidebar() {
   const pendingApprovals = (data?.approvals || []).filter(a => a.status === 'pending').length;
   const workBadge = openTasks + pendingApprovals;
   const activeJobs = (data?.runner?.jobs || []).filter(j => ['queued', 'running'].includes(j.status)).length;
+  const attentionCount = attentionBadgeCount(buildAttentionItems({
+    approvals: data?.approvals || [],
+    upgradeProposals: data?.upgradeProposals || [],
+    tasks: data?.tasks || [],
+    runner: data?.runner || {},
+    brain: data?.brain || {},
+    mutedIds: data?.attentionMutedIds || [],
+  }));
 
   const navBtn = (id, label, icon, count = 0, warn = false) =>
     `<button type="button" class="nav-item ${page === id ? 'is-active' : ''}" data-page="${id}" ${page === id ? 'aria-current="page"' : ''}>` +
@@ -456,6 +494,7 @@ function renderSidebar() {
   navEl.innerHTML =
     `<div class="nav-section">` +
       `<span class="nav-section-label">Workspace</span>` +
+      navBtn('attention', 'Awareness', 'attention', attentionCount, attentionCount > 0) +
       navBtn('tasks', 'Tasks & Approvals', 'tasks', workBadge, pendingApprovals > 0) +
       navBtn('runner', 'Code Runner', 'runner', activeJobs, activeJobs > 0) +
       navBtn('missions', 'Missions', 'missions') +
@@ -687,7 +726,7 @@ function renderChat(v) {
       `<h1>${esc(greeting())}.</h1>` +
       `<p>Ask about RootCause code, run checks, launch a <code class="inline-code">/gstack</code> workflow, or plan operations.</p>` +
       `<div class="starter-grid">` +
-        `<button type="button" class="starter-card" data-prompt="Give me a concise daily business briefing using verified workspace context.">${iconSvg('overview')}<div><strong>Daily briefing</strong><small>Open tasks, approvals, and recent repo activity.</small></div></button>` +
+        `<button type="button" class="starter-card" data-prompt="Give me a concise daily business briefing using verified workspace context and any connected read-only business connectors (Stripe test, Resend, etc.). Say which connectors are disconnected.">${iconSvg('overview')}<div><strong>Daily briefing</strong><small>Tasks, approvals, repo activity, and connected SaaS samples.</small></div></button>` +
         `<button type="button" class="starter-card" data-prompt="Review RootCause subscription tiers across web and Android using actual repository evidence.">${iconSvg('code')}<div><strong>Review source code</strong><small>Inspect pinned repository files with exact citations.</small></div></button>` +
         `<button type="button" class="starter-card" data-slash-fill="/review ">${iconSvg('runner')}<div><strong>Run /review workflow</strong><small>Launch an executable gstack code review in CI.</small></div></button>` +
         `<button type="button" class="starter-card" data-page="skills">${iconSvg('skills')}<div><strong>Browse Skills &amp; Plugins</strong><small>Search 106+ skills, core tools, and 18 connectors.</small></div></button>` +
@@ -737,6 +776,17 @@ function renderChat(v) {
       getEntries: () => menuEntries(data.skills, data.integrations, data.registry?.disabledIds || []),
       onSelect: entry => {
         slashConnection = null;
+        if (entry.runnable === false) {
+          selectedSkill = '';
+          const sel = $('#chat-skill');
+          if (sel) sel.value = '';
+          toast(entry.requires
+            ? `“${entry.title}” needs: ${entry.requires}. Not available in this HQ workspace.`
+            : `“${entry.title}” is not available to run here.`);
+          const chips = $('#composer-chips');
+          if (chips) chips.innerHTML = composerChipsHTML();
+          return;
+        }
         if (entry.kind === 'skill') {
           selectedSkill = entry.skill;
           const sel = $('#chat-skill');
@@ -973,7 +1023,11 @@ function renderRunnerHub(v) {
       `</section>`;
   }
 
-  v.innerHTML = `<div class="ws-page"><div class="ws-head"><div><h1>Code Runner &amp; Brain</h1><p class="ws-sub">CI execution queue, verification checks, and scheduled repository observer.</p></div></div><div class="ws-body">${tabs}${body}</div></div>`;
+  const pollErr = runnerTab === 'queue' ? data.runnerPollError : data.brainPollError;
+  const errBanner = pollErr
+    ? `<p class="form-error" role="alert">Status refresh failed: ${esc(pollErr)}. Showing the last known state — tap Refresh to retry.</p>`
+    : '';
+  v.innerHTML = `<div class="ws-page"><div class="ws-head"><div><h1>Code Runner &amp; Brain</h1><p class="ws-sub">CI execution queue, verification checks, and scheduled repository observer.</p></div></div><div class="ws-body">${tabs}${errBanner}${body}</div></div>`;
   const ta = $('#runner-code-form textarea');
   if (ta) ta.value = draft;
   const prof = $('#runner-profile');
@@ -1030,33 +1084,35 @@ function missionStepRowHTML(kind) {
 function renderMissions(v) {
   if (data.missions === undefined) {
     if (!missionsLoading) loadMissions();
-    v.innerHTML = `<div class="ws-page"><div class="ws-head"><div><h1>Autonomous Missions</h1><p class="ws-sub">Owner-controlled bounded workstreams.</p></div></div><div class="ws-body"><p class="card-meta">Loading missions…</p></div></div>`;
+    v.innerHTML = `<div class="ws-page"><div class="ws-head"><div><h1>Mission drafts</h1><p class="ws-sub">Orchestration records only — the unattended executor is not armed.</p></div></div><div class="ws-body"><p class="card-meta">Loading missions…</p></div></div>`;
     return;
   }
   const list = data.missions || [];
   const ms = data.settings?.missions || { defaultHours: 12, defaultMaxSlices: 24, defaultMaxRepairs: 2 };
+  // Honesty choice (P0): keep create/list/pause/resume/cancel for durable drafts,
+  // but do not imply an armed autonomous executor. Full executor remains MISSION-COMPLETION.md.
   const form =
-    `<details class="mission-create"><summary>＋ Create new mission</summary>` +
+    `<details class="mission-create"><summary>＋ Draft a mission plan</summary>` +
       `<form id="mission-form" class="ws-stack">` +
-        `<label class="field"><span>Objective</span><textarea name="objective" rows="2" maxlength="2000" required placeholder="What should this mission accomplish?"></textarea></label>` +
-        `<div id="mission-steps"><p class="card-meta">Ordered steps (a patch step requires a later test and review step).</p>${missionStepRowHTML('inspect')}${missionStepRowHTML('plan')}</div>` +
+        `<label class="field"><span>Objective</span><textarea name="objective" rows="2" maxlength="2000" required placeholder="What should this mission plan track?"></textarea></label>` +
+        `<div id="mission-steps"><p class="card-meta">Ordered steps for the draft plan (a patch step requires a later test and review step).</p>${missionStepRowHTML('inspect')}${missionStepRowHTML('plan')}</div>` +
         `<div class="btn-row"><button type="button" class="btn secondary sm" data-mission-step="add">＋ Add step</button></div>` +
         `<details class="ws-details"><summary>Budget overrides (optional)</summary><div class="form-grid-3">` +
           `<label class="field"><span>Hours (1–24)</span><input name="hours" type="number" min="1" max="24" placeholder="${ms.defaultHours}"></label>` +
           `<label class="field"><span>Max slices (1–48)</span><input name="maxSlices" type="number" min="1" max="48" placeholder="${ms.defaultMaxSlices}"></label>` +
           `<label class="field"><span>Max repairs (0–3)</span><input name="maxRepairs" type="number" min="0" max="3" placeholder="${ms.defaultMaxRepairs}"></label>` +
         `</div><label class="field"><span>Pinned base SHA (40 hex, optional)</span><input name="baseSha" type="text" maxlength="40" placeholder="Leave blank for latest"></label></details>` +
-        `<div class="card-foot"><button class="btn primary" type="submit">Create mission</button></div>` +
+        `<div class="card-foot"><button class="btn primary" type="submit">Save draft plan</button></div>` +
       `</form></details>`;
 
   const cards = list.length
     ? list.map(missionCardHTML).join('')
-    : `<div class="empty-state"><strong>No missions yet</strong><p>Create a bounded mission above to plan and track multi-step work.</p></div>`;
+    : `<div class="empty-state"><strong>No mission drafts yet</strong><p>Save a bounded plan above. Nothing runs until an isolated executor is armed in a later release.</p></div>`;
 
   v.innerHTML =
-    `<div class="ws-page"><div class="ws-head"><div><h1>Autonomous Missions</h1><p class="ws-sub">Bounded, owner-controlled plans scoped strictly to RootCause.</p></div>` +
+    `<div class="ws-page"><div class="ws-head"><div><h1>Mission drafts</h1><p class="ws-sub">Owner-scoped orchestration records for RootCause — not an activated autonomous agent.</p></div>` +
     `<button type="button" class="btn secondary sm" data-mission-refresh="1">↻ Refresh</button></div>` +
-    `<div class="ws-body"><div class="callout">Missions record state and bounded plans only. Creating or controlling a mission never runs code, calls a model, publishes, or deploys automatically.</div>${form}<div class="mission-list">${cards}</div></div></div>`;
+    `<div class="ws-body"><div class="callout"><strong>Executor not armed.</strong> Creating or controlling a mission never runs models, schedules slices, publishes code, or deploys. Pause/resume/cancel only update the stored draft state machine.</div>${form}<div class="mission-list">${cards}</div></div></div>`;
 }
 
 async function loadMissions() {
@@ -1320,7 +1376,7 @@ function modelsCardHTML() {
   ).join('');
 
   return `<article class="card">` +
-    `<div class="card-top"><h3 class="card-title">Ollama Cloud · ${esc(active.label)}</h3><span class="badge ${data?.ai ? 'ok' : 'warn'}">${data?.ai ? 'Key connected' : 'Setup required'}</span></div>` +
+    `<div class="card-top"><h3 class="card-title">Ollama Cloud · ${esc(active.label)}</h3><span class="badge ${data?.ai ? 'ok' : 'warn'}">${data?.ai ? 'Connected' : 'Disconnected'}</span></div>` +
     `<p class="card-desc">Powers chat, repository reviews, exact code patches, and all 63 gstack workflows. Keys are encrypted with AES-GCM and never returned to the browser.</p>` +
     picker +
     `<form data-connection="ollama" class="ws-stack">` +
@@ -1394,30 +1450,118 @@ function capabilitiesPanelHTML() {
     `</ul></article>`;
 }
 
+const OAUTH_MANUAL_IDS = new Set(['xero', 'google-ads', 'meta-ads', 'ga4', 'search-console', 'gmail', 'calendar']);
+
+function formatPulseResult(pulse) {
+  if (!pulse || typeof pulse !== 'object') return '';
+  if (pulse.skipped) return `Skipped (${pulse.reason || 'unknown'}).`;
+  if (!Array.isArray(pulse.samples) && pulse.okCount === undefined) return '';
+  return JSON.stringify({
+    fetchedAt: pulse.fetchedAt || null,
+    inventory: pulse.inventory || null,
+    samples: Array.isArray(pulse.samples)
+      ? pulse.samples.map(s => s.ok
+        ? { id: s.id, ok: true, summary: s.summary }
+        : { id: s.id, ok: false, error: s.error, needsReauth: s.needsReauth })
+      : undefined,
+    okCount: pulse.okCount,
+    failCount: pulse.failCount,
+    note: pulse.note || null,
+  }, null, 2);
+}
+
+/** Prefer the newest successful sample set; never let a skipped local run hide server results. */
+function resolvePulseDetail(local, server) {
+  const localTs = local?.fetchedAt ? Date.parse(local.fetchedAt) : NaN;
+  const serverTs = server?.fetchedAt ? Date.parse(server.fetchedAt) : NaN;
+  if (local && !local.skipped) {
+    if (!server || !Number.isFinite(serverTs) || (Number.isFinite(localTs) && localTs >= serverTs)) return local;
+  }
+  return server || null;
+}
+
+function pulseRatioLabel(pulse) {
+  if (!pulse || pulse.skipped) return '—';
+  const samples = Array.isArray(pulse.samples) ? pulse.samples : null;
+  const ok = Number.isFinite(pulse.okCount) ? pulse.okCount : (samples ? samples.filter(s => s.ok).length : null);
+  const fail = Number.isFinite(pulse.failCount) ? pulse.failCount : (samples ? samples.filter(s => !s.ok).length : null);
+  if (ok === null || fail === null) return '—';
+  return ok + '/' + (ok + fail);
+}
+
 function connectionsPanelHTML() {
   const gh = (data?.integrations || []).find(i => i.id === 'github');
   const stripe = (data?.integrations || []).find(i => i.id === 'stripe');
   const q = connQuery.trim().toLowerCase();
   const filtered = CONNECTOR_UI.filter(([id, title, , help]) => !q || `${id} ${title} ${help}`.toLowerCase().includes(q));
+  const disabled = new Set(data?.registry?.disabledIds || []);
+  const secretIds = new Set((data?.integrations || []).filter(i => i.has_secret && i.id !== 'ollama').map(i => i.id));
+  const catalogIds = ['github', 'stripe', ...CONNECTOR_UI.map(([id]) => id)];
+  const connectedN = catalogIds.filter(id => secretIds.has(id) && !disabled.has('connector:' + id)).length;
+  const disabledN = catalogIds.filter(id => disabled.has('connector:' + id)).length;
+  // GitHub without a token is still usable (public) — not counted as disconnected.
+  const discHonest = catalogIds.filter(id => {
+    if (disabled.has('connector:' + id)) return false;
+    if (secretIds.has(id)) return false;
+    return id !== 'github';
+  }).length;
+  const ex = data?.settings?.execution || {};
+  const pulse = resolvePulseDetail(pulseResultView, ex.businessPulseLastResult);
+  // Keep local cache aligned with whichever successful sample set we display.
+  if (pulse && !pulse.skipped) pulseResultView = pulse;
+  const pulseAt = pulse?.fetchedAt || ex.businessPulseLastAt;
+  const pulseDetail = formatPulseResult(pulse);
+  // Only consume when Connections is the active tab — Settings always receives this
+  // panel string, and a hidden rebuild must not wipe the one-shot skip message.
+  const skipNote = settingsTab === 'connections' ? pulseSkipNote : null;
+  if (settingsTab === 'connections') pulseSkipNote = null;
+  const ghOff = disabled.has('connector:github');
+  const ghOn = Boolean(gh?.has_secret) && !ghOff;
+  const ghBadge = ghOff
+    ? (gh?.has_secret ? 'Disabled · credential saved' : 'Disabled')
+    : (gh?.has_secret ? 'Connected' : 'Public · rate limited');
+  const stripeOff = disabled.has('connector:stripe');
+  const stripeOn = Boolean(stripe?.has_secret) && !stripeOff;
+  const stripeBadge = stripeOff
+    ? (stripe?.has_secret ? 'Disabled · credential saved' : 'Disabled')
+    : (stripe?.has_secret ? 'Connected' : 'Disconnected');
 
-  return `<div class="callout">Secrets are AES-GCM encrypted in D1 and never returned to the browser or exposed to untrusted sandboxes. All business connectors are strictly read-only.</div>` +
+  return `<div class="callout">Secrets are AES-GCM encrypted in D1 and never returned to the browser or exposed to untrusted sandboxes. All business connectors are strictly <strong>read-only</strong>. Disconnected cards cannot Check or Review until you verify &amp; save a scoped credential. Short-lived OAuth tokens (Xero, Google, Meta) must be re-pasted when Check fails — there is no automatic OAuth renewal.</div>` +
+    `<div class="ws-stack">` +
+    `<div class="stat-grid">` +
+      `<div class="stat-card"><span>Connected</span><strong>${connectedN}</strong><small>Encrypted secrets in D1</small></div>` +
+      `<div class="stat-card"><span>Disconnected</span><strong>${discHonest}</strong><small>Honest empty — not wired</small></div>` +
+      `<div class="stat-card"><span>Disabled plugins</span><strong>${disabledN}</strong><small>Credential may still be saved</small></div>` +
+      `<div class="stat-card"><span>Business pulse</span><strong>${ex.businessPulseEnabled ? 'On' : 'Off'}</strong><small>${pulseAt ? 'Last ' + esc(safeDate(pulseAt)) : 'No run yet'} · ${pulseRatioLabel(pulse)}</small></div>` +
+    `</div>` +
+    `<article class="card">` +
+      `<div class="card-top"><h3 class="card-title">Business pulse automation</h3><span class="badge ${ex.businessPulseEnabled ? 'ok' : 'warn'}">${ex.businessPulseEnabled ? 'Scheduled' : 'Disabled'}</span></div>` +
+      `<p class="card-desc">Opt-in cron samples up to 5 <em>already connected</em> read-only connectors every ~6 hours (alongside the brain tick). Keeps one rolling memory slot + activity row. Never sends email, charges, or triggers n8n. Paused execution blocks both cron and Run pulse now.</p>` +
+      (skipNote ? `<p class="card-meta">Last run skipped (${esc(skipNote)}). Showing the latest successful sample below when available.</p>` : '') +
+      `<div class="card-foot">` +
+        `<button type="button" class="btn secondary sm" data-page="settings" data-open-settings-tab="execution">Open Execution settings</button>` +
+        `<button type="button" class="btn primary sm" data-business-pulse="1" ${busy ? 'disabled' : ''}>Run pulse now</button>` +
+      `</div>` +
+      `<pre class="output-pre" id="business-pulse-result"${pulseDetail ? '' : ' hidden'}>${pulseDetail ? esc(pulseDetail) : ''}</pre>` +
+    `</article>` +
+    `</div>` +
     `<div class="hub-toolbar"><input id="conn-search-input" class="search-field" type="search" value="${esc(connQuery)}" placeholder="Filter integrations (GitHub, Stripe, Xero, Cloudflare, GA4…)" aria-label="Filter integrations"></div>` +
     `<div class="card-grid">` +
-      `<article class="card">` +
-        `<div class="card-top"><h3 class="card-title">GitHub Repository</h3><span class="badge ${gh?.has_secret ? 'ok' : 'warn'}">${gh?.has_secret ? 'Token saved' : 'Public · rate limited'}</span></div>` +
+      `<article class="card ${ghOn || (!ghOff && !gh?.has_secret) ? '' : 'is-disabled'}">` +
+        `<div class="card-top"><h3 class="card-title">GitHub Repository</h3><span class="badge ${ghOn ? 'ok' : 'warn'}">${ghBadge}</span></div>` +
         `<p class="card-desc">Opens pinned repository files in chat, reads open PRs, and wakes the Actions runner immediately.</p>` +
         `<form id="github-form" class="ws-stack">` +
           `<label class="field"><span>Repository</span><input name="repo" type="text" readonly value="${esc(gh?.config?.repo || 'Rootcause-OBD/OBD2-SOFTWARE')}" required></label>` +
           `<label class="field"><span>Optional GitHub token</span><input name="secret" type="password" autocomplete="off" placeholder="Leave blank to keep existing token"></label>` +
-          `<div class="card-foot"><button class="btn primary sm" type="submit">Save</button><button type="button" class="btn secondary sm" data-check="github">Check repo</button>${gh?.has_secret ? `<button type="button" class="btn ghost sm" data-connection-action="disconnect" data-id="github">Remove</button>` : ''}</div>` +
+          `<div class="card-foot"><button class="btn primary sm" type="submit">Save</button><button type="button" class="btn secondary sm" data-check="github" ${ghOff ? 'disabled' : ''}>Check repo</button>${gh?.has_secret ? `<button type="button" class="btn ghost sm" data-connection-action="disconnect" data-id="github">Remove</button>` : ''}</div>` +
         `</form><pre class="output-pre" id="github-result" hidden></pre>` +
       `</article>` +
-      `<article class="card">` +
-        `<div class="card-top"><h3 class="card-title">Stripe (Test Mode)</h3><span class="badge ${stripe?.has_secret ? 'ok' : ''}">${stripe?.has_secret ? 'Configured' : 'Not connected'}</span></div>` +
-        `<p class="card-desc">Inspects test-mode subscriptions only (<code class="inline-code">sk_test_</code> / <code class="inline-code">rk_test_</code>). Cannot charge or refund.</p>` +
+      `<article class="card ${stripeOn ? '' : 'is-disabled'}">` +
+        `<div class="card-top"><h3 class="card-title">Stripe (Test Mode)</h3><span class="badge ${stripeOn ? 'ok' : 'warn'}">${stripeBadge}</span></div>` +
+        `<p class="card-desc">Inspects test-mode subscriptions only (<code class="inline-code">sk_test_</code> / <code class="inline-code">rk_test_</code>). Cannot charge or refund. Live product <code class="inline-code">STRIPE_SECRET_KEY</code> is not used here.</p>` +
         `<form id="stripe-form" class="ws-stack">` +
           `<label class="field"><span>Stripe test-mode key</span><input name="secret" type="password" autocomplete="off" required placeholder="sk_test_… or rk_test_…"></label>` +
-          `<div class="card-foot"><button class="btn primary sm" type="submit">Save</button><button type="button" class="btn secondary sm" data-check="stripe">Check test subs</button>${stripe?.has_secret ? `<button type="button" class="btn ghost sm" data-connection-action="disconnect" data-id="stripe">Remove</button>` : ''}</div>` +
+          `<div class="card-foot"><button class="btn primary sm" type="submit">Save</button><button type="button" class="btn secondary sm" data-check="stripe" ${stripeOn ? '' : 'disabled'}>Check test subs</button>${stripe?.has_secret ? `<button type="button" class="btn ghost sm" data-connection-action="disconnect" data-id="stripe">Remove</button>` : ''}</div>` +
         `</form><pre class="output-pre" id="stripe-result" hidden></pre>` +
       `</article>` +
     `</div>` +
@@ -1425,9 +1569,25 @@ function connectionsPanelHTML() {
       `<div class="card-grid">` +
         filtered.map(([id, title, scope, help, url]) => {
           const c = (data?.integrations || []).find(x => x.id === id);
-          return `<article class="card">` +
-            `<div class="card-top"><h4 class="card-title">${esc(title)}</h4><span class="badge ${c?.has_secret ? 'ok' : ''}">${c?.has_secret ? 'Saved' : 'Setup required'}</span></div>` +
-            `<p class="card-desc">${esc(help)}</p>` +
+          const hasSecret = Boolean(c?.has_secret);
+          const pluginOff = disabled.has('connector:' + id);
+          const on = hasSecret && !pluginOff;
+          const oauth = OAUTH_MANUAL_IDS.has(id);
+          const badge = pluginOff
+            ? (hasSecret ? 'Disabled · credential saved' : 'Disabled')
+            : (on ? 'Connected' : 'Disconnected');
+          const badgeClass = on ? 'ok' : 'warn';
+          const meta = pluginOff
+            ? (hasSecret
+              ? 'Plugin disabled in Skills &amp; Plugins — credential remains saved until removed.'
+              : 'Plugin disabled — enable it in Skills &amp; Plugins before connecting.')
+            : (on
+              ? `Last saved ${esc(safeDate(c?.updated_at))}`
+              : 'Disconnected — paste a scoped credential below to verify &amp; save.');
+          return `<article class="card ${on ? '' : 'is-disabled'}">` +
+            `<div class="card-top"><h4 class="card-title">${esc(title)}</h4><span class="badge ${badgeClass}">${badge}</span></div>` +
+            `<p class="card-desc">${esc(help)}${oauth ? ' Re-verify when the token expires.' : ''}</p>` +
+            `<p class="card-meta">${meta}</p>` +
             `<form data-connection="${id}" class="ws-stack">` +
               (id === 'cloudflare' ? `<p class="card-meta">Fixed RootCause669 account</p>`
                 : id === 'brave-search' ? `<p class="card-meta">Fixed RootCause AU research scope</p>`
@@ -1436,17 +1596,14 @@ function connectionsPanelHTML() {
               `<div class="card-foot"><button class="btn primary sm" type="submit">Verify &amp; save</button><a class="btn ghost sm" href="${url}" target="_blank" rel="noopener noreferrer">Provider ↗</a></div>` +
             `</form>` +
             `<div class="card-foot">` +
-              `<button type="button" class="btn secondary sm" data-connection-action="check" data-id="${id}" ${c?.has_secret ? '' : 'disabled'}>Check</button>` +
-              `<button type="button" class="btn secondary sm" data-connection-action="review" data-id="${id}" ${c?.has_secret ? '' : 'disabled'}>Review in chat</button>` +
-              `<button type="button" class="btn ghost sm" data-connection-action="disconnect" data-id="${id}" ${c?.has_secret ? '' : 'disabled'}>Remove</button>` +
+              `<button type="button" class="btn secondary sm" data-connection-action="check" data-id="${id}" ${on ? '' : 'disabled'}>Check</button>` +
+              `<button type="button" class="btn secondary sm" data-connection-action="review" data-id="${id}" ${on ? '' : 'disabled'}>Review in chat</button>` +
+              `<button type="button" class="btn ghost sm" data-connection-action="disconnect" data-id="${id}" ${hasSecret ? '' : 'disabled'}>Remove</button>` +
             `</div>` +
             `<pre class="output-pre" id="connection-${id}" hidden></pre>` +
           `</article>`;
         }).join('') +
-      `</div></section>` +
-    `<details class="ws-details"><summary>Planned integrations (not implemented)</summary><div class="card-grid">` +
-      PLANNED_UI.map(([t, h]) => `<article class="card"><span class="badge">Planned</span><h4 class="card-title">${esc(t)}</h4><p class="card-meta">${esc(h)}</p></article>`).join('') +
-    `</div></details>`;
+      `</div></section>`;
 }
 
 // ── Concise Overview & Department Playbooks ──────────────────────────────────
@@ -1455,7 +1612,22 @@ function renderOverview(v) {
   const pending = (data.approvals || []).filter(a => a.status === 'pending').length;
   const r = data.runner || {};
   const b = data.brain || {};
-  const activeSkillsCount = data.registry?.counts?.skillsEnabled ?? (data.skills || []).length;
+  const inboxCount = attentionBadgeCount(buildAttentionItems({
+    approvals: data.approvals || [],
+    upgradeProposals: data.upgradeProposals || [],
+    tasks: data.tasks || [],
+    runner: r,
+    brain: b,
+    mutedIds: data.attentionMutedIds || [],
+  }));
+  const capsReady = buildCapabilityDashboard({
+    registry: data.registry || {},
+    runner: r,
+    brain: b,
+    ai: Boolean(data.ai),
+    upgrade: data.upgrade || {},
+    workspaceUrl: voice?.workspaceUrl || DEFAULT_WORKSPACE_VOICE_URL,
+  }).summary.ready;
 
   v.innerHTML =
     `<div class="ws-page">` +
@@ -1463,10 +1635,10 @@ function renderOverview(v) {
       `<button type="button" class="btn primary sm" data-page="chat">Back to Chat</button></div>` +
       `<div class="ws-body">` +
         `<div class="stat-grid">` +
+          `<button type="button" class="stat-card" data-page="attention"><span>Attention Inbox</span><strong>${inboxCount}</strong><small>Go / Mute</small></button>` +
           `<button type="button" class="stat-card" data-page="tasks"><span>Open Tasks</span><strong>${openTasks.length}</strong><small>Work in progress</small></button>` +
           `<button type="button" class="stat-card" data-page="approvals"><span>Pending Approvals</span><strong>${pending}</strong><small>Owner sign-off</small></button>` +
-          `<button type="button" class="stat-card" data-page="skills"><span>Active Skills</span><strong>${activeSkillsCount}</strong><small>Playbooks &amp; gstack</small></button>` +
-          `<button type="button" class="stat-card" data-page="plugins"><span>Saved Credentials</span><strong>${credentialCount()} / 18</strong><small>${r.connected ? 'Runner connected' : 'Runner standby'}</small></button>` +
+          `<button type="button" class="stat-card" data-page="capabilities"><span>Capabilities</span><strong>${capsReady}</strong><small>Ready on HQ now</small></button>` +
         `</div>` +
         `<section class="ws-section"><div class="ws-section-head"><h3>Business Department Playbooks</h3></div>` +
           `<div class="card-grid">` +
@@ -1515,6 +1687,11 @@ function renderView() {
   v.className = 'canvas';
   if (page === 'chat') { renderChat(v); return; }
   if (page === 'tasks') { renderTasksHub(v); return; }
+  if (page === 'attention') {
+    const workspaceUrl = voice?.workspaceUrl || DEFAULT_WORKSPACE_VOICE_URL;
+    v.innerHTML = `<div class="ws-page">${renderAwarenessHubHTML(data, { awarenessTab, workspaceUrl })}</div>`;
+    return;
+  }
   if (page === 'runner') { renderRunnerHub(v); return; }
   if (page === 'missions') { renderMissions(v); return; }
   if (page === 'knowledge') { renderKnowledgeHub(v); return; }
@@ -1529,7 +1706,7 @@ function renderView() {
       capabilitiesPanelHTML: capabilitiesPanelHTML(),
       voiceSettingsHTML: voice.settingsHTML(),
       modelsPanelHTML: modelsCardHTML(),
-      connectionsPanelHTML: connectionsPanelHTML(),
+      connectionsPanelHTML: settingsTab === 'connections' ? connectionsPanelHTML() : '',
     })}</div>`;
     return;
   }
@@ -1812,6 +1989,7 @@ async function runnerAction(btn) {
       toast('Queued job cancelled.');
     }
     data.runner = await api('runner');
+    data.runnerPollError = null;
     if (page === 'runner') renderRunnerHub($('#view'));
     renderSidebar();
   } finally {
@@ -1833,6 +2011,7 @@ async function brainAction(btn) {
       toast(action === 'enable' ? 'Autonomous brain enabled.' : 'Autonomous brain paused.');
     }
     data.brain = await api('brain');
+    data.brainPollError = null;
     if (page === 'runner') renderRunnerHub($('#view'));
     renderInspector();
   } finally {
@@ -2088,6 +2267,21 @@ document.addEventListener('click', async e => {
     if (target.dataset.workTab) { workTab = target.dataset.workTab; history.replaceState({}, '', urlFor('tasks')); renderView(); return; }
     if (target.dataset.runnerTab) { runnerTab = target.dataset.runnerTab; history.replaceState({}, '', urlFor('runner')); renderView(); return; }
     if (target.dataset.knowledgeTab) { knowledgeTab = target.dataset.knowledgeTab; history.replaceState({}, '', urlFor('knowledge')); renderView(); return; }
+    if (target.dataset.awarenessTab) {
+      awarenessTab = target.dataset.awarenessTab === 'capabilities' ? 'capabilities' : 'inbox';
+      history.replaceState({}, '', urlFor('attention'));
+      renderView();
+      return;
+    }
+    if (target.dataset.attentionMute) {
+      target.disabled = true;
+      try {
+        await post('attention/mute', { id: target.dataset.attentionMute });
+        await refresh();
+        toast('Attention item muted.');
+      } finally { target.disabled = false; }
+      return;
+    }
     if (target.dataset.settingsTab) { settingsTab = target.dataset.settingsTab; history.replaceState({}, '', urlFor('settings')); renderView(); return; }
     if (target.dataset.pluginTab) { pluginTab = target.dataset.pluginTab; renderView(); return; }
     if (target.dataset.pluginToggle) {
@@ -2122,6 +2316,24 @@ document.addEventListener('click', async e => {
       return;
     }
     if (target.dataset.connectionAction) { await connectionAction(target); return; }
+    if (target.dataset.businessPulse) {
+      target.disabled = true;
+      try {
+        const r = await post('connections/pulse', {});
+        if (r.skipped) {
+          // Do not replace the last successful detail pane with a permanent skip payload.
+          pulseSkipNote = r.reason || 'skipped';
+        } else {
+          pulseResultView = r;
+          pulseSkipNote = null;
+        }
+        await refresh();
+        toast(r.skipped ? 'Pulse skipped: ' + r.reason : 'Business pulse finished.');
+      } finally {
+        target.disabled = false;
+      }
+      return;
+    }
     if (target.dataset.runner) { await runnerAction(target); return; }
     if (target.dataset.brain) { await brainAction(target); return; }
     if (target.dataset.missionCtl) { await missionControl(target); return; }
@@ -2176,7 +2388,7 @@ document.addEventListener('click', async e => {
           el.hidden = false;
           el.textContent = target.dataset.check === 'github'
             ? (r.pulls.length ? r.pulls.map(p => `#${p.number} · ${p.title}`).join('\n') : 'Connected. No open pull requests.')
-            : (r.subscriptions.length ? r.subscriptions.map(x => `${x.id} · ${x.status}`).join('\n') : 'Connected to Stripe test mode. No subscriptions found.');
+            : formatStripeCheck(r);
         }
       } finally {
         target.disabled = false;
@@ -2244,6 +2456,7 @@ document.addEventListener('submit', async e => {
       await post('settings', {
         runnerEnabled: f.elements.runnerEnabled.checked,
         brainEnabled: f.elements.brainEnabled.checked,
+        businessPulseEnabled: f.elements.businessPulseEnabled.checked,
         limitsEnabled: f.elements.limitsEnabled.checked,
         maxConcurrentJobs: Number(f.elements.maxConcurrentJobs.value),
         maxDailyCodeJobs: Number(f.elements.maxDailyCodeJobs.value),
@@ -2415,9 +2628,47 @@ setInterval(updateClock, 60000);
 setInterval(() => {
   if (!data || page !== 'runner') return;
   if (runnerTab === 'brain' && data.brain?.running) {
-    api('brain').then(b => { data.brain = b; if (page === 'runner' && runnerTab === 'brain') renderRunnerHub($('#view')); }).catch(() => {});
+    api('brain').then(b => {
+      data.brain = b;
+      data.brainPollError = null;
+      if (page === 'runner' && runnerTab === 'brain') renderRunnerHub($('#view'));
+    }).catch(e => {
+      data.brainPollError = e.message || 'Brain status refresh failed.';
+      if (page === 'runner' && runnerTab === 'brain') renderRunnerHub($('#view'));
+    });
   } else if (runnerTab === 'queue') {
-    api('runner').then(r => { data.runner = r; if (page === 'runner' && runnerTab === 'queue' && !$('#runner-code-form textarea')?.matches(':focus')) renderRunnerHub($('#view')); }).catch(() => {});
+    const runnerFormFocused = () => !!$('#runner-code-form textarea')?.matches(':focus');
+    const showRunnerPollBanner = (msg) => {
+      const body = $('#view .ws-body');
+      if (!body) return;
+      let banner = body.querySelector('.form-error[role="alert"]');
+      if (!msg) {
+        banner?.remove();
+        return;
+      }
+      if (!banner) {
+        banner = document.createElement('p');
+        banner.className = 'form-error';
+        banner.setAttribute('role', 'alert');
+        const tabs = body.querySelector('.pill-tabs');
+        if (tabs?.nextSibling) body.insertBefore(banner, tabs.nextSibling);
+        else body.prepend(banner);
+      }
+      banner.textContent = `Status refresh failed: ${msg}. Showing the last known state — tap Refresh to retry.`;
+    };
+    api('runner').then(r => {
+      data.runner = r;
+      data.runnerPollError = null;
+      if (page !== 'runner' || runnerTab !== 'queue') return;
+      if (runnerFormFocused()) showRunnerPollBanner(null);
+      else renderRunnerHub($('#view'));
+    }).catch(e => {
+      data.runnerPollError = e.message || 'Runner status refresh failed.';
+      if (page !== 'runner' || runnerTab !== 'queue') return;
+      // Same focus guard as success: full re-render rebuilds the textarea and drops the draft.
+      if (runnerFormFocused()) showRunnerPollBanner(data.runnerPollError);
+      else renderRunnerHub($('#view'));
+    });
   }
 }, 10000);
 
