@@ -1951,3 +1951,21 @@ test('terminal publication remains held until approval and uses direct GitHub pu
  assert.equal(approved.status,'published');assert.match(approved.pr_url,/\/pull\/777$/);
  assert.equal(db.prepare('SELECT status FROM code_jobs').get().status,'published');
 });
+
+for(const mode of ['manual','semi'])test(mode+' mode keeps proposals and queued checks when Linux is bound',async t=>{
+ const {env,db}=await environment(t,{mode});const calls=[];
+ github(t,()=>({content:[{type:'text',text:JSON.stringify({reply:'Prepared.',title:'Correct example',profile:'agent',edits:[{path:'docs/example.md',find:'Original text',replace:'Corrected text'}]})}]}));
+ env.LINUX_TERMINAL={execute:async input=>{calls.push(input);return {exitCode:0,stdout:'linux proof',checkpoint:{saved:true}}},status:async()=>({running:true})};
+ const fix=await worker.fetch(request('Fix docs/example.md'),env);assert.equal(fix.status,200);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM upgrade_proposals').get().n,1);
+ const checks=await(await route(request('run web tests'),env)).json();assert.match(checks.reply,/Queued web checks/);
+ assert.equal((await worker.fetch(request('/terminal git status'),env)).status,403);
+ assert.equal(calls.length,0);
+});
+
+test('paused execution never runs plain-language requests in Linux',async t=>{
+ const {env,db}=await environment(t);db.exec('UPDATE upgrade_control SET paused=1');github(t);const calls=[];
+ env.LINUX_TERMINAL={execute:async input=>{calls.push(input);return {exitCode:0,stdout:'x',checkpoint:{saved:true}}},status:async()=>({running:true})};
+ assert.notEqual((await worker.fetch(request('run web tests'),env)).status,200);
+ assert.equal(calls.length,0);assert.equal(db.prepare('SELECT count(*) AS n FROM code_jobs').get().n,0);
+});

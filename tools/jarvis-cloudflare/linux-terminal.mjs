@@ -50,7 +50,9 @@ const EXPORT = String.raw`python3 - <<'JARVIS_EXPORT'
 import json, os, pathlib, stat, subprocess
 def git(*args):
     return subprocess.check_output(['git', *args])
-base = git('rev-parse','refs/remotes/origin/main').decode().strip()
+# Compare with the commit this workspace branched from. After a git fetch,
+# origin/main itself would make newer upstream work look like local deletions.
+base = git('merge-base','HEAD','refs/remotes/origin/main').decode().strip()
 paths = set(git('diff','--name-only','--no-renames','-z',base).split(b'\0'))
 paths.update(git('ls-files','--others','--exclude-standard','-z').split(b'\0'))
 paths.discard(b'')
@@ -125,7 +127,7 @@ export async function linuxChat(env,{kind,command,namedTask=false,request,policy
   if(kind==='publish'||kind==='backup'){
     status('Exporting exact workspace changes…');
     const data=await exportEdits(env);
-    if(!data.edits.length)return reply('No supported source changes since the local origin/main revision.');
+    if(!data.edits.length)return reply('No supported source changes since this workspace branched from main.');
     // Optional R2: only reviewed source deltas, never environment variables,
     // credentials or full filesystem archives. The terminal itself also stores
     // the export result in durable storage alongside its checkpoint.

@@ -113,3 +113,21 @@ test('named-task tool probe reports the actual Linux failure instead of a missin
  assert.match(r.reply,/did not return a confirmed exit status: Workspace busy/);
  assert.doesNotMatch(r.reply,/missing required tools|missing pnpm/);
 });
+
+test('publish after a fetch exports only workspace changes, not reversals of newer main work',async t=>{
+ const {mkdtempSync,writeFileSync,mkdirSync,rmSync}=await import('node:fs');
+ const {tmpdir}=await import('node:os');const {join}=await import('node:path');const {execFileSync}=await import('node:child_process');
+ const dir=mkdtempSync(join(tmpdir(),'jarvis-fetch-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ const up=join(dir,'up'),ws=join(dir,'ws');mkdirSync(join(up,'docs'),{recursive:true});
+ const git=(cwd,...a)=>execFileSync('git',['-c','user.name=Fixture','-c','user.email=fixture@example.invalid',...a],{cwd,encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim();
+ git(up,'init','-b','main');writeFileSync(join(up,'docs','a.md'),'v1\n');git(up,'add','.');git(up,'commit','-m','one');const branched=git(up,'rev-parse','HEAD');
+ git(dir,'clone','-q',up,ws);git(ws,'switch','-c','jarvis/workspace-001');
+ writeFileSync(join(up,'docs','a.md'),'v2\n');writeFileSync(join(up,'docs','new.md'),'new on main\n');git(up,'add','.');git(up,'commit','-m','two');
+ git(ws,'fetch','-q','origin');
+ writeFileSync(join(ws,'docs','committed.md'),'committed\n');git(ws,'add','.');git(ws,'commit','-m','local');
+ writeFileSync(join(ws,'docs','mine.md'),'mine\n');
+ let payload;const env={LINUX_TERMINAL:{execute:async({command})=>({exitCode:0,stdout:execFileSync('bash',['-lc',command],{cwd:ws,encoding:'utf8'}),checkpoint:{saved:true}})}};
+ await linuxChat(env,{kind:'publish',policy,propose:async p=>{payload=p;return{id:'draft',job:null}}});
+ assert.equal(payload.base_sha,branched);
+ assert.deepEqual(payload.edits,[{path:'docs/committed.md',find:'',replace:'committed\n',create:true},{path:'docs/mine.md',find:'',replace:'mine\n',create:true}]);
+});

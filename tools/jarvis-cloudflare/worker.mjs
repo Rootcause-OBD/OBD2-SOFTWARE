@@ -447,12 +447,17 @@ async function chatTurn(env,b,thread,content,attachments,hooks={},userMessage=nu
    const explicitAgent=linuxAgentRequest(content),explicitShell=linuxCommandRequest(content);
    const statusOnly=linuxStatusRequest(content),publish=linuxPublishRequest(content),backup=linuxBackupRequest(content);
    const directTask=env.LINUX_TERMINAL&&content.match(/^run\s+(?:this\s+)?(?:command|task)\s*:\s*([\s\S]+)$/i);
-   const directCheck=env.LINUX_TERMINAL&&!auditOnly&&/\b(run|execute)\b.{0,80}\b(tests?|checks|typecheck|build)\b/i.test(content)&&!/\b(fix|implement|change|add|remove|refactor)\b/i.test(content);
-   const directAgent=env.LINUX_TERMINAL&&!b.skill&&!auditOnly&&!bareAck(content)&&(b.execute===true||(!holdChatPatch(content)&&!!codingRequest(content,chatAuditHistory)&&wantsChatPatch(content)));
-   if(statusOnly||publish||backup||explicitAgent||explicitShell||directTask||directCheck||directAgent){
+   const checkRequest=env.LINUX_TERMINAL&&!auditOnly&&/\b(run|execute)\b.{0,80}\b(tests?|checks|typecheck|build)\b/i.test(content)&&!/\b(fix|implement|change|add|remove|refactor)\b/i.test(content);
+   const agentRequest=env.LINUX_TERMINAL&&!b.skill&&!auditOnly&&!bareAck(content)&&(b.execute===true||(!holdChatPatch(content)&&!!codingRequest(content,chatAuditHistory)&&wantsChatPatch(content)));
+   // Plain-language requests use Linux only when the owner's policy lets it run.
+   // Otherwise they keep the reviewed proposal and queued check paths below.
+   const explicitLinux=statusOnly||publish||backup||explicitAgent||explicitShell||directTask;
+   const policy=explicitLinux||checkRequest||agentRequest?await control(env):null;
+   const linuxAllowed=policy?.mode==='autonomous'&&!policy.paused;
+   const directCheck=linuxAllowed&&checkRequest,directAgent=linuxAllowed&&agentRequest;
+   if(explicitLinux||directCheck||directAgent){
     if(disabled.has('tool:project-shell'))fail(409,'Project tools are disabled in Skills & Plugins.');
     if((publish||explicitAgent||directAgent)&&disabled.has('tool:code-patch'))fail(409,'Code changes are disabled in Skills & Plugins.');
-    const policy=await control(env);
     let kind=statusOnly?'status':publish?'publish':backup?'backup':explicitAgent?'agent':explicitShell?'command':directTask||directCheck?'command':'agent';
     let command=explicitShell;
     if(statusOnly||publish||backup)command=undefined;

@@ -25,7 +25,14 @@ Project Shell and Code Patch are enabled. Use:
   store a versioned object. Snapshots alone have a finite retention period.
 - `/terminal publish` — export changes as a held exact-edit proposal. Review
   and approve in the existing proposal UI; its GitHub publisher opens a branch
-  and pull request. It never pushes to main or merges.
+  and pull request. It never pushes to main or merges. Changes are compared with
+  the commit where the workspace branched from main, so a `git fetch` alone does
+  not put newer upstream work into the proposal.
+
+Outside Full project access, or while execution is paused, plain-language requests
+such as "fix docs/example.md" or "run web tests" keep the existing proposal and
+runner paths. The explicit `/terminal` execution commands and `run task:` still
+refuse to run.
 
 The terminal intentionally holds no write token. Current exports are limited
 to small text edits (up to eight files, 18,000 JSON characters), reject unsafe
