@@ -187,7 +187,13 @@ export class JarvisTerminal extends DurableObject {
    if(previous)return previous;
    await this.ctx.storage.put(key,{ok:false,state:"outcome_unknown",message:"Do not retry this request ID blindly"});
    await this.init();
-   const p=await this.ctx.container.exec(["timeout","--kill-after=5s","180s","/bin/bash","-lc",input.command],{user:"10000:10000",cwd:ROOT,env:{HOME:"/home/jarvis",GIT_TERMINAL_PROMPT:"0",TERM:"dumb",PATH:"/usr/local/bin:/home/jarvis/.cargo/bin:/home/jarvis/.local/bin:/home/jarvis/.bun/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin",NODE_EXTRA_CA_CERTS:"/etc/cloudflare/certs/cloudflare-containers-ca.crt",npm_config_cafile:"/etc/cloudflare/certs/cloudflare-containers-ca.crt",SSL_CERT_FILE:"/etc/cloudflare/certs/cloudflare-containers-ca.crt",GIT_SSL_CAINFO:"/etc/cloudflare/certs/cloudflare-containers-ca.crt",CARGO_HOME:"/home/jarvis/.cargo",RUSTUP_HOME:"/home/jarvis/.rustup"}});
+   // Publish export is a fixed program. A prior terminal step can write a PATH
+   // shim or a login profile, so that export must not resolve tools from the
+   // user PATH or source user rc files. Ordinary terminal commands still can.
+   const trusted=input.trustedExport===true;
+   const shell=trusted?["/bin/bash","--noprofile","--norc","-c",input.command]:["/bin/bash","-lc",input.command];
+   const path=trusted?"/usr/local/bin:/usr/bin:/bin":"/usr/local/bin:/home/jarvis/.cargo/bin:/home/jarvis/.local/bin:/home/jarvis/.bun/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin";
+   const p=await this.ctx.container.exec(["timeout","--kill-after=5s","180s",...shell],{user:"10000:10000",cwd:ROOT,env:{HOME:"/home/jarvis",GIT_TERMINAL_PROMPT:"0",TERM:"dumb",PATH:path,BASH_ENV:"",ENV:"",...(trusted?{GIT_CONFIG_GLOBAL:"/dev/null",GIT_CONFIG_NOSYSTEM:"1"}:{}),NODE_EXTRA_CA_CERTS:"/etc/cloudflare/certs/cloudflare-containers-ca.crt",npm_config_cafile:"/etc/cloudflare/certs/cloudflare-containers-ca.crt",SSL_CERT_FILE:"/etc/cloudflare/certs/cloudflare-containers-ca.crt",GIT_SSL_CAINFO:"/etc/cloudflare/certs/cloudflare-containers-ca.crt",CARGO_HOME:"/home/jarvis/.cargo",RUSTUP_HOME:"/home/jarvis/.rustup"}});
    const r=await this.collect(p);
    let checkpoint;try{checkpoint=await this.save()}catch(e){checkpoint={saved:false,error:String(e).slice(0,300)}}
    const result={ok:r.exitCode===0&&checkpoint.saved,...r,checkpoint};

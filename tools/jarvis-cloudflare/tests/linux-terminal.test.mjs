@@ -27,7 +27,7 @@ test('agent stops on an unconfirmed checkpoint',async()=>{
 });
 test('publish creates a held exact edit proposal and optional private backup',async()=>{
  const src={baseSha:'a'.repeat(40),edits:[{path:'docs/test.md',find:'old',replace:'new'}]};const {env,calls}=service([{exitCode:0,stdout:JSON.stringify(src),checkpoint:{saved:true}}]);const saved=[];env.LINUX_BACKUPS={put:async(...args)=>saved.push(args)};let proposal;const r=await linuxChat(env,{kind:'publish',policy,propose:async p=>{proposal=p;return{id:'draft-id',job:null}}});
- assert.equal(calls.length,1);assert.match(calls[0].command,/JARVIS_EXPORT/);assert.equal(proposal.base_sha,src.baseSha);assert.deepEqual(proposal.edits,src.edits);assert.equal(saved.length,1);assert.match(r.reply,/Nothing has been pushed yet/);
+ assert.equal(calls.length,1);assert.match(calls[0].command,/JARVIS_EXPORT/);assert.equal(calls[0].trustedExport,true);assert.match(calls[0].command,/\/usr\/bin\/python3 -I/);assert.equal(proposal.base_sha,src.baseSha);assert.deepEqual(proposal.edits,src.edits);assert.equal(saved.length,1);assert.match(r.reply,/Nothing has been pushed yet/);
 });
 test('invalid export cannot reach the publisher',async()=>{
  const {env}=service([{exitCode:0,stdout:JSON.stringify({baseSha:'a'.repeat(40),edits:[{path:'.env',find:'old',replace:'new'}]}),checkpoint:{saved:true}}]);await assert.rejects(linuxChat(env,{kind:'publish',policy,propose:()=>{throw Error('Unexpected publication');}}),/unsupported path/);
@@ -44,7 +44,7 @@ test('fixed export program captures real changed and new UTF-8 files',async t=>{
  git('add','docs/example.md');git('commit','-m','fixture');const baseSha=git('rev-parse','HEAD');
  git('update-ref','refs/remotes/origin/main',baseSha);
  writeFileSync(join(dir,'docs','example.md'),'new\r\n');writeFileSync(join(dir,'docs','new.md'),'new file\n');
- let payload;const env={LINUX_TERMINAL:{execute:async({command})=>({exitCode:0,stdout:execFileSync('bash',['-lc',command],{cwd:dir,encoding:'utf8'}),checkpoint:{saved:true}})}};
+ let payload;const env={LINUX_TERMINAL:{execute:async({command,trustedExport})=>({exitCode:0,stdout:execFileSync('bash',trustedExport?['--noprofile','--norc','-c',command]:['-lc',command],{cwd:dir,encoding:'utf8'}),checkpoint:{saved:true}})}};
  await linuxChat(env,{kind:'publish',policy,propose:async p=>{payload=p;return{id:'draft',job:null}}});
  assert.equal(payload.base_sha,baseSha);assert.equal(payload.profile,'full');
  assert.deepEqual(payload.edits,[{path:'docs/example.md',find:'old\r\n',replace:'new\r\n'},{path:'docs/new.md',find:'',replace:'new file\n',create:true}]);
@@ -86,6 +86,9 @@ test('Linux terminal starter is wired to the private workspace backend', async (
  assert.match(workspace, /-o "\/tmp\/node-\$\{NODE_VERSION\}-linux-/);
  assert.doesNotMatch(workspace, /\/tmp\/node\.tar\.xz/);
  assert.match(worker, /namedTask:kind==='command'&&!explicitShell/);
+ assert.match(workspace, /trustedExport===true/);
+ assert.match(workspace, /--noprofile/);
+ assert.match(workspace, /trusted\?"\/usr\/local\/bin:\/usr\/bin:\/bin"/);
 });
 
 test('named Linux tasks fail closed when required tools are missing', async () => {
@@ -126,7 +129,7 @@ test('publish after a fetch exports only workspace changes, not reversals of new
  git(ws,'fetch','-q','origin');
  writeFileSync(join(ws,'docs','committed.md'),'committed\n');git(ws,'add','.');git(ws,'commit','-m','local');
  writeFileSync(join(ws,'docs','mine.md'),'mine\n');
- let payload;const env={LINUX_TERMINAL:{execute:async({command})=>({exitCode:0,stdout:execFileSync('bash',['-lc',command],{cwd:ws,encoding:'utf8'}),checkpoint:{saved:true}})}};
+ let payload;const env={LINUX_TERMINAL:{execute:async({command,trustedExport})=>({exitCode:0,stdout:execFileSync('bash',trustedExport?['--noprofile','--norc','-c',command]:['-lc',command],{cwd:ws,encoding:'utf8'}),checkpoint:{saved:true}})}};
  await linuxChat(env,{kind:'publish',policy,propose:async p=>{payload=p;return{id:'draft',job:null}}});
  assert.equal(payload.base_sha,branched);
  assert.deepEqual(payload.edits,[{path:'docs/committed.md',find:'',replace:'committed\n',create:true},{path:'docs/mine.md',find:'',replace:'mine\n',create:true}]);
