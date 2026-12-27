@@ -133,9 +133,12 @@ def _subscription_event(
     created: int | None = None,
     event_id: str | None = None,
     trial_end: int | None = None,
+    sub_created: int | None = None,
+    cancel_at_period_end: bool = False,
 ) -> dict:
     obj = {
         "object": "subscription",
+        "cancel_at_period_end": cancel_at_period_end,
         "id": subscription,
         "customer": customer,
         "status": status,
@@ -144,6 +147,8 @@ def _subscription_event(
     }
     if trial_end is not None:
         obj["trial_end"] = trial_end
+    if sub_created is not None:
+        obj["created"] = sub_created
     return {
         "id": event_id or f"evt_{uuid.uuid4().hex}",
         "type": typ,
@@ -552,6 +557,7 @@ def _two_subscriptions(client: TestClient, *, same_customer: bool) -> SimpleName
                 customer=cus,
                 subscription=sub,
                 created=ctx.t0 + n,
+                sub_created=ctx.t0 + n,
             ),
         )
         assert res.json()["status"] == "processed", res.text
@@ -584,6 +590,7 @@ def test_cancelling_another_subscription_keeps_the_paid_plan(
                 subscription=ctx.old_sub,
                 status=sub_status,
                 created=ctx.t0 + 5 + n,
+                sub_created=ctx.t0,
             ),
         )
         assert res.status_code == 200, res.text
@@ -591,6 +598,44 @@ def test_cancelling_another_subscription_keeps_the_paid_plan(
         assert _billing_row(ctx.tenant_id) == ctx.before
     lease = client.post("/api/v1/auth/edge-lease", json={}, headers=_auth(ctx.token))
     assert lease.json()["tier"] == "WORKSHOP"
+
+
+@pytest.mark.skipif(not _postgres_up(), reason="needs Postgres")
+def test_a_newer_subscription_takes_over_after_its_created_event_arrived_late(client: TestClient):
+    tenant_id = _dev_session(client)["tenant_id"]
+    customer = f"cus_{uuid.uuid4().hex[:10]}"
+    old_sub, new_sub = (f"sub_{n}_{uuid.uuid4().hex[:10]}" for n in ("old", "new"))
+    t0 = int(time.time())
+
+    def send(typ: str, sub: str, at: int, **kw) -> str:
+        old = sub == old_sub
+        res = _post_event(
+            client,
+            _subscription_event(
+                f"customer.subscription.{typ}",
+                tenant_id=tenant_id,
+                price_ids=[PRO_PRICE if old else WORKSHOP_PRICE],
+                customer=customer,
+                subscription=sub,
+                created=t0 + at,
+                sub_created=t0 if old else t0 + 3,
+                **kw,
+            ),
+        )
+        assert res.status_code == 200, res.text
+        return res.json()["status"]
+
+    assert send("created", old_sub, 0) == "processed"
+    assert send("updated", old_sub, 5) == "processed"
+    assert send("created", new_sub, 3) == "stale"
+    # A newer subscription that is itself ending doesn't replace a live one.
+    assert send("updated", new_sub, 6, cancel_at_period_end=True) == "ignored"
+    assert _billing_row(tenant_id)["subscription"] == old_sub
+
+    assert send("updated", new_sub, 7) == "processed"
+    assert send("deleted", old_sub, 8, status="canceled") == "ignored"
+    row = _billing_row(tenant_id)
+    assert (row["tier"], row["subscription"]) == ("WORKSHOP", new_sub)
 
 
 @pytest.mark.skipif(not _postgres_up(), reason="needs Postgres")
