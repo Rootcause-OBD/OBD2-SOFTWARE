@@ -13,7 +13,7 @@ import { hexId, udsStatusWords } from "@obd2/core/diag";
 import { describeDtc } from "@obd2/core/dtc-library";
 import { formatTime } from "@/lib/format";
 import { buildPlan, discover } from "@/lib/module-discovery";
-import { mergeJobDtcs, scanModule, type ModuleResult, type ScanTarget } from "@/lib/scan";
+import { clearConfirmed, mergeJobDtcs, nothingAnswered, scanModule, type ModuleResult, type ScanTarget } from "@/lib/scan";
 import type { JobDtc } from "@/lib/api";
 
 const STATUS_TONE: Record<string, Tone> = {
@@ -97,8 +97,7 @@ export function DtcCard() {
       setScanning(null);
       setScanNotes(given ? scanNotes : notes);
       setScan({ at: Date.now(), results });
-      const reachable = results.filter((r) => r.outcome !== "other_network");
-      if (reachable.every((r) => r.outcome === "no_response" || r.outcome === "error")) {
+      if (nothingAnswered(results)) {
         setScanError("No module answered. Check the ignition is on and the adapter is seated, then scan again.");
       }
       const dtcs: JobDtc[] = results.flatMap((r) =>
@@ -165,12 +164,13 @@ export function DtcCard() {
     setClearOpen(false);
     // Verify by reading the codes back from the modules found by the last scan.
     const after = await runScan((scan?.results ?? []).filter((r) => r.outcome !== "other_network").map((r) => r.target));
-    const remaining = after.flatMap((r) => r.dtcs).filter((d) => d.status !== "history");
-    setCleared(failed.length === 0 && remaining.length === 0);
+    // Only the modules that were cleared count: another one staying silent says nothing about them.
+    const wasCleared = new Set(clearSteps.map((s) => `${s.tx}:${s.rx}`));
+    setCleared(failed.length === 0 && clearConfirmed(after.filter((r) => wasCleared.has(`${r.target.tx}:${r.target.rx}`))));
   };
 
   const storedDtcs = job?.dtcs ?? [];
-  const answeredCount = (scan?.results ?? []).filter((r) => r.outcome === "codes" || r.outcome === "clear" || r.outcome === "refused").length;
+  const answeredCount = (scan?.results ?? []).filter((r) => r.outcome === "codes" || r.outcome === "clear" || r.outcome === "refused" || r.partial).length;
   const showResults = scan?.results ?? null;
 
   return (

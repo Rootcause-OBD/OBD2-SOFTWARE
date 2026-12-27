@@ -164,6 +164,12 @@ export async function scanModule(diag: DiagFn, t: ScanTarget): Promise<ModuleRes
         notes.push(`${source}: not supported, asked with KWP2000 instead.`);
         continue;
       }
+      // Permanent codes arrived around 2010. An older engine that says it has no
+      // such service has completed the check: there is nothing more to read.
+      if (payload === "0A" && (res!.nrc?.code === 0x11 || res!.nrc?.code === 0x12)) {
+        notes.push(`${source}: not supported by this vehicle.`);
+        continue;
+      }
       refused = true;
       incomplete = true;
       notes.push(`${source}: ${nrcText(res!.nrc?.code ?? 0x10, res!.nrc?.name)}`);
@@ -172,7 +178,7 @@ export async function scanModule(diag: DiagFn, t: ScanTarget): Promise<ModuleRes
     const hex = res!.response_hex;
     const body = bytesOf(hex);
     const wellFormed = /^(?:[0-9a-f]{2})+$/i.test(hex) && (
-      protocol === "OBD" ? body[0] === Number.parseInt(payload, 16) + 0x40 &&
+      protocol === "OBD" ? body.length > 1 && body[0] === Number.parseInt(payload, 16) + 0x40 &&
         ((body.length - 1) % 2 === 0 || body[1] === (body.length - 2) / 2) :
       protocol === "UDS" ? body[0] === 0x59 && body[1] === 0x02 &&
         body.length >= 3 && (body.length - 3) % 4 === 0 :
@@ -207,9 +213,29 @@ export async function scanModule(diag: DiagFn, t: ScanTarget): Promise<ModuleRes
     return { target: t, outcome: "refused", dtcs: [], message: notes.join(" ") };
   }
   if (incomplete || !validReplies) {
-    return { target: t, outcome: "error", dtcs: [], message: failure ?? (notes.join(" ") || "No valid code reads completed.") };
+    return {
+      target: t, outcome: "error", dtcs: [], partial: true,
+      message: failure ?? (notes.join(" ") || "No valid code reads completed."),
+    };
   }
   return { target: t, outcome: "clear", dtcs: [], message: "No codes reported by the completed checks." };
+}
+
+/** Nothing in the vehicle replied (as opposed to replying with an incomplete read). */
+export function nothingAnswered(results: ModuleResult[]): boolean {
+  return results
+    .filter((r) => r.outcome !== "other_network")
+    .every((r) => r.outcome === "no_response" || (r.outcome === "error" && !r.partial));
+}
+
+/**
+ * A rescan proves a clear only if every module was read completely and none
+ * reports a current code. Silence or a failed read proves nothing.
+ */
+export function clearConfirmed(rescan: ModuleResult[]): boolean {
+  return rescan.length > 0 && rescan.every(
+    (r) => r.outcome === "clear" || (r.outcome === "codes" && !r.partial && r.dtcs.every((d) => d.status === "history")),
+  );
 }
 
 const STATUS_RANK: Record<string, number> = { confirmed: 0, stored: 1, permanent: 2, pending: 3, history: 4 };

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { EdgeRequestError } from "@/lib/edge-client";
-import { mergeDtcs, mergeJobDtcs, parseKwpDtcs, scanModule, scanTargets, type DiagFn } from "@/lib/scan";
+import { clearConfirmed, mergeDtcs, mergeJobDtcs, nothingAnswered, parseKwpDtcs, scanModule, scanTargets, type DiagFn } from "@/lib/scan";
 
 const ok = (hex: string) => ({ type: "DiagCommandResponse" as const, request_id: "x", positive: true, response_hex: hex, nrc: null });
 const nrc = (sid: number, code: number) => ({
@@ -122,5 +122,37 @@ describe("incomplete reads are not a clean bill of health", () => {
       throw new EdgeRequestError("TIMEOUT", "no reply", "");
     }, engine);
     expect(result.outcome).toBe("error");
+  });
+  it("treats a bare service byte as unreadable, not as no codes", async () => {
+    expect((await scanModule(async () => ok("43"), engine)).outcome).toBe("error");
+  });
+  it("accepts an older engine that says it has no permanent-code service", async () => {
+    const without0A: DiagFn = async ({ payloadHex }) =>
+      payloadHex === "0A" ? nrc(0x0a, 0x11) : ok(payloadHex === "03" ? "4300" : "4700");
+    expect((await scanModule(without0A, engine)).outcome).toBe("clear");
+    const busy0A: DiagFn = async ({ payloadHex }) =>
+      payloadHex === "0A" ? nrc(0x0a, 0x22) : ok(payloadHex === "03" ? "4300" : "4700");
+    expect((await scanModule(busy0A, engine)).outcome).toBe("error");
+  });
+  it("tells an incomplete read apart from a silent vehicle", async () => {
+    const silent: DiagFn = async () => {
+      throw new EdgeRequestError("TIMEOUT", "no reply", "");
+    };
+    const some: DiagFn = async (r) => (r.payloadHex === "03" ? ok("4300") : silent(r));
+    expect(nothingAnswered([await scanModule(silent, engine)])).toBe(true);
+    expect(nothingAnswered([await scanModule(some, engine)])).toBe(false);
+  });
+  it("confirms a clear only from complete reads", async () => {
+    const abs = { module: "ABS", tx: 0x760, rx: 0x768, protocol: "UDS" as const, obd: false };
+    const silent = await scanModule(async () => {
+      throw new EdgeRequestError("TIMEOUT", "no reply", "");
+    }, abs);
+    const clear = await scanModule(async () => ok("5902FF"), abs);
+    const history = await scanModule(async () => ok("5902FF01710000"), abs);
+    const current = await scanModule(async () => ok("5902FF01710009"), abs);
+    expect(clearConfirmed([clear, history])).toBe(true);
+    expect(clearConfirmed([clear, silent])).toBe(false);
+    expect(clearConfirmed([clear, current])).toBe(false);
+    expect(clearConfirmed([])).toBe(false);
   });
 });

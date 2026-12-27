@@ -183,7 +183,7 @@ def create_checkout_session(req: CheckoutRequest, principal: RequirePrincipal) -
                     detail={
                         "code": "subscription_exists",
                         "message": (
-                            "This workspace already has a subscription. Change plan, "
+                            "This workspace already has a subscription. Change plan "
                             "or interval in Manage billing."
                         ),
                     },
