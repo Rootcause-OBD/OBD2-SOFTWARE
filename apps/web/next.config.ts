@@ -1,9 +1,14 @@
 import type { NextConfig } from "next";
+import { STATIC_SECURITY_HEADERS } from "./src/lib/security-headers";
 
 const nextConfig: NextConfig = {
   devIndicators: false,
   // Shared TypeScript helpers (packages/core) ship as source.
   transpilePackages: ["@obd2/core"],
+  // The Content-Security-Policy needs a nonce per request: src/middleware.ts.
+  async headers() {
+    return [{ source: "/:path*", headers: STATIC_SECURITY_HEADERS }];
+  },
   // Old demo URLs from before the app shell.
   async redirects() {
     return [
