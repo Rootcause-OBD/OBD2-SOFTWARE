@@ -507,6 +507,160 @@ def test_subscription_deleted_revokes_and_bumps_lease_version(client: TestClient
     assert lease.json()["tier"] == "COMMUNITY"
 
 
+def _billing_row(tenant_id: str) -> dict:
+    engine = create_engine(get_settings().migration_database_url)
+    try:
+        with engine.connect() as conn:
+            row = conn.execute(
+                text(
+                    "SELECT subscription_tier::text AS tier, stripe_customer_id AS customer, "
+                    "stripe_subscription_id AS subscription, "
+                    "stripe_subscription_status AS status, billing_grace_until AS grace, "
+                    "lease_version, billing_event_created FROM tenants WHERE id = :id"
+                ),
+                {"id": tenant_id},
+            ).one()
+            return dict(row._mapping)
+    finally:
+        engine.dispose()
+
+
+def _two_subscriptions(client: TestClient, *, same_customer: bool) -> SimpleNamespace:
+    """A workshop with an older PRO subscription and a current WORKSHOP one."""
+    session = _dev_session(client)
+    old_customer = f"cus_{uuid.uuid4().hex[:10]}"
+    # Two first-time Checkouts each make their own Stripe customer.
+    customer = old_customer if same_customer else f"cus_{uuid.uuid4().hex[:10]}"
+    ctx = SimpleNamespace(
+        token=session["access_token"],
+        tenant_id=session["tenant_id"],
+        old_customer=old_customer,
+        customer=customer,
+        old_sub=f"sub_old_{uuid.uuid4().hex[:10]}",
+        sub=f"sub_new_{uuid.uuid4().hex[:10]}",
+        t0=int(time.time()),
+    )
+    for n, (cus, sub, price) in enumerate(
+        [(old_customer, ctx.old_sub, PRO_PRICE), (customer, ctx.sub, WORKSHOP_PRICE)]
+    ):
+        res = _post_event(
+            client,
+            _subscription_event(
+                "customer.subscription.created",
+                tenant_id=ctx.tenant_id,
+                price_ids=[price],
+                customer=cus,
+                subscription=sub,
+                created=ctx.t0 + n,
+            ),
+        )
+        assert res.json()["status"] == "processed", res.text
+    ctx.before = _billing_row(ctx.tenant_id)
+    assert ctx.before["tier"] == "WORKSHOP"
+    assert ctx.before["subscription"] == ctx.sub
+    return ctx
+
+
+@pytest.mark.skipif(not _postgres_up(), reason="needs Postgres")
+@pytest.mark.parametrize("same_customer", [True, False], ids=["old", "duplicate-checkout"])
+def test_cancelling_another_subscription_keeps_the_paid_plan(
+    client: TestClient, same_customer: bool
+):
+    ctx = _two_subscriptions(client, same_customer=same_customer)
+    # Cancel at period end: Stripe sends "updated" first, then "deleted".
+    for n, (typ, sub_status) in enumerate(
+        [
+            ("customer.subscription.updated", "active"),
+            ("customer.subscription.deleted", "canceled"),
+        ]
+    ):
+        res = _post_event(
+            client,
+            _subscription_event(
+                typ,
+                tenant_id=ctx.tenant_id,
+                price_ids=[PRO_PRICE],
+                customer=ctx.old_customer,
+                subscription=ctx.old_sub,
+                status=sub_status,
+                created=ctx.t0 + 5 + n,
+            ),
+        )
+        assert res.status_code == 200, res.text
+        assert res.json()["status"] == "ignored"
+        assert _billing_row(ctx.tenant_id) == ctx.before
+    lease = client.post("/api/v1/auth/edge-lease", json={}, headers=_auth(ctx.token))
+    assert lease.json()["tier"] == "WORKSHOP"
+
+
+@pytest.mark.skipif(not _postgres_up(), reason="needs Postgres")
+def test_cancelling_the_current_subscription_downgrades_despite_an_older_one(client: TestClient):
+    ctx = _two_subscriptions(client, same_customer=True)
+    res = _post_event(
+        client,
+        _subscription_event(
+            "customer.subscription.deleted",
+            tenant_id=ctx.tenant_id,
+            price_ids=[WORKSHOP_PRICE],
+            customer=ctx.customer,
+            subscription=ctx.sub,
+            status="canceled",
+            created=ctx.t0 + 5,
+        ),
+    )
+    assert res.json()["status"] == "processed", res.text
+    row = _billing_row(ctx.tenant_id)
+    assert row["tier"] == "COMMUNITY"
+    assert row["subscription"] is None
+    assert row["lease_version"] == ctx.before["lease_version"] + 1
+
+
+@pytest.mark.skipif(not _postgres_up(), reason="needs Postgres")
+def test_failed_payment_on_another_subscription_starts_no_grace_period(client: TestClient):
+    ctx = _two_subscriptions(client, same_customer=True)
+    res = _post_event(
+        client,
+        {
+            "id": f"evt_{uuid.uuid4().hex}",
+            "type": "invoice.payment_failed",
+            "created": ctx.t0 + 5,
+            "data": {
+                "object": {
+                    "object": "invoice",
+                    "id": "in_old_failed",
+                    "customer": ctx.customer,
+                    "subscription": ctx.old_sub,
+                }
+            },
+        },
+    )
+    assert res.json()["status"] == "ignored", res.text
+    assert _billing_row(ctx.tenant_id) == ctx.before
+
+
+@pytest.mark.skipif(not _postgres_up(), reason="needs Postgres")
+def test_another_subscription_takes_over_once_the_current_one_has_ended(client: TestClient):
+    ctx = _two_subscriptions(client, same_customer=True)
+    for n, (sub, price, sub_status) in enumerate(
+        [(ctx.sub, WORKSHOP_PRICE, "unpaid"), (ctx.old_sub, PRO_PRICE, "active")]
+    ):
+        res = _post_event(
+            client,
+            _subscription_event(
+                "customer.subscription.updated",
+                tenant_id=ctx.tenant_id,
+                price_ids=[price],
+                customer=ctx.customer,
+                subscription=sub,
+                status=sub_status,
+                created=ctx.t0 + 5 + n,
+            ),
+        )
+        assert res.json()["status"] == "processed", res.text
+    row = _billing_row(ctx.tenant_id)
+    assert (row["tier"], row["subscription"]) == ("PRO", ctx.old_sub)
+
+
 @pytest.mark.skipif(not _postgres_up(), reason="needs Postgres")
 def test_stale_event_does_not_rewind_tier(client: TestClient):
     session = _dev_session(client)

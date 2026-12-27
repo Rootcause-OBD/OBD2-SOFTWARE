@@ -66,7 +66,7 @@ export function featureAccess(me: Me | null, lease: LeaseStatus | null, feature:
 
 /**
  * Subscription statuses after which the API accepts a new Checkout (mirrors
- * ENDED_SUBSCRIPTION_STATUSES in services/cloud-api/app/api/v1/billing.py).
+ * ENDED_SUBSCRIPTION_STATUSES in services/cloud-api/app/services/billing.py).
  * Any other status is a live subscription: plan changes go through the Stripe
  * portal, and a second Checkout would be refused with 409.
  */

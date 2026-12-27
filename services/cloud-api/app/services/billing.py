@@ -28,6 +28,8 @@ QUOTA_TZ = ZoneInfo("Australia/Adelaide")
 CURRENCY = "AUD"
 OVERAGE_AUD = 0.25
 TRIAL_DAYS = 14
+# Subscription statuses after which a new Checkout is fine; anything else still bills.
+ENDED_SUBSCRIPTION_STATUSES = frozenset({"none", "canceled", "incomplete_expired", "unpaid"})
 
 
 @dataclass(frozen=True)
@@ -459,6 +461,30 @@ ACTIONABLE_EVENTS = frozenset(
 )
 
 
+def _is_for_replaced_subscription(
+    tenant: Tenant, event_type: str, subscription_id: str | None
+) -> bool:
+    """True when the event is about a subscription other than the tenant's current one.
+
+    Two Checkouts opened before either completes leave a workshop with two
+    subscriptions. Ending or failing to pay the one we don't track must not
+    touch the plan the other pays for.
+    """
+    current = tenant.stripe_subscription_id
+    if not current or not subscription_id or subscription_id == current:
+        return False
+    if event_type in {"customer.subscription.deleted", "invoice.payment_failed"}:
+        return True
+    if event_type in {"customer.subscription.updated", "customer.subscription.trial_will_end"}:
+        # Stripe sends "updated" before "deleted" (e.g. cancel at period end).
+        # Applying it would make the old subscription current again, so the
+        # deletion would then match. New subscriptions still take over through
+        # "created" or Checkout, or here once the current one has ended.
+        status = (tenant.stripe_subscription_status or "none").lower()
+        return status not in ENDED_SUBSCRIPTION_STATUSES
+    return False
+
+
 def event_already_recorded(session: Session, event_id: str) -> bool:
     return session.get(StripeEvent, event_id) is not None
 
@@ -548,6 +574,11 @@ def apply_stripe_event(session: Session, event: dict[str, Any]) -> dict[str, Any
         if subscription_id is None or subscription_id != tenant.stripe_subscription_id:
             record_event(session, event_id, event_type, tenant.id, event)
             return {"status": "ignored", "event_id": event_id, "tenant_id": str(tenant.id)}
+
+    if _is_for_replaced_subscription(tenant, event_type, subscription_id):
+        log.info("ignored %s for a subscription tenant %s replaced", event_type, tenant.id)
+        record_event(session, event_id, event_type, tenant.id, event)
+        return {"status": "ignored", "event_id": event_id, "tenant_id": str(tenant.id)}
 
     price_ids = extract_price_ids(obj)
     # Invoice objects often only have subscription/customer ids; paid invoices
