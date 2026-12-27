@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import os
+import threading
 import uuid
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -15,6 +18,7 @@ os.environ.setdefault("VIN_HMAC_KEY_REF", "env://VIN_HMAC_KEY")
 os.environ.setdefault("VIN_HMAC_KEY", "test-only-vin-hmac-key-0123456789")
 
 from app.main import app  # noqa: E402
+from app.services import identity  # noqa: E402
 from app.services.identity import (  # noqa: E402
     IdentityError,
     check_password_policy,
@@ -130,6 +134,77 @@ def test_login_does_not_reveal_which_part_failed_and_locks_out(client: TestClien
         client.post("/api/v1/auth/login", json={"email": email, "password": "wrong-password"})
     locked = client.post("/api/v1/auth/login", json={"email": email, "password": PASSWORD})
     assert locked.status_code == 423
+
+
+def test_parallel_guesses_cannot_get_past_the_lockout(client: TestClient, monkeypatch):
+    """Every request reads the account before any continues; still only five are checked."""
+    _require_db()
+    email, _ = _signup(client)
+    guesses = 12
+    all_read = threading.Barrier(guesses, timeout=30)
+    checked: list[str] = []
+    real_lookup, real_verify = identity.user_by_email, identity.verify_password
+
+    def lookup(address: str):
+        user = real_lookup(address)
+        all_read.wait()
+        return user
+
+    def verify(password: str, stored: str | None) -> bool:
+        checked.append(password)
+        return real_verify(password, stored)
+
+    monkeypatch.setattr(identity, "user_by_email", lookup)
+    monkeypatch.setattr(identity, "verify_password", verify)
+
+    def guess(n: int) -> int:
+        return client.post(
+            "/api/v1/auth/login", json={"email": email, "password": f"wrong-password-{n}"}
+        ).status_code
+
+    with ThreadPoolExecutor(guesses) as pool:
+        statuses = sorted(pool.map(guess, range(guesses)))
+
+    assert len(checked) == identity.MAX_FAILED_LOGINS
+    assert statuses == [401] * 5 + [423] * 7
+
+    monkeypatch.undo()
+    right = client.post("/api/v1/auth/login", json={"email": email, "password": PASSWORD})
+    assert right.status_code == 423
+
+
+def test_right_password_on_the_last_try_clears_the_count(client: TestClient):
+    _require_db()
+    email, _ = _signup(client)
+
+    def login(password: str) -> int:
+        return client.post(
+            "/api/v1/auth/login", json={"email": email, "password": password}
+        ).status_code
+
+    for _ in range(2):  # the second round only passes if the first left nothing behind
+        assert [login("wrong-password") for _ in range(4)] == [401] * 4
+        assert login(PASSWORD) == 200
+
+
+def test_lockout_ends_after_fifteen_minutes(client: TestClient):
+    _require_db()
+    email, _ = _signup(client)
+    start = datetime.now(UTC)
+
+    def status(password: str, now: datetime) -> int:
+        try:
+            identity.authenticate(email, password, now=now)
+        except IdentityError as e:
+            return e.status_code
+        return 200
+
+    assert [status("wrong-password", start) for _ in range(6)] == [401] * 5 + [423]
+    assert status(PASSWORD, start + identity.LOCKOUT - timedelta(seconds=1)) == 423
+    later = start + identity.LOCKOUT
+    # A fresh allowance, not an immediate re-lock on the first slip.
+    assert status("wrong-password", later) == 401
+    assert status(PASSWORD, later) == 200
 
 
 def test_job_lifecycle_and_report(client: TestClient):

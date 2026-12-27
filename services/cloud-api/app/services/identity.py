@@ -130,8 +130,7 @@ def user_by_email(email: str) -> dict | None:
         row = (
             conn.execute(
                 text(
-                    "SELECT id, email, display_name, password_hash, failed_logins, locked_until "
-                    "FROM users WHERE email = :email"
+                    "SELECT id, email, display_name, password_hash FROM users WHERE email = :email"
                 ),
                 {"email": email},
             )
@@ -166,20 +165,12 @@ def authenticate(email: str, password: str, *, now: datetime | None = None) -> U
     if user is None:
         verify_password(password, None)
         raise IdentityError("Email or password is incorrect", 401)
-    locked_until = user.get("locked_until")
-    if locked_until is not None and locked_until > now:
+    if not _claim_attempt(user["id"], now):
         raise IdentityError(
             "Too many wrong passwords. Try again in 15 minutes or ask your workshop owner.",
             423,
         )
     if not verify_password(password, user.get("password_hash")):
-        failed = int(user.get("failed_logins") or 0) + 1
-        lock = now + LOCKOUT if failed >= MAX_FAILED_LOGINS else None
-        with owner_engine().begin() as conn:
-            conn.execute(
-                text("UPDATE users SET failed_logins = :f, locked_until = :l WHERE id = :id"),
-                {"f": 0 if lock else failed, "l": lock, "id": user["id"]},
-            )
         raise IdentityError("Email or password is incorrect", 401)
     with owner_engine().begin() as conn:
         conn.execute(
@@ -190,6 +181,32 @@ def authenticate(email: str, password: str, *, now: datetime | None = None) -> U
             {"now": now, "id": user["id"]},
         )
     return user["id"]
+
+
+def _claim_attempt(user_id: UUID, now: datetime) -> bool:
+    """Count this attempt before its password is checked; False if the account is locked.
+
+    Counting afterwards lets a parallel batch of guesses all pass the lock check
+    first. One UPDATE both checks and counts, and Postgres re-evaluates it after
+    waiting for the row, so at most MAX_FAILED_LOGINS guesses are ever checked
+    per lockout. The last one allowed sets the lock; a correct password clears it.
+    """
+    with owner_engine().begin() as conn:
+        claimed = conn.execute(
+            text(
+                """
+                UPDATE users SET
+                    failed_logins = CASE WHEN failed_logins + 1 >= :max
+                                         THEN 0 ELSE failed_logins + 1 END,
+                    locked_until = CASE WHEN failed_logins + 1 >= :max
+                                        THEN CAST(:lock AS timestamptz) END
+                WHERE id = :id AND (locked_until IS NULL OR locked_until <= :now)
+                RETURNING id
+                """
+            ),
+            {"id": user_id, "now": now, "max": MAX_FAILED_LOGINS, "lock": now + LOCKOUT},
+        ).one_or_none()
+    return claimed is not None
 
 
 def set_password(user_id: UUID, password: str) -> None:
