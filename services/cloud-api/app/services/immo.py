@@ -1,9 +1,28 @@
-"""Immobilizer job gates: accreditation, owner authorisation, leases, audit."""
+"""Immobilizer job gates: accreditation, owner authorisation, leases, audit.
+
+The gates (docs/compliance/aasra.md):
+
+1. the feature is on, the workshop has a Workshop or Fleet plan with the IMMO
+   add-on, and its business details were verified;
+2. the technician personally holds a current, admin-reviewed accreditation:
+   approved, not past its end date, not past their AASRA VSP membership expiry,
+   police check or licence within 2 years, with their name and relationship to
+   the workshop on record (``is_accredited``);
+3. before each job, the technician records the owner's authorisation for that
+   VIN (``create_authorisation``), mirroring CCA s 57DB(3)(a);
+4. the immobilizer lease the daemon needs is issued only after all of that, is
+   bound to the VIN, device, module and owner authorisation, and never outlives
+   the accreditation or the authorisation (``start_session``).
+
+Every grant and refusal goes to ``immo_audit``, kept five years.
+"""
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo
 
 from sqlalchemy.exc import IntegrityError
 
@@ -28,6 +47,43 @@ from app.services.oem import OemAdapter, OemUnavailable, default_adapter
 from app.services.signing import SigningKeyError, issue_immo_lease
 
 STATUTORY_CHECK_YEARS = 2
+ADELAIDE = ZoneInfo("Australia/Adelaide")
+OWNER_AUTHORISATION_TTL = timedelta(hours=24)
+# A lease needs at least this long before the accreditation or the owner
+# authorisation runs out, or it isn't issued.
+MIN_LEASE_S = 60
+
+OWNERSHIP_PROOFS = {
+    "REGISTRATION_CERTIFICATE": "Registration certificate or renewal notice",
+    "PURCHASE_DOCUMENT": "Contract of sale or purchase invoice",
+    "FINANCE_OR_LEASE_DOCUMENT": "Finance or lease agreement",
+    "FLEET_RECORD": "Fleet or company asset register",
+    "OTHER": "Other (describe it)",
+}
+AUTHORISED_BY = {
+    "OWNER": "The registered owner",
+    "AUTHORISED_AGENT": "Someone the owner authorised (fleet manager, company officer)",
+}
+OWNER_DECLARATION_VERSION = "2026-12-v1"
+OWNER_DECLARATION_TEXT = (
+    "I declare that the owner of the vehicle with this VIN, or a person they "
+    "authorised, has asked this workshop to program or add keys or immobilizer "
+    "components to it and has authorised the workshop to access and use the "
+    "vehicle's security information for that work. I have sighted their photo ID "
+    "and the proof of ownership recorded here, and I will use this session only "
+    "for this vehicle."
+)
+
+
+@dataclass(frozen=True)
+class OwnerDeclaration:
+    owner_name: str
+    owner_contact: str | None
+    authorised_by: str
+    ownership_proof: str
+    ownership_proof_note: str | None
+    photo_id_sighted: bool
+    declared: bool
 
 
 class ImmoDenied(Exception):
@@ -46,8 +102,12 @@ def _hmac(vin: str) -> str:
     return vin_hmac(vin, key)
 
 
+def _today() -> date:
+    return datetime.now(ADELAIDE).date()
+
+
 def paperwork_current(cred: TechnicianCredential, today: date | None = None) -> bool:
-    today = today or date.today()
+    today = today or _today()
     cutoff = date(today.year - STATUTORY_CHECK_YEARS, today.month, today.day)
     police_ok = (
         cred.national_police_check_dated is not None and cred.national_police_check_dated >= cutoff
@@ -56,6 +116,22 @@ def paperwork_current(cred: TechnicianCredential, today: date | None = None) -> 
         cred.repairer_licence_renewed_at is not None and cred.repairer_licence_renewed_at >= cutoff
     )
     return bool(cred.declaration_at) and (police_ok or licence_ok)
+
+
+def details_complete(cred: TechnicianCredential) -> bool:
+    """The individual is identified: name, relationship, VSP expiry, reviewed request."""
+    return bool(
+        (cred.aasra_member_id or "").strip()
+        and (cred.legal_name or "").strip()
+        and cred.relationship
+        and cred.aasra_vsp_expires_on is not None
+        and cred.approved_request_id is not None
+    )
+
+
+def vsp_current(cred: TechnicianCredential, today: date | None = None) -> bool:
+    today = today or _today()
+    return cred.aasra_vsp_expires_on is not None and cred.aasra_vsp_expires_on >= today
 
 
 def is_accredited(cred: TechnicianCredential | None, now: datetime | None = None) -> bool:
@@ -67,7 +143,24 @@ def is_accredited(cred: TechnicianCredential | None, now: datetime | None = None
     until = cred.accredited_until
     if until.tzinfo is None:
         until = until.replace(tzinfo=UTC)
-    return until > now and paperwork_current(cred) and bool(cred.aasra_member_id.strip())
+    return (
+        until > now
+        and paperwork_current(cred)
+        and details_complete(cred)
+        and vsp_current(cred, now.astimezone(ADELAIDE).date())
+    )
+
+
+def accreditation_ends_at(cred: TechnicianCredential) -> datetime:
+    """When this technician's right to a lease ends: approval end or VSP expiry."""
+    assert cred.accredited_until is not None and cred.aasra_vsp_expires_on is not None
+    until = cred.accredited_until
+    if until.tzinfo is None:
+        until = until.replace(tzinfo=UTC)
+    vsp_end = datetime.combine(
+        cred.aasra_vsp_expires_on + timedelta(days=1), datetime.min.time(), tzinfo=ADELAIDE
+    ).astimezone(UTC)
+    return min(until, vsp_end)
 
 
 def record_audit(
@@ -106,7 +199,8 @@ def record_audit(
                 event=event,
                 nrc=nrc,
                 detail=cleaned,
-                retain_until=now + timedelta(days=365 * 5),
+                retain_until=now
+                + timedelta(days=365 * get_settings().compliance_record_retention_years),
             )
         )
 
@@ -156,7 +250,11 @@ def eligibility(principal: Principal) -> dict:
         tech_status = "not_enrolled"
     elif is_accredited(cred):
         tech_status = "accredited"
-    elif not paperwork_current(cred):
+    elif cred.vsp_status == "active" and not details_complete(cred):
+        tech_status = "details_missing"
+    elif not paperwork_current(cred) or (
+        cred.aasra_vsp_expires_on is not None and not vsp_current(cred)
+    ):
         tech_status = "paperwork_expired"
     elif cred.vsp_status == "active":
         tech_status = "expired"
@@ -178,7 +276,13 @@ def eligibility(principal: Principal) -> dict:
         "technician": {
             "status": tech_status,
             "aasra_member_id": cred.aasra_member_id if cred else None,
+            "legal_name": cred.legal_name if cred else None,
             "accredited_until": accredited_until,
+            "aasra_vsp_expires_on": (
+                cred.aasra_vsp_expires_on.isoformat()
+                if cred is not None and cred.aasra_vsp_expires_on
+                else None
+            ),
         },
     }
 
@@ -190,6 +294,10 @@ def enrol_technician(
     national_police_check_dated: date | None,
     repairer_licence_renewed_at: date | None,
     declared: bool,
+    legal_name: str | None = None,
+    relationship: str | None = None,
+    aasra_vsp_expires_on: date | None = None,
+    privacy_consent: bool = False,
 ) -> TechnicianCredential:
     """JSON enrolment without evidence files (older clients).
 
@@ -208,7 +316,11 @@ def enrol_technician(
             accreditation.TECHNICIAN,
             aasra_member_id=aasra_member_id,
             declared=declared,
+            privacy_consent=privacy_consent,
             files=[],
+            legal_name=legal_name,
+            relationship=relationship,
+            aasra_vsp_expires_on=aasra_vsp_expires_on,
             national_police_check_dated=national_police_check_dated,
             repairer_licence_renewed_at=repairer_licence_renewed_at,
         )
@@ -223,12 +335,66 @@ def enrol_technician(
     return cred
 
 
-def create_authorisation(principal: Principal, vin: str) -> OwnerAuthorisation:
-    cred = require_workshop_and_tech(principal)
+def _clean(text: str | None, limit: int) -> str:
+    return " ".join("".join(c if c.isprintable() else " " for c in (text or "")).split())[:limit]
+
+
+def _check_declaration(decl: OwnerDeclaration) -> OwnerDeclaration:
+    name = _clean(decl.owner_name, 120)
+    if len(name) < 2 or not any(c.isalpha() for c in name):
+        raise ImmoDenied(400, "Enter the name of the owner (or the person they authorised)")
+    by = (decl.authorised_by or "").strip().upper()
+    if by not in AUTHORISED_BY:
+        raise ImmoDenied(400, "Say who authorised the work: the owner or their agent")
+    proof = (decl.ownership_proof or "").strip().upper()
+    if proof not in OWNERSHIP_PROOFS:
+        raise ImmoDenied(400, "Choose the proof of ownership you sighted")
+    note = _clean(decl.ownership_proof_note, 200) or None
+    if proof == "OTHER" and not note:
+        raise ImmoDenied(400, "Describe the proof of ownership you sighted")
+    if not decl.photo_id_sighted:
+        raise ImmoDenied(400, "Sight the owner's photo ID before recording the authorisation")
+    if not decl.declared:
+        raise ImmoDenied(400, "Tick the owner authorisation declaration")
+    return OwnerDeclaration(
+        owner_name=name,
+        owner_contact=_clean(decl.owner_contact, 120) or None,
+        authorised_by=by,
+        ownership_proof=proof,
+        ownership_proof_note=note,
+        photo_id_sighted=True,
+        declared=True,
+    )
+
+
+def _refused(principal: Principal, why: str, **fields) -> None:
+    """Record a refused key-programming step (no secrets, one line)."""
     try:
-        normalized = normalize_vin(vin)
-    except ValueError as exc:
-        raise ImmoDenied(400, str(exc)) from exc
+        record_audit(
+            principal.tenant_id,
+            event="refused",
+            user_id=principal.user_id,
+            detail=_audit_text(why),
+            **fields,
+        )
+    except Exception:  # noqa: BLE001 - the refusal itself must still reach the caller
+        pass
+
+
+def create_authorisation(
+    principal: Principal, vin: str, declaration: OwnerDeclaration
+) -> OwnerAuthorisation:
+    try:
+        cred = require_workshop_and_tech(principal)
+        decl = _check_declaration(declaration)
+        try:
+            normalized = normalize_vin(vin)
+        except ValueError as exc:
+            raise ImmoDenied(400, str(exc)) from exc
+    except ImmoDenied as exc:
+        if exc.status_code == 403 and immo_feature_enabled():
+            _refused(principal, f"owner authorisation refused: {exc.detail}")
+        raise
     digest = _hmac(normalized)
     now = _now()
     with tenant_session(principal.tenant_id) as session:
@@ -238,18 +404,32 @@ def create_authorisation(principal: Principal, vin: str) -> OwnerAuthorisation:
             user_id=principal.user_id,
             vin_hmac=digest,
             declared_at=now,
-            expires_at=now + timedelta(hours=24),
+            expires_at=now + OWNER_AUTHORISATION_TTL,
+            owner_name=decl.owner_name,
+            owner_contact=decl.owner_contact,
+            authorised_by=decl.authorised_by,
+            ownership_proof=decl.ownership_proof,
+            ownership_proof_note=decl.ownership_proof_note,
+            photo_id_sighted=True,
+            declaration_version=OWNER_DECLARATION_VERSION,
+            declaration_text=OWNER_DECLARATION_TEXT,
+            accreditation_request_id=cred.approved_request_id,
+            retain_until=now
+            + timedelta(days=365 * get_settings().compliance_record_retention_years),
         )
         session.add(row)
         session.flush()
         session.expunge(row)
     record_audit(
         principal.tenant_id,
-        event="issued",
+        event="owner_authorised",
         user_id=principal.user_id,
         aasra_member_id=cred.aasra_member_id,
         vin_hmac_value=digest,
-        detail="owner authorisation recorded",
+        detail=(
+            f"owner authorisation {row.id} recorded ({decl.authorised_by.lower()}, "
+            f"{decl.ownership_proof.lower()}, declaration {OWNER_DECLARATION_VERSION})"
+        ),
     )
     return row
 
@@ -264,6 +444,40 @@ def start_session(
     device_id: str,
     device_tier: str,
     ttl_s: int = IMMO_LEASE_DEFAULT_TTL_S,
+) -> dict:
+    try:
+        return _start_session(
+            principal,
+            vin=vin,
+            authorisation_id=authorisation_id,
+            oem=oem,
+            operation=operation,
+            device_id=device_id,
+            device_tier=device_tier,
+            ttl_s=ttl_s,
+        )
+    except ImmoDenied as exc:
+        if exc.status_code in {403, 409} and immo_feature_enabled():
+            _refused(
+                principal,
+                f"session refused: {exc.detail}",
+                device_id=(device_id or "").strip()[:128] or None,
+                oem=oem[:40] if oem else None,
+                operation=operation[:60] if operation else None,
+            )
+        raise
+
+
+def _start_session(
+    principal: Principal,
+    *,
+    vin: str,
+    authorisation_id: UUID,
+    oem: str,
+    operation: str,
+    device_id: str,
+    device_tier: str,
+    ttl_s: int,
 ) -> dict:
     cred = require_workshop_and_tech(principal)
     profile = lookup_profile(oem, operation, device_tier)
@@ -282,12 +496,23 @@ def start_session(
         auth = session.get(OwnerAuthorisation, authorisation_id)
         if auth is None or auth.tenant_id != principal.tenant_id:
             raise ImmoDenied(403, "Owner authorisation not found")
+        if auth.user_id != principal.user_id:
+            raise ImmoDenied(403, "Record your own owner authorisation for this job")
+        if auth.declaration_version is None:
+            raise ImmoDenied(403, "Record the owner authorisation again with the full declaration")
         if auth.vin_hmac != digest:
             raise ImmoDenied(403, "Owner authorisation does not match this VIN")
-        if auth.expires_at is not None:
-            exp = auth.expires_at if auth.expires_at.tzinfo else auth.expires_at.replace(tzinfo=UTC)
-            if exp <= now:
+        auth_ends = auth.expires_at
+        if auth_ends is not None:
+            auth_ends = auth_ends if auth_ends.tzinfo else auth_ends.replace(tzinfo=UTC)
+            if auth_ends <= now:
                 raise ImmoDenied(403, "Owner authorisation has expired")
+        # The lease never outlives the accreditation or the owner authorisation.
+        not_after = accreditation_ends_at(cred)
+        if auth_ends is not None:
+            not_after = min(not_after, auth_ends)
+        if (not_after - now).total_seconds() < MIN_LEASE_S:
+            raise ImmoDenied(403, "Your accreditation or the owner authorisation ends too soon")
         job_id = uuid4()
         jti = str(uuid4())
         try:
@@ -301,6 +526,11 @@ def start_session(
                 device_tier=profile.device_tier,
                 oem=profile.oem,
                 operation=profile.operation,
+                owner_authorisation_id=str(auth.id),
+                ecu_tx=profile.ecu_tx,
+                ecu_rx=profile.ecu_rx,
+                accreditation_id=str(cred.approved_request_id),
+                not_after=int(not_after.timestamp()),
                 ttl_s=ttl_s,
             )
         except SigningKeyError as exc:
@@ -338,7 +568,7 @@ def start_session(
         device_tier=profile.device_tier,
         oem=profile.oem,
         operation=profile.operation,
-        detail="immo_lease issued",
+        detail=f"immo_lease issued under owner authorisation {authorisation_id}",
     )
     return {
         "session_id": str(job_id),

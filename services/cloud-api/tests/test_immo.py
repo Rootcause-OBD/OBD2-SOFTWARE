@@ -91,6 +91,38 @@ def _dev_session(client: TestClient) -> dict:
     return res.json()
 
 
+def _enrol_body(member: str, *, police: str | None = None, **extra) -> dict:
+    """An enrolment with everything the reviewed workflow needs.
+
+    Member IDs are made unique per call: one AASRA member ID belongs to one person.
+    """
+    body = {
+        "aasra_member_id": f"{member}-{uuid.uuid4().hex[:8]}",
+        "legal_name": "Jill Lee",
+        "relationship": "EMPLOYEE",
+        "aasra_vsp_expires_on": (date.today() + timedelta(days=300)).isoformat(),
+        "national_police_check_dated": police or date.today().isoformat(),
+        "declared": True,
+        "privacy_consent": True,
+    }
+    body.update(extra)
+    return body
+
+
+def _owner_declaration(vin: str, **extra) -> dict:
+    body = {
+        "vin": vin,
+        "owner_name": "Alex Smith",
+        "owner_contact": "0400 000 000",
+        "authorised_by": "OWNER",
+        "ownership_proof": "REGISTRATION_CERTIFICATE",
+        "photo_id_sighted": True,
+        "declared": True,
+    }
+    body.update(extra)
+    return body
+
+
 def _auth(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
@@ -129,11 +161,7 @@ def test_feature_flag_off_is_403(client: TestClient):
         res = client.post(
             "/api/v1/immo/technicians/enrol",
             headers=_auth(sess["access_token"]),
-            json={
-                "aasra_member_id": "VSP-TEST-1",
-                "national_police_check_dated": date.today().isoformat(),
-                "declared": True,
-            },
+            json=_enrol_body("VSP-TEST-1"),
         )
     assert res.status_code == 403
     assert "not enabled" in res.json()["detail"].lower()
@@ -156,6 +184,9 @@ def test_immo_lease_ttl_is_capped():
         device_tier=SANDBOX_DEVICE_TIER,
         oem=SANDBOX_OEM,
         operation=SANDBOX_OPERATION,
+        owner_authorisation_id=str(uuid.uuid4()),
+        ecu_tx=0x7E2,
+        ecu_rx=0x7EA,
         ttl_s=24 * 3600,
     )
     import time
@@ -176,18 +207,14 @@ def test_start_denied_without_aasra_workshop(client: TestClient):
         enrol = client.post(
             "/api/v1/immo/technicians/enrol",
             headers=_auth(token),
-            json={
-                "aasra_member_id": "VSP-TEST-1",
-                "national_police_check_dated": date.today().isoformat(),
-                "declared": True,
-            },
+            json=_enrol_body("VSP-TEST-1"),
         )
         assert enrol.status_code == 200, enrol.text
         assert enrol.json()["accredited"] is True
         authz = client.post(
             "/api/v1/immo/owner-authorisations",
             headers=_auth(token),
-            json={"vin": SANDBOX_VIN},
+            json=_owner_declaration(SANDBOX_VIN),
         )
         # Owner authorisation also requires a verified workshop.
         assert authz.status_code == 403
@@ -204,18 +231,16 @@ def test_start_denied_when_technician_not_accredited(client: TestClient):
         enrol = client.post(
             "/api/v1/immo/technicians/enrol",
             headers=_auth(token),
-            json={
-                "aasra_member_id": "VSP-TEST-1",
-                "national_police_check_dated": (date.today() - timedelta(days=365 * 3)).isoformat(),
-                "declared": True,
-            },
+            json=_enrol_body(
+                "VSP-TEST-1", police=(date.today() - timedelta(days=365 * 3)).isoformat()
+            ),
         )
         assert enrol.status_code == 400, enrol.text
         assert "last 2 years" in enrol.json()["detail"]
         authz = client.post(
             "/api/v1/immo/owner-authorisations",
             headers=_auth(token),
-            json={"vin": SANDBOX_VIN},
+            json=_owner_declaration(SANDBOX_VIN),
         )
         assert authz.status_code == 403
         assert "not accredited" in authz.json()["detail"].lower()
@@ -230,11 +255,7 @@ def test_start_denied_without_owner_authorisation_or_vin_mismatch(client: TestCl
         enrol = client.post(
             "/api/v1/immo/technicians/enrol",
             headers=_auth(token),
-            json={
-                "aasra_member_id": "VSP-TEST-1",
-                "national_police_check_dated": date.today().isoformat(),
-                "declared": True,
-            },
+            json=_enrol_body("VSP-TEST-1"),
         )
         assert enrol.json()["accredited"] is True
         missing = client.post(
@@ -253,7 +274,7 @@ def test_start_denied_without_owner_authorisation_or_vin_mismatch(client: TestCl
         authz = client.post(
             "/api/v1/immo/owner-authorisations",
             headers=_auth(token),
-            json={"vin": SANDBOX_VIN},
+            json=_owner_declaration(SANDBOX_VIN),
         )
         assert authz.status_code == 200, authz.text
         mismatch = client.post(
@@ -281,16 +302,12 @@ def test_start_denied_for_unknown_oem_or_vci_tier(client: TestClient):
         client.post(
             "/api/v1/immo/technicians/enrol",
             headers=_auth(token),
-            json={
-                "aasra_member_id": "VSP-TEST-1",
-                "national_police_check_dated": date.today().isoformat(),
-                "declared": True,
-            },
+            json=_enrol_body("VSP-TEST-1"),
         )
         authz = client.post(
             "/api/v1/immo/owner-authorisations",
             headers=_auth(token),
-            json={"vin": SANDBOX_VIN},
+            json=_owner_declaration(SANDBOX_VIN),
         )
         assert authz.status_code == 200
         aid = authz.json()["id"]
@@ -354,17 +371,13 @@ def _ready_job(client: TestClient) -> tuple[str, dict]:
         enrol = client.post(
             "/api/v1/immo/technicians/enrol",
             headers=_auth(token),
-            json={
-                "aasra_member_id": "VSP-TEST-1",
-                "national_police_check_dated": date.today().isoformat(),
-                "declared": True,
-            },
+            json=_enrol_body("VSP-TEST-1"),
         )
         assert enrol.status_code == 200 and enrol.json()["accredited"]
         authz = client.post(
             "/api/v1/immo/owner-authorisations",
             headers=_auth(token),
-            json={"vin": SANDBOX_VIN},
+            json=_owner_declaration(SANDBOX_VIN),
         )
         assert authz.status_code == 200, authz.text
         started = client.post(
@@ -398,7 +411,7 @@ def test_happy_path_and_concurrent_and_token_and_complete(client: TestClient):
         authz2 = client.post(
             "/api/v1/immo/owner-authorisations",
             headers=_auth(token),
-            json={"vin": SANDBOX_VIN},
+            json=_owner_declaration(SANDBOX_VIN),
         )
         conflict = client.post(
             "/api/v1/immo/sessions",
@@ -505,17 +518,13 @@ def test_eligibility_reports_each_gate_and_profiles_follow_the_flag(client: Test
         enrol = client.post(
             "/api/v1/immo/technicians/enrol",
             headers=_auth(token),
-            json={
-                "aasra_member_id": "VSP-ELIG-1",
-                "national_police_check_dated": date.today().isoformat(),
-                "declared": True,
-            },
+            json=_enrol_body("VSP-ELIG-1"),
         )
         assert enrol.status_code == 200, enrol.text
         body = client.get("/api/v1/immo/eligibility", headers=_auth(token)).json()
         assert body["ready"] is True, body
         assert body["technician"]["status"] == "accredited"
-        assert body["technician"]["aasra_member_id"] == "VSP-ELIG-1"
+        assert body["technician"]["aasra_member_id"].startswith("VSP-ELIG-1-")
         profiles = client.get("/api/v1/immo/profiles", headers=_auth(token)).json()
         assert [p["oem"] for p in profiles["profiles"]] == [SANDBOX_OEM]
         assert profiles["min_battery_v"] == 13.0

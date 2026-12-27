@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 
 from app.api.deps import Principal, RequirePrincipal
 from app.api.v1.accreditation import stream
-from app.services import accreditation, procedures
+from app.services import accreditation, procedures, retention
 
 router = APIRouter(prefix="/api/v1/admin", tags=["admin"])
 
@@ -68,6 +68,12 @@ def revoke(request_id: UUID, req: ReasonRequest, admin: RequireAdmin) -> dict:
 @router.post("/accreditations/run-reminders")
 def run_reminders(admin: RequireAdmin) -> dict:
     return accreditation.run_reminders()
+
+
+@router.post("/compliance/run-retention")
+def run_retention(admin: RequireAdmin) -> dict:
+    """Same as ``python -m app.cli compliance-retention`` (normally run daily)."""
+    return retention.run()
 
 
 # --- licensed procedures ------------------------------------------------------------

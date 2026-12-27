@@ -71,10 +71,20 @@ def key_belongs_to(key: str, tenant_id: UUID) -> bool:
     return len(parts) == 3 and parts[1] == str(tenant_id)
 
 
+_SSE = {"AES256", "aws:kms"}
+
+
 def put(key: str, data: bytes, content_type: str, *, fast: bool = False) -> None:
+    s = get_settings()
+    extra: dict[str, str] = {}
+    sse = (s.s3_server_side_encryption or "").strip()
+    if sse:
+        if sse not in _SSE:
+            raise StorageError(f"S3_SERVER_SIDE_ENCRYPTION must be one of {sorted(_SSE)}")
+        extra["ServerSideEncryption"] = sse
     try:
         _client(fast).put_object(
-            Bucket=get_settings().s3_bucket, Key=key, Body=data, ContentType=content_type
+            Bucket=s.s3_bucket, Key=key, Body=data, ContentType=content_type, **extra
         )
     except Exception as exc:  # botocore raises many types; callers need one
         raise _failed("put", key, exc) from exc

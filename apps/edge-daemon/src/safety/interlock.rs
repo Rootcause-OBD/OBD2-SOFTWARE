@@ -10,6 +10,11 @@
 //! - SecurityAccess: one NRC 0x35 halts 0x27 to that ECU for the session;
 //!   NRC 0x36/0x37 halt it and report the lockout delay.
 //! - Every gated attempt and its result is audited (A-CEO-4).
+//! - Security-sensitive requests (`security_policy.json`, [`super::security`])
+//!   are authorised here too, for every transport: SecurityAccess, key
+//!   routines and immobilizer writes need a bound immobilizer lease; flashing
+//!   and memory access need a Workshop or Fleet lease and never reach a module
+//!   that may hold immobilizer data; unknown services are refused.
 
 use std::{
     collections::HashMap,
@@ -25,10 +30,11 @@ use super::{
     audit::{AuditEntry, AuditSink, Outcome},
     policy::{self, Gating, TierRules},
     rfc3339,
+    security::{self, SecurityClass, TargetClass},
 };
 use crate::auth::lease::ImmoLease;
 use crate::immo::{self, ImmoRegistry, IMMO_MIN_BATTERY_V};
-use crate::protocol::messages::{DiagProtocol, SafetyMode};
+use crate::protocol::messages::{DiagProtocol, Feature, LeaseTier, SafetyMode};
 
 /// Lockout assumed after NRC 0x36/0x37 when the ECU does not say (ISO 14229-1
 /// leaves it to the manufacturer; 10 s is the common default).
@@ -40,6 +46,8 @@ pub enum RefusalCode {
     SafetyBlocked,
     TokenInvalid,
     PreconditionUnknown,
+    /// The session's lease does not allow this request (plan or immobilizer lease).
+    LeaseRequired,
 }
 
 impl fmt::Display for RefusalCode {
@@ -48,6 +56,7 @@ impl fmt::Display for RefusalCode {
             Self::SafetyBlocked => "SAFETY_BLOCKED",
             Self::TokenInvalid => "TOKEN_INVALID",
             Self::PreconditionUnknown => "PRECONDITION_UNKNOWN",
+            Self::LeaseRequired => "LEASE_REQUIRED",
         })
     }
 }
@@ -59,6 +68,21 @@ pub struct Refusal {
     pub message: String,
     /// For a SecurityAccess lockout: how long until the ECU accepts again.
     pub retry_after: Option<Duration>,
+    /// Set when the security policy refused it: what was blocked and why.
+    pub security: Option<Box<SecurityRefusal>>,
+}
+
+/// Why `security_policy.json` refused a request, for the app's error state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SecurityRefusal {
+    /// `IMMO`, `PROGRAMMING`, `DENIED` or `UNCLASSIFIED`.
+    pub class: &'static str,
+    /// What the target module may be (`KEY_CONTROL`, `UNKNOWN`, ...).
+    pub target: &'static str,
+    /// What is missing, e.g. `IMMO_LEASE`, `WORKSHOP_OR_FLEET_PLAN`, `VERIFIED_VIN`.
+    pub needs: Vec<&'static str>,
+    /// One line telling the technician what to do.
+    pub hint: String,
 }
 
 impl Refusal {
@@ -67,9 +91,34 @@ impl Refusal {
             code,
             message: message.into(),
             retry_after: None,
+            security: None,
+        }
+    }
+
+    fn security(
+        code: RefusalCode,
+        message: impl Into<String>,
+        class: &SecurityClass,
+        target: TargetClass,
+        needs: Vec<&'static str>,
+        hint: impl Into<String>,
+    ) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            retry_after: None,
+            security: Some(Box::new(SecurityRefusal {
+                class: class.label(),
+                target: target.label(),
+                needs,
+                hint: hint.into(),
+            })),
         }
     }
 }
+
+const IMMO_HINT: &str = "Start key programming from the Key programming page: it checks your plan, AASRA accreditation and the owner's authorisation, then issues a lease for this car.";
+const PROGRAMMING_HINT: &str = "Security access, flashing and memory access need a Workshop or Fleet plan; sign in online once to refresh the lease.";
 
 /// The request being checked: what will go on the wire, and to whom.
 #[derive(Clone, Copy, Debug)]
@@ -158,6 +207,12 @@ struct State {
     halts: HashMap<(String, u32, u32), Halt>,
     immo: Option<ImmoLease>,
     immo_registry: Option<ImmoRegistry>,
+    /// Plan of the session's diagnostic lease (COMMUNITY until one is set).
+    tier: LeaseTier,
+    features: Vec<Feature>,
+    /// VIN the vehicle itself reported this session (simulator, OBD 09 02,
+    /// UDS 22 F190 or KWP 1A 90). Never taken from the client.
+    vin_verified: Option<String>,
 }
 
 /// One interlock per diagnostic session (one WebSocket connection).
@@ -193,6 +248,9 @@ impl SafetyInterlock {
                 halts: HashMap::new(),
                 immo: None,
                 immo_registry: None,
+                tier: LeaseTier::Community,
+                features: Vec::new(),
+                vin_verified: None,
             }),
         }
     }
@@ -231,6 +289,27 @@ impl SafetyInterlock {
         self.lock().vehicle = vehicle;
     }
 
+    /// The session's diagnostic lease: its plan decides who may send
+    /// programming requests and start an immobilizer session.
+    pub fn set_entitlement(&self, tier: LeaseTier, features: Vec<Feature>) {
+        let mut s = self.lock();
+        s.tier = tier;
+        s.features = features;
+    }
+
+    /// A VIN the vehicle reported. An immobilizer lease for another VIN is
+    /// aborted at once (no silent resume).
+    pub fn observe_vin(&self, vin: &str) {
+        let mut s = self.lock();
+        s.vin_verified = Some(vin.to_owned());
+        s.vehicle = Some(vin.to_owned());
+        let mismatch = s.immo.as_ref().is_some_and(|l| l.vin != vin);
+        drop(s);
+        if mismatch {
+            self.abort_immo("vehicle reported a VIN that is not the immobilizer lease's VIN");
+        }
+    }
+
     /// Names the client in every audit record of this session (a paired phone).
     pub fn set_client(&self, client: Option<String>) {
         self.lock().client = client;
@@ -256,14 +335,17 @@ impl SafetyInterlock {
         self.lock().immo_registry = Some(registry);
     }
 
-    /// Bind a verified immobilizer lease to this session. VIN and device must match.
+    /// Bind a verified immobilizer lease to this session. Device must match.
+    /// `vehicle_vin` is the VIN the vehicle reported (a simulator knows it at
+    /// connect); `None` for a real vehicle, whose VIN must then be read from
+    /// the car before any immobilizer request is allowed.
     pub fn begin_immo(
         &self,
         lease: ImmoLease,
-        vehicle_vin: &str,
+        vehicle_vin: Option<&str>,
         device_id: &str,
     ) -> Result<(), Refusal> {
-        if vehicle_vin != lease.vin {
+        if vehicle_vin.is_some_and(|v| v != lease.vin) {
             return Err(Refusal::new(
                 RefusalCode::SafetyBlocked,
                 "immo lease VIN does not match the vehicle",
@@ -289,17 +371,33 @@ impl SafetyInterlock {
         }
         let mut s = self.lock();
         s.vehicle = Some(lease.vin.clone());
+        if let Some(vin) = vehicle_vin {
+            s.vin_verified = Some(vin.to_owned());
+        }
+        let ecu = format!("immo {:#05X}/{:#05X}", lease.ecu_tx, lease.ecu_rx);
+        let detail = format!(
+            "immo session bound: {} {} by {} (owner authorisation {}, AASRA verified){}",
+            lease.oem,
+            lease.operation,
+            lease.user_id,
+            lease.owner_authorisation_id,
+            if vehicle_vin.is_some() {
+                ""
+            } else {
+                "; VIN to be read from the vehicle"
+            }
+        );
         s.immo = Some(lease);
         drop(s);
         self.audit_raw(
             None,
-            "SANDBOX_IMMO",
+            &ecu,
             "immo begin",
             None,
             Outcome::Allowed,
             None,
             None,
-            "immo session bound".into(),
+            detail,
         );
         Ok(())
     }
@@ -317,7 +415,7 @@ impl SafetyInterlock {
         }
         self.audit_raw(
             None,
-            "SANDBOX_IMMO",
+            &format!("immo {:#05X}/{:#05X}", lease.ecu_tx, lease.ecu_rx),
             "immo abort",
             None,
             Outcome::Refused,
@@ -333,51 +431,194 @@ impl SafetyInterlock {
         self.lock().immo.is_some()
     }
 
-    fn check_immo_preconditions(s: &State, req: &GatedRequest<'_>) -> Result<(), Refusal> {
-        if !immo::is_sandbox_key_learn(req.protocol, req.tx, req.rx, req.payload) {
-            return Ok(());
+    /// Whether this session may send a request of `class` at all
+    /// (`security_policy.json`). The interlock's tier rules still apply after.
+    fn authorize(s: &State, class: &SecurityClass, target: TargetClass) -> Result<(), Refusal> {
+        let p = security::policy();
+        let tier_in = |tiers: &[String]| tiers.iter().any(|t| *t == s.tier.to_string());
+        let refuse = |code, message: String, needs: Vec<&'static str>, hint: &str| {
+            Err(Refusal::security(code, message, class, target, needs, hint))
+        };
+        match class {
+            SecurityClass::Read | SecurityClass::Standard => Ok(()),
+            SecurityClass::Denied { what, reason } => refuse(
+                RefusalCode::SafetyBlocked,
+                format!("{what} is blocked by the daemon's security policy. {reason}"),
+                vec![],
+                "RootCause never sends this request, on any plan or connection.",
+            ),
+            SecurityClass::Unclassified { sid } => refuse(
+                RefusalCode::SafetyBlocked,
+                format!(
+                    "Service {sid:#04X} is not on the daemon's list of known services, so it was not sent."
+                ),
+                vec![],
+                "Only known read and service requests can be sent; contact support if a procedure needs this one.",
+            ),
+            SecurityClass::Programming { what } => {
+                if tier_in(&p.programming_tiers) {
+                    Ok(())
+                } else {
+                    refuse(
+                        RefusalCode::LeaseRequired,
+                        format!(
+                            "{what} needs a Workshop or Fleet plan (this session is {}).",
+                            s.tier
+                        ),
+                        vec!["WORKSHOP_OR_FLEET_PLAN"],
+                        PROGRAMMING_HINT,
+                    )
+                }
+            }
+            SecurityClass::Immo { what } => Self::authorize_immo(s, class, target, what),
+        }
+    }
+
+    /// Immobilizer-class requests: a bound, unexpired immobilizer lease for this
+    /// VIN, technician, adapter and module, with IMMO_PROGRAM, AASRA and owner
+    /// authorisation; a Workshop or Fleet plan; and the battery floor.
+    fn authorize_immo(
+        s: &State,
+        class: &SecurityClass,
+        target: TargetClass,
+        what: &str,
+    ) -> Result<(), Refusal> {
+        let refuse = |code, message: String, needs: Vec<&'static str>, hint: &str| {
+            Err(Refusal::security(code, message, class, target, needs, hint))
+        };
+        let p = security::policy();
+        if !p.immo_tiers.iter().any(|t| *t == s.tier.to_string()) {
+            return refuse(
+                RefusalCode::LeaseRequired,
+                format!(
+                    "{what} touches immobilizer or key data. It needs a Workshop or Fleet plan with key programming (this session is {}).",
+                    s.tier
+                ),
+                vec!["WORKSHOP_OR_FLEET_PLAN", "IMMO_LEASE"],
+                IMMO_HINT,
+            );
         }
         let Some(lease) = s.immo.as_ref() else {
-            return Err(Refusal::new(
-                RefusalCode::SafetyBlocked,
-                "allow-listed key-learn requires a valid immo lease",
-            ));
+            return refuse(
+                RefusalCode::LeaseRequired,
+                format!(
+                    "{what} touches immobilizer or key data. It needs a key-programming session: an immobilizer lease for this vehicle, technician and adapter."
+                ),
+                vec!["IMMO_LEASE"],
+                IMMO_HINT,
+            );
         };
         if let Some(registry) = s.immo_registry.as_ref() {
             if registry.is_aborted(&lease.jti) {
-                return Err(Refusal::new(
+                return refuse(
                     RefusalCode::SafetyBlocked,
-                    "immo lease was aborted; start a new session (no silent resume)",
-                ));
+                    "immo lease was aborted; start a new session (no silent resume)".into(),
+                    vec!["NEW_IMMO_SESSION"],
+                    IMMO_HINT,
+                );
             }
+        }
+        if crate::auth::unix_now() > lease.expires_at {
+            return refuse(
+                RefusalCode::LeaseRequired,
+                "The immobilizer lease has expired.".into(),
+                vec!["IMMO_LEASE"],
+                IMMO_HINT,
+            );
+        }
+        let mut missing = Vec::new();
+        if !lease.has(Feature::ImmoProgram) {
+            missing.push("IMMO_PROGRAM");
+        }
+        if !lease.aasra_verified {
+            missing.push("AASRA_VERIFIED");
+        }
+        if lease.owner_authorisation_id.trim().is_empty() {
+            missing.push("OWNER_AUTHORISATION");
+        }
+        if !missing.is_empty() {
+            return refuse(
+                RefusalCode::LeaseRequired,
+                format!("The immobilizer lease is missing {}.", missing.join(", ")),
+                missing,
+                IMMO_HINT,
+            );
+        }
+        if s.user.as_deref().is_some_and(|u| u != lease.user_id) {
+            return refuse(
+                RefusalCode::SafetyBlocked,
+                "The immobilizer lease was issued to another technician.".into(),
+                vec!["OWN_IMMO_LEASE"],
+                "Sign in as the technician who started the key-programming session.",
+            );
+        }
+        if target != TargetClass::ImmoLeaseEcu {
+            return refuse(
+                RefusalCode::SafetyBlocked,
+                format!(
+                    "{what} was sent to a module the immobilizer lease does not cover; it covers {:#05X}/{:#05X} only.",
+                    lease.ecu_tx, lease.ecu_rx
+                ),
+                vec!["LEASE_MODULE"],
+                "Key programming may only talk to the module named for this procedure.",
+            );
+        }
+        match s.vin_verified.as_deref() {
+            None => {
+                return refuse(
+                    RefusalCode::PreconditionUnknown,
+                    "The vehicle's VIN has not been read this session, so the immobilizer lease cannot be matched to the car.".into(),
+                    vec!["VERIFIED_VIN"],
+                    "Read the VIN from the vehicle (Key programming, step 1), then try again.",
+                )
+            }
+            Some(vin) if vin != lease.vin => {
+                return refuse(
+                    RefusalCode::SafetyBlocked,
+                    "The connected vehicle's VIN does not match the immobilizer lease.".into(),
+                    vec!["MATCHING_VIN"],
+                    IMMO_HINT,
+                )
+            }
+            Some(_) => {}
         }
         // Battery is checked before and during the procedure (stale or low is a fail).
         let now = Instant::now();
         match s.battery {
-            None => {
-                return Err(Refusal::new(
-                    RefusalCode::PreconditionUnknown,
-                    "battery voltage is unknown; connect a maintainer",
-                ))
-            }
-            Some(r) if now.saturating_duration_since(r.at) > Duration::from_millis(2000) => {
-                return Err(Refusal::new(
-                    RefusalCode::PreconditionUnknown,
-                    "battery voltage reading is stale; aborting",
-                ))
-            }
-            Some(r) if r.value < IMMO_MIN_BATTERY_V => {
-                return Err(Refusal::new(
-                    RefusalCode::SafetyBlocked,
-                    format!(
-                        "battery at {} V (needs {IMMO_MIN_BATTERY_V} V and a maintainer)",
-                        r.value
-                    ),
-                ))
-            }
-            Some(_) => {}
+            None => refuse(
+                RefusalCode::PreconditionUnknown,
+                "battery voltage is unknown; connect a maintainer".into(),
+                vec!["BATTERY_13V"],
+                "Connect a battery maintainer so the voltage stays at 13 V or more.",
+            ),
+            Some(r) if now.saturating_duration_since(r.at) > Duration::from_millis(2000) => refuse(
+                RefusalCode::PreconditionUnknown,
+                "battery voltage reading is stale; aborting".into(),
+                vec!["BATTERY_13V"],
+                "Connect a battery maintainer so the voltage stays at 13 V or more.",
+            ),
+            Some(r) if r.value < IMMO_MIN_BATTERY_V => refuse(
+                RefusalCode::SafetyBlocked,
+                format!(
+                    "battery at {} V (needs {IMMO_MIN_BATTERY_V} V and a maintainer)",
+                    r.value
+                ),
+                vec!["BATTERY_13V"],
+                "Connect a battery maintainer so the voltage stays at 13 V or more.",
+            ),
+            Some(_) => Ok(()),
         }
-        Ok(())
+    }
+
+    fn classify(s: &State, req: &GatedRequest<'_>) -> (Gating, TargetClass, SecurityClass) {
+        let gating = policy::classify_wire(req.protocol, req.payload);
+        let target = security::target_class(
+            req.tx,
+            req.rx,
+            s.immo.as_ref().map(|l| (l.ecu_tx, l.ecu_rx)),
+        );
+        let class = security::classify(req.payload, target, gating.is_gated());
+        (gating, target, class)
     }
 
     pub fn update_speed(&self, kmh: f64) {
@@ -426,6 +667,7 @@ impl SafetyInterlock {
         s.halts.clear();
         s.bench_mode = false;
         s.mode = SafetyMode::Silent;
+        s.vin_verified = None;
         let _ = aborted;
     }
 
@@ -529,6 +771,7 @@ impl SafetyInterlock {
                 None
             }
             until => Some(Refusal {
+                security: None,
                 code: RefusalCode::SafetyBlocked,
                 message: match until {
                     None => format!(
@@ -551,11 +794,12 @@ impl SafetyInterlock {
         req: &GatedRequest<'_>,
         user_ack_text: &str,
     ) -> Result<TokenGrant, Refusal> {
-        let gating = policy::classify(req.protocol, req.payload);
-        let (ecu, service) = (req.ecu(), req.service(&gating));
         let mut s = self.lock();
+        let (gating, target, class) = Self::classify(&s, req);
+        let (ecu, service) = (req.ecu(), req.service(&gating));
         let result = (|| {
             let Gating::Gated { rules, .. } = &gating else {
+                Self::authorize(&s, &class, target)?;
                 return Err(Refusal::new(
                     RefusalCode::SafetyBlocked,
                     "request is not gated; no token needed",
@@ -576,7 +820,7 @@ impl SafetyInterlock {
             if let Some(refusal) = Self::security_halt(&mut s, req) {
                 return Err(refusal);
             }
-            Self::check_immo_preconditions(&s, req)?;
+            Self::authorize(&s, &class, target)?;
             Self::check_preconditions(&s, rules)?;
             let ttl = policy::token_ttl();
             let token = random_token();
@@ -598,8 +842,16 @@ impl SafetyInterlock {
             _ => None,
         };
         let (outcome, code, detail) = match &result {
-            Ok(_) => (Outcome::TokenIssued, None, user_ack_text.to_owned()),
-            Err(r) => (Outcome::TokenRefused, Some(r.code), r.message.clone()),
+            Ok(_) => (
+                Outcome::TokenIssued,
+                None,
+                with_class(&class, user_ack_text.to_owned()),
+            ),
+            Err(r) => (
+                Outcome::TokenRefused,
+                Some(r.code),
+                with_class(&class, r.message.clone()),
+            ),
         };
         self.audit_raw(tier, &ecu, &service, code, outcome, None, Some(&s), detail);
         drop(s);
@@ -611,9 +863,24 @@ impl SafetyInterlock {
 
     /// The single check every transport calls before sending (A-ENG-4).
     pub fn check(&self, req: &GatedRequest<'_>, token: Option<&str>) -> Result<(), Refusal> {
-        let gating = policy::classify(req.protocol, req.payload);
-        let (ecu, service) = (req.ecu(), req.service(&gating));
         let mut s = self.lock();
+        let (gating, target, class) = Self::classify(&s, req);
+        let (ecu, service) = (req.ecu(), req.service(&gating));
+        if !gating.is_gated() && class != SecurityClass::Read {
+            // Not gated by the interlock, but the security policy restricts it
+            // (memory access, unknown or denied services). Audited either way.
+            let result = Self::authorize(&s, &class, target);
+            let (outcome, code, detail) = match &result {
+                Ok(()) => (Outcome::Logged, None, with_class(&class, String::new())),
+                Err(r) => (
+                    Outcome::Refused,
+                    Some(r.code),
+                    with_class(&class, r.message.clone()),
+                ),
+            };
+            self.audit_raw(None, &ecu, &service, code, outcome, None, Some(&s), detail);
+            return result;
+        }
         let (tier, rules) = match &gating {
             Gating::Ungated => return Ok(()),
             Gating::Logged { name } => {
@@ -636,13 +903,13 @@ impl SafetyInterlock {
             if let Some(refusal) = Self::security_halt(&mut s, req) {
                 return Err(refusal);
             }
-            Self::check_immo_preconditions(&s, req)?;
             if s.mode != SafetyMode::ActiveConfirmed {
                 return Err(Refusal::new(
                     RefusalCode::SafetyBlocked,
                     format!("{service} is gated; the session is SILENT"),
                 ));
             }
+            Self::authorize(&s, &class, target)?;
             if rules.requires_token {
                 let Some(token) = token else {
                     return Err(Refusal::new(
@@ -673,8 +940,12 @@ impl SafetyInterlock {
             Self::check_preconditions(&s, &rules)
         })();
         let (outcome, code, detail) = match &result {
-            Ok(()) => (Outcome::Allowed, None, String::new()),
-            Err(r) => (Outcome::Refused, Some(r.code), r.message.clone()),
+            Ok(()) => (Outcome::Allowed, None, with_class(&class, String::new())),
+            Err(r) => (
+                Outcome::Refused,
+                Some(r.code),
+                with_class(&class, r.message.clone()),
+            ),
         };
         self.audit_raw(
             Some(tier),
@@ -692,7 +963,7 @@ impl SafetyInterlock {
     /// Feeds back the ECU's final answer to a sent request: audits gated results
     /// and halts SecurityAccess after NRC 0x35, 0x36 or 0x37.
     pub fn observe_response(&self, req: &GatedRequest<'_>, response: &[u8]) {
-        let gating = policy::classify(req.protocol, req.payload);
+        let gating = policy::classify_wire(req.protocol, req.payload);
         let Gating::Gated { tier, .. } = &gating else {
             return;
         };
@@ -726,6 +997,16 @@ impl SafetyInterlock {
             Some(&s),
             String::new(),
         );
+    }
+}
+
+/// Audit detail with the security class, when it is more than a plain read or
+/// standard request.
+fn with_class(class: &SecurityClass, detail: String) -> String {
+    match class {
+        SecurityClass::Read | SecurityClass::Standard => detail,
+        c if detail.is_empty() => format!("[{}]", c.label()),
+        c => format!("[{}] {detail}", c.label()),
     }
 }
 
@@ -932,7 +1213,25 @@ mod tests {
         let (_audit, lock) = interlock();
         lock.set_mode(SafetyMode::ActiveConfirmed);
         lock.update_speed(0.0);
-        let programming = req(&[0x10, 0x02]);
+        // A programming session is never opened on an engine ECU (it may hold
+        // immobilizer data), and on ABS it needs Workshop or Fleet.
+        let pcm = lock.issue_token(&req(&[0x10, 0x02]), "ack").unwrap_err();
+        assert_eq!(pcm.security.unwrap().class, "DENIED");
+        let programming = GatedRequest {
+            tx: 0x760,
+            rx: 0x768,
+            ..req(&[0x10, 0x02])
+        };
+        lock.update_rpm(0.0);
+        lock.update_battery(13.0);
+        assert_eq!(
+            lock.issue_token(&programming, "ack").unwrap_err().code,
+            RefusalCode::LeaseRequired
+        );
+        lock.end_session();
+        lock.set_mode(SafetyMode::ActiveConfirmed);
+        lock.update_speed(0.0);
+        lock.set_entitlement(LeaseTier::Workshop, vec![Feature::UdsActive]);
         assert_eq!(
             lock.issue_token(&programming, "ack").unwrap_err().code,
             RefusalCode::PreconditionUnknown
@@ -963,12 +1262,19 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn security_access_halts() {
         let (audit, lock) = interlock();
+        // Ford/Mazda ABS: SecurityAccess there is PROGRAMMING (Workshop and up).
+        lock.set_entitlement(LeaseTier::Workshop, vec![]);
         lock.set_mode(SafetyMode::ActiveConfirmed);
         lock.update_speed(0.0);
-        let key = req(&[0x27, 0x02, 0xAA, 0xBB]);
+        let abs = |payload| GatedRequest {
+            tx: 0x760,
+            rx: 0x768,
+            ..req(payload)
+        };
+        let key = abs(&[0x27, 0x02, 0xAA, 0xBB]);
         // NRC 0x35: halted for the session; tokens cannot even be issued.
         lock.observe_response(&key, &[0x7F, 0x27, 0x35]);
-        let refusal = lock.issue_token(&req(&[0x27, 0x01]), "ack").unwrap_err();
+        let refusal = lock.issue_token(&abs(&[0x27, 0x01]), "ack").unwrap_err();
         assert_eq!(
             (refusal.code, refusal.retry_after),
             (RefusalCode::SafetyBlocked, None)
@@ -976,8 +1282,8 @@ mod tests {
         assert!(refusal.message.contains("0x35"));
         // Another ECU is unaffected.
         let other = GatedRequest {
-            tx: 0x7E1,
-            rx: 0x7E9,
+            tx: 0x764,
+            rx: 0x76C,
             ..req(&[0x27, 0x01])
         };
         assert!(lock.issue_token(&other, "ack").is_ok());
@@ -992,13 +1298,13 @@ mod tests {
         lock.end_session();
         lock.set_mode(SafetyMode::ActiveConfirmed);
         assert_eq!(
-            lock.issue_token(&req(&[0x27, 0x01]), "ack")
+            lock.issue_token(&abs(&[0x27, 0x01]), "ack")
                 .unwrap_err()
                 .code,
             RefusalCode::PreconditionUnknown
         );
         lock.update_speed(0.0);
-        assert!(lock.issue_token(&req(&[0x27, 0x01]), "ack").is_ok());
+        assert!(lock.issue_token(&abs(&[0x27, 0x01]), "ack").is_ok());
         assert!(audit
             .entries()
             .iter()
@@ -1025,20 +1331,26 @@ mod tests {
             device_tier: "dongle".into(),
             oem: "SANDBOX".into(),
             operation: "add_key_onboard".into(),
-            expires_at: 0,
+            expires_at: crate::auth::unix_now() + 900,
+            features: vec![Feature::ImmoProgram],
+            aasra_verified: true,
+            owner_authorisation_id: "auth-1".into(),
+            ecu_tx: crate::immo::SANDBOX_ECU_TX,
+            ecu_rx: crate::immo::SANDBOX_ECU_RX,
         }
     }
 
     fn ready_immo(lock: &SafetyInterlock, jti: &str) {
         let reg = crate::immo::ImmoRegistry::new();
         lock.set_immo_registry(reg);
+        lock.set_entitlement(LeaseTier::Workshop, vec![Feature::UdsActive]);
         lock.set_mode(SafetyMode::ActiveConfirmed);
         lock.update_speed(0.0);
         lock.update_rpm(0.0);
         lock.update_battery(13.8);
         lock.begin_immo(
             sandbox_lease(jti),
-            crate::immo::SANDBOX_VIN,
+            Some(crate::immo::SANDBOX_VIN),
             crate::immo::SANDBOX_DEVICE_ID,
         )
         .unwrap();
@@ -1050,14 +1362,22 @@ mod tests {
         lock.set_mode(SafetyMode::ActiveConfirmed);
         lock.update_speed(0.0);
         let seed = immo_req(&[0x27, 0x01]);
+        // Pro: not even with a lease.
+        lock.set_entitlement(LeaseTier::Pro, vec![Feature::UdsActive]);
         let err = lock.issue_token(&seed, "ack").unwrap_err();
-        assert!(err.message.contains("immo lease"), "{}", err.message);
+        assert_eq!(err.code, RefusalCode::LeaseRequired);
+        assert!(err.message.contains("Workshop or Fleet"), "{}", err.message);
+        lock.set_entitlement(LeaseTier::Workshop, vec![Feature::UdsActive]);
+        let err = lock.issue_token(&seed, "ack").unwrap_err();
+        assert_eq!(err.code, RefusalCode::LeaseRequired);
+        assert!(err.message.contains("immobilizer lease"), "{}", err.message);
+        assert_eq!(err.security.as_ref().unwrap().needs, vec!["IMMO_LEASE"]);
 
         // VIN mismatch.
         lock.update_battery(13.8);
         let bad = lock.begin_immo(
             sandbox_lease("j-vin"),
-            "1HGCM82633A004352",
+            Some("1HGCM82633A004352"),
             crate::immo::SANDBOX_DEVICE_ID,
         );
         assert!(bad.unwrap_err().message.contains("VIN"));
@@ -1065,7 +1385,7 @@ mod tests {
         // Device mismatch.
         let bad = lock.begin_immo(
             sandbox_lease("j-dev"),
-            crate::immo::SANDBOX_VIN,
+            Some(crate::immo::SANDBOX_VIN),
             "OTHER-DONGLE",
         );
         assert!(bad.unwrap_err().message.contains("device"));
@@ -1103,7 +1423,7 @@ mod tests {
         lock.update_battery(13.8);
         lock.begin_immo(
             sandbox_lease("j-abort"),
-            crate::immo::SANDBOX_VIN,
+            Some(crate::immo::SANDBOX_VIN),
             crate::immo::SANDBOX_DEVICE_ID,
         )
         .unwrap();
@@ -1118,7 +1438,7 @@ mod tests {
         let err = lock2
             .begin_immo(
                 sandbox_lease("j-abort"),
-                crate::immo::SANDBOX_VIN,
+                Some(crate::immo::SANDBOX_VIN),
                 crate::immo::SANDBOX_DEVICE_ID,
             )
             .unwrap_err();

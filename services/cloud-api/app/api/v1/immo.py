@@ -11,7 +11,12 @@ from pydantic import BaseModel, Field
 from app.api.deps import RequirePrincipal
 from app.observability.metrics import inc
 from app.services.immo import (
+    AUTHORISED_BY,
+    OWNER_DECLARATION_TEXT,
+    OWNER_DECLARATION_VERSION,
+    OWNERSHIP_PROOFS,
     ImmoDenied,
+    OwnerDeclaration,
     complete_or_abort,
     create_authorisation,
     eligibility,
@@ -39,9 +44,13 @@ def _raise(exc: ImmoDenied) -> None:
 
 class EnrolRequest(BaseModel):
     aasra_member_id: str = Field(min_length=1, max_length=64)
+    legal_name: str | None = Field(default=None, max_length=120)
+    relationship: str | None = Field(default=None, max_length=20)
+    aasra_vsp_expires_on: date | None = None
     national_police_check_dated: date | None = None
     repairer_licence_renewed_at: date | None = None
     declared: bool = False
+    privacy_consent: bool = False
     # Ignored identity fields: accepted so old clients do not 422, never trusted.
     tenant_id: str | None = None
     user_id: str | None = None
@@ -49,7 +58,22 @@ class EnrolRequest(BaseModel):
 
 
 class AuthorisationRequest(BaseModel):
+    """The technician's declaration that the vehicle's owner authorised this work.
+
+    CCA s 57DB(3)(a): a repairer declares it is authorised by the owner, with the
+    VIN, before security information is supplied. RootCause records the same
+    declaration before it lets the technician start a key-programming session.
+    """
+
     vin: str
+    owner_name: str = Field(default="", max_length=120)
+    owner_contact: str | None = Field(default=None, max_length=120)
+    authorised_by: str = Field(default="", max_length=20)
+    ownership_proof: str = Field(default="", max_length=40)
+    ownership_proof_note: str | None = Field(default=None, max_length=200)
+    photo_id_sighted: bool = False
+    declared: bool = False
+    # Ignored: never trusted from the client.
     tenant_id: str | None = None
 
 
@@ -104,9 +128,13 @@ def enrol(req: EnrolRequest, principal: RequirePrincipal) -> dict:
         cred = enrol_technician(
             principal,
             aasra_member_id=req.aasra_member_id,
+            legal_name=req.legal_name,
+            relationship=req.relationship,
+            aasra_vsp_expires_on=req.aasra_vsp_expires_on,
             national_police_check_dated=req.national_police_check_dated,
             repairer_licence_renewed_at=req.repairer_licence_renewed_at,
             declared=req.declared,
+            privacy_consent=req.privacy_consent,
         )
     except ImmoDenied as exc:
         _raise(exc)
@@ -139,7 +167,19 @@ def me(principal: RequirePrincipal) -> dict:
 @router.post("/owner-authorisations")
 def owner_authorise(req: AuthorisationRequest, principal: RequirePrincipal) -> dict:
     try:
-        row = create_authorisation(principal, req.vin)
+        row = create_authorisation(
+            principal,
+            req.vin,
+            OwnerDeclaration(
+                owner_name=req.owner_name,
+                owner_contact=req.owner_contact,
+                authorised_by=req.authorised_by,
+                ownership_proof=req.ownership_proof,
+                ownership_proof_note=req.ownership_proof_note,
+                photo_id_sighted=req.photo_id_sighted,
+                declared=req.declared,
+            ),
+        )
     except ImmoDenied as exc:
         _raise(exc)
         raise
@@ -147,6 +187,19 @@ def owner_authorise(req: AuthorisationRequest, principal: RequirePrincipal) -> d
     return {
         "id": str(row.id),
         "expires_at": int(row.expires_at.timestamp()) if row.expires_at else None,
+        "declaration_version": row.declaration_version,
+    }
+
+
+@router.get("/owner-declaration")
+def owner_declaration(principal: RequirePrincipal) -> dict:
+    """The declaration text the technician agrees to, and the accepted proofs."""
+    del principal
+    return {
+        "version": OWNER_DECLARATION_VERSION,
+        "text": OWNER_DECLARATION_TEXT,
+        "ownership_proofs": OWNERSHIP_PROOFS,
+        "authorised_by": AUTHORISED_BY,
     }
 
 

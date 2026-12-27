@@ -1,0 +1,1 @@
+Summarize what other agents may be doing: check `.jarvis/LIVE.md` if present, git status with explicit paths only (never `git add -A`), and list open memories that touch the same files. Prefer Review in Jarvis over committing other agents' dirty trees.

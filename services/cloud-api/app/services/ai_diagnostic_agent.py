@@ -89,11 +89,16 @@ def _build_guided_steps(
 
 
 def case_fits_platform(case: dict[str, Any], platform: dict[str, Any]) -> bool:
-    """Whether a resolved case comes from this kind of vehicle (its VIN's
-    manufacturer code is one of the platform's). Generic OBD-II has none."""
-    wmi = str(case.get("wmi_vds") or "").upper()
-    prefixes = [str(p).upper() for p in platform.get("wmi_prefixes") or [] if p]
-    return bool(wmi) and any(wmi.startswith(p) for p in prefixes)
+    """Conservative evidence match, not proof of an exact vehicle variant.
+
+    Several generations can share a manufacturer code. Without a matching
+    engine-family label, keep the case as a related hint, not a matched fix.
+    """
+    wmi = str(case.get("wmi_vds") or "")[:3].upper()
+    prefixes = {str(p).upper() for p in platform.get("wmi_prefixes") or [] if p}
+    case_engine = " ".join(str(case.get("engine_family") or "").lower().split())
+    platform_engine = " ".join(str(platform.get("engine") or "").lower().split())
+    return wmi in prefixes and bool(case_engine) and case_engine == platform_engine
 
 
 def diagnose_session(
@@ -266,6 +271,8 @@ def _evidence(rules: dict[str, Any], dtcs: list[str], vehicle_profile: str) -> d
                 "case_id": str(c.get("case_id")),
                 "dtcs": c.get("dtcs", []),
                 "verified_fix": c.get("verified_fix"),
+                "engine_family": c.get("engine_family"),
+                "matches_platform_and_engine_label": case_fits_platform(c, platform),
                 "summary": c.get("symptom_summary") or c.get("canonical_summary"),
             }
             for c in rules.get("matched_cases", [])
@@ -296,11 +303,17 @@ def llm_diagnosis(
         '"ranked_causes": [{"dtc": one of evidence.dtcs, "confidence_band": "HIGH"|"MEDIUM"|'
         '"LOW", "hypothesis": string, "cited_nodes": [names from evidence.circuit_nodes], '
         '"cited_case_ids": [ids from evidence.resolved_cases], "multimeter_test": string}]}. '
-        "Use HIGH only when a resolved case or platform note supports it."
+        "Cases without a matching platform and engine label are unconfirmed analogies. "
+        "Use HIGH only when a matching case for the same DTC or a platform note supports it."
     )
     raw = provider.complete_json(system=_SYSTEM, prompt=prompt)
     allowed_nodes = set(evidence["circuit_nodes"])
-    allowed_cases = {c["case_id"] for c in evidence["resolved_cases"]}
+    case_codes = {
+        c["case_id"]: {str(code).upper() for code in c["dtcs"]} for c in evidence["resolved_cases"]
+    }
+    matching_cases = {
+        c["case_id"] for c in evidence["resolved_cases"] if c["matches_platform_and_engine_label"]
+    }
     allowed_dtcs = set(evidence["dtcs"])
     steps = {r["dtc"]: r.get("guided_steps", []) for r in rules.get("ranked_causes", [])}
     ranked: list[dict[str, Any]] = []
@@ -312,9 +325,13 @@ def llm_diagnosis(
         if dtc not in allowed_dtcs or not hypothesis:
             continue
         band = str(item.get("confidence_band", "")).upper()
-        cases = [str(c) for c in item.get("cited_case_ids") or [] if str(c) in allowed_cases]
+        cases = [
+            str(c) for c in item.get("cited_case_ids") or [] if dtc in case_codes.get(str(c), ())
+        ]
         if band not in BANDS or (
-            band == "HIGH" and not cases and dtc not in evidence["platform_notes"]
+            band == "HIGH"
+            and not matching_cases.intersection(cases)
+            and dtc not in evidence["platform_notes"]
         ):
             band = "MEDIUM" if band == "HIGH" else "LOW"
         ranked.append(

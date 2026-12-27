@@ -33,7 +33,7 @@ export default function WorkshopPage() {
             <dd>
               {TIER_LABEL[e.tier]} · {e.seats} seat{e.seats === 1 ? "" : "s"}, {e.sites} site{e.sites === 1 ? "" : "s"}
             </dd>
-            <dt className="text-muted">AASRA</dt>
+            <dt className="text-muted">Business verification</dt>
             <dd>
               {me.workspace.aasra_verified ? (
                 <Badge tone="ok">Verified</Badge>
@@ -41,7 +41,8 @@ export default function WorkshopPage() {
                 <>
                   <Badge>Not verified</Badge>
                   <span className="mt-1 block text-xs text-muted">
-                    Needed for security-related work such as key programming.{" "}
+                    Needed for security-related work such as key programming, along with each technician&apos;s own AASRA
+                    accreditation.{" "}
                     {can(me, "SUBMIT_WORKSHOP_ACCREDITATION") ? (
                       <a className="inline-flex min-h-[44px] items-center underline" href="#accreditation">
                         Submit it below

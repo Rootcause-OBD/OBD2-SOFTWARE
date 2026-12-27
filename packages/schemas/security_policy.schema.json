@@ -1,0 +1,118 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "SecurityPolicy",
+  "description": "Shape of security_policy.json: security-sensitive diagnostic operations the edge daemon restricts on every transport.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "$schema", "policy_version", "description", "classes", "programming_tiers", "immo_tiers",
+    "module_catalog_rule", "key_control_modules", "immo_relevant_modules", "read_services",
+    "security_access_services", "programming_session_sub_functions", "flash_services",
+    "memory_read_services", "memory_define_sub_functions", "flash_routines",
+    "denied_routine_ranges", "immo_write_identifiers", "denied_services"
+  ],
+  "definitions": {
+    "HexByte": { "type": "string", "pattern": "^0x[0-9A-F]{2}$" },
+    "HexWord": { "type": "string", "pattern": "^0x[0-9A-F]{4}$" },
+    "Tier": { "type": "string", "enum": ["WORKSHOP", "FLEET"] },
+    "Service": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["service_id", "name"],
+      "properties": {
+        "service_id": { "$ref": "#/definitions/HexByte" },
+        "name": { "type": "string", "minLength": 1 }
+      }
+    },
+    "DeniedService": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["service_id", "name", "reason"],
+      "properties": {
+        "service_id": { "$ref": "#/definitions/HexByte" },
+        "name": { "type": "string", "minLength": 1 },
+        "reason": { "type": "string", "minLength": 1 }
+      }
+    },
+    "SubFunction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["service_id", "sub_function", "name"],
+      "properties": {
+        "service_id": { "$ref": "#/definitions/HexByte" },
+        "sub_function": { "$ref": "#/definitions/HexByte" },
+        "masked": { "type": "boolean" },
+        "name": { "type": "string", "minLength": 1 }
+      }
+    }
+  },
+  "properties": {
+    "$schema": { "type": "string" },
+    "policy_version": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$" },
+    "description": { "type": "string" },
+    "classes": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["READ", "STANDARD", "PROGRAMMING", "IMMO", "DENIED", "UNCLASSIFIED"],
+      "properties": {
+        "READ": { "type": "string" },
+        "STANDARD": { "type": "string" },
+        "PROGRAMMING": { "type": "string" },
+        "IMMO": { "type": "string" },
+        "DENIED": { "type": "string" },
+        "UNCLASSIFIED": { "type": "string" }
+      }
+    },
+    "programming_tiers": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/Tier" } },
+    "immo_tiers": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/Tier" } },
+    "module_catalog_rule": { "type": "string" },
+    "key_control_modules": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+    "immo_relevant_modules": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+    "read_services": { "type": "array", "items": { "$ref": "#/definitions/Service" } },
+    "security_access_services": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/Service" } },
+    "programming_session_sub_functions": { "type": "array", "items": { "$ref": "#/definitions/SubFunction" } },
+    "flash_services": { "type": "array", "items": { "$ref": "#/definitions/Service" } },
+    "memory_read_services": { "type": "array", "items": { "$ref": "#/definitions/Service" } },
+    "memory_define_sub_functions": { "type": "array", "items": { "$ref": "#/definitions/SubFunction" } },
+    "flash_routines": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["routine_id", "name"],
+        "properties": {
+          "routine_id": { "$ref": "#/definitions/HexWord" },
+          "name": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "denied_routine_ranges": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["from", "to", "name", "reason"],
+        "properties": {
+          "from": { "$ref": "#/definitions/HexWord" },
+          "to": { "$ref": "#/definitions/HexWord" },
+          "name": { "type": "string", "minLength": 1 },
+          "reason": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "immo_write_identifiers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["service_id", "identifier", "name"],
+        "properties": {
+          "service_id": { "$ref": "#/definitions/HexByte" },
+          "identifier": { "type": "string", "pattern": "^0x([0-9A-F]{2}|[0-9A-F]{4})$" },
+          "name": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "denied_services": { "type": "array", "items": { "$ref": "#/definitions/DeniedService" } }
+  }
+}

@@ -29,6 +29,8 @@ const EVENT_TEXT: Record<string, string> = {
   expired: "Expired",
   superseded: "Replaced by a newer submission",
   reminder_sent: "Expiry reminder sent",
+  left_workshop: "Ended: they left the workshop",
+  evidence_purged: "Evidence files deleted under the retention rule",
 };
 
 export function describeAccreditationEvent(ev: AdminAccreditation["events"][number]): string {

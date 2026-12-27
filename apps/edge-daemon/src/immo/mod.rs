@@ -8,8 +8,6 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use crate::protocol::messages::DiagProtocol;
-
 /// 17-character sandbox VIN (no I, O, or Q). Matches the cloud catalog.
 pub const SANDBOX_VIN: &str = "SBXTESTVAN0000001";
 pub const SANDBOX_OEM: &str = "SANDBOX";
@@ -37,13 +35,6 @@ pub fn canonical_device_id(adapter_id: &str) -> &str {
 /// Fixed key used by the sandbox IMMO ECU: ignore the seed, accept the token.
 pub fn sandbox_token_key(_seed: &[u8]) -> Vec<u8> {
     SANDBOX_KEY.to_vec()
-}
-
-pub fn is_sandbox_key_learn(protocol: DiagProtocol, tx: u32, rx: u32, payload: &[u8]) -> bool {
-    matches!(protocol, DiagProtocol::Uds)
-        && tx == SANDBOX_ECU_TX
-        && rx == SANDBOX_ECU_RX
-        && payload.first() == Some(&0x27)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

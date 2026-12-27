@@ -465,10 +465,31 @@ export interface ImmoEligibility {
   checks: { feature_enabled: boolean; plan: boolean; addon: boolean; aasra: boolean; technician: boolean };
   ready: boolean;
   technician: {
-    status: "not_enrolled" | "pending" | "accredited" | "expired" | "paperwork_expired";
+    status: "not_enrolled" | "pending" | "accredited" | "details_missing" | "expired" | "paperwork_expired";
     aasra_member_id: string | null;
+    legal_name?: string | null;
     accredited_until: string | null;
+    aasra_vsp_expires_on?: string | null;
   };
+}
+
+/** The owner-authorisation declaration a technician records before key work. */
+export interface OwnerDeclarationInfo {
+  version: string;
+  text: string;
+  ownership_proofs: Record<string, string>;
+  authorised_by: Record<string, string>;
+}
+
+export interface OwnerAuthorisationInput {
+  vin: string;
+  owner_name: string;
+  owner_contact: string;
+  authorised_by: string;
+  ownership_proof: string;
+  ownership_proof_note: string;
+  photo_id_sighted: boolean;
+  declared: boolean;
 }
 
 export interface ImmoProfile {
@@ -489,7 +510,7 @@ export interface ImmoProfiles {
 export interface ImmoSessionStart {
   session_id: string;
   status: string;
-  lease: { token: string; expires_at: number; jti: string; device_id: string };
+  lease: { token: string; expires_at: number; jti: string; device_id: string; owner_authorisation_id?: string };
   ecu_tx: number;
   ecu_rx: number;
   profile_id: string;
@@ -655,6 +676,8 @@ export interface AccreditationEvidence {
   filename: string;
   content_type: string;
   size_bytes: number;
+  /** The file was deleted under the evidence retention rule; the record stays. */
+  purged?: boolean;
 }
 
 export interface AccreditationRequest {
@@ -665,6 +688,10 @@ export interface AccreditationRequest {
   business_abn: string | null;
   national_police_check_dated: string | null;
   repairer_licence_renewed_at: string | null;
+  legal_name?: string | null;
+  relationship?: "EMPLOYEE" | "CONTRACTOR" | "OWNER_OPERATOR" | null;
+  aasra_vsp_expires_on?: string | null;
+  privacy_consent_at?: string | null;
   submitted_at: string | null;
   reviewed_at: string | null;
   decision_reason: string | null;
@@ -686,6 +713,8 @@ export interface AccreditationOverview {
   evidence_rules: { max_files: number; max_bytes: number; types: string[] };
   reminder_days: number[];
   dev_auto_approve: boolean;
+  relationships?: Record<string, string>;
+  evidence_retention_days?: number;
 }
 
 export interface AdminAccreditation extends AccreditationRequest {
@@ -693,6 +722,8 @@ export interface AdminAccreditation extends AccreditationRequest {
   tenant_id: string;
   subject_name: string | null;
   subject_email: string | null;
+  account_name?: string | null;
+  member_id_conflicts?: { status: string; subject_email: string | null; legal_name: string | null; workshop: string | null }[];
   paperwork_limit: string | null;
   events: { at: string | null; event: string; detail: Record<string, unknown> }[];
 }

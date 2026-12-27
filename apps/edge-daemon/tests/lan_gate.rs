@@ -463,6 +463,51 @@ async fn phone_pairs_over_tls_and_clears_codes_through_the_interlock() {
     send(&mut ws, &clear("x1", grant["safety_token"].clone())).await;
     let done = reply(&mut ws, "x1").await;
     assert_eq!(done["positive"], true, "{done}");
+
+    // The phone relay gets no way round the security policy: SecurityAccess,
+    // flashing and memory reads are refused on the PC before reaching the car,
+    // whatever the protocol label, with the same app-facing detail.
+    for (i, (label, payload, code)) in [
+        ("UDS", "2701", "LEASE_REQUIRED"),
+        ("OBD", "2701", "LEASE_REQUIRED"),
+        ("UDS", "3400440000", "SAFETY_BLOCKED"),
+        ("UDS", "2314000010", "SAFETY_BLOCKED"),
+        ("OBD", "BA01", "SAFETY_BLOCKED"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let sid = u8::from_str_radix(&payload[..2], 16).unwrap();
+        let id = format!("sec{i}");
+        send(
+            &mut ws,
+            &json!({"type": "SafetyConfirmRequest", "request_id": id, "tx_id": 0x7E0, "rx_id": 0x7E8,
+            "protocol": label, "service_id": sid, "payload_hex": payload,
+            "user_ack_text": "Phone attempt"}),
+        )
+        .await;
+        let r = reply(&mut ws, &id).await;
+        assert_eq!(r["code"], *code, "{r}");
+        assert_eq!(r["detail_json"]["blocked_by"], "security_policy", "{r}");
+        let id = format!("raw{i}");
+        send(
+            &mut ws,
+            &json!({"type": "DiagCommandRequest", "request_id": id, "tx_id": 0x7E0, "rx_id": 0x7E8,
+            "protocol": label, "service_id": sid, "payload_hex": payload,
+            "safety_token": "st_00000000000000000000000000000000"}),
+        )
+        .await;
+        let r = reply(&mut ws, &id).await;
+        assert_eq!(r["detail_json"]["blocked_by"], "security_policy", "{r}");
+    }
+    assert!(
+        d.audit
+            .entries()
+            .iter()
+            .any(|e| e.client.as_deref() == Some(client_label(&p).as_str())
+                && e.detail.starts_with("[IMMO]")),
+        "phone attempts are audited with the phone named"
+    );
     let client = format!("lan:{} (Pixel 8)", p.device_id);
     let entries = d.audit.entries();
     assert!(
@@ -508,6 +553,10 @@ async fn phone_pairs_over_tls_and_clears_codes_through_the_interlock() {
     assert!(bye["message"].as_str().unwrap().contains("removed"));
     let again = phone(&d, &p).connect().await.unwrap_err();
     assert_eq!(http_status(&again), Some(401), "{again:?}");
+}
+
+fn client_label(p: &Paired) -> String {
+    format!("lan:{} (Pixel 8)", p.device_id)
 }
 
 #[tokio::test]

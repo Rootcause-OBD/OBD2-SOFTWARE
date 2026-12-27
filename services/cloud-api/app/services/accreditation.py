@@ -15,12 +15,28 @@ accreditation-reminders``) or from the admin screen.
 Every step is written to accreditation_events. There is no automatic approval
 in production: ``AASRA_DEV_AUTO_APPROVE=true`` approves on submit, and only works
 together with ``AUTH_ALLOW_DEV_LOGIN=true`` on a local install.
+
+AASRA accredits individuals, not businesses (docs/compliance/aasra.md). So a
+technician's approval is bound to that person: their name as it appears on
+their AASRA account, their relationship to this workshop, and their AASRA member
+ID, which only one person can hold an approval under. It can't outlast their
+AASRA Vehicle Security Professional (VSP) membership, or 2 years from their
+national police check or repairer licence (scheme rules s 7(3)). When an
+approval ends early (lapsed, revoked, or the technician left the workshop) any
+key-programming session they have running is stopped (``suspend_sessions``).
+
+RootCause never asks for the police check certificate itself (criminal record
+information is sensitive information under the Privacy Act): the evidence is
+the AASRA account showing VSP status. Evidence files are deleted after
+``ACCREDITATION_EVIDENCE_RETENTION_DAYS`` once a request stops being current;
+see ``app.services.retention``.
 """
 
 from __future__ import annotations
 
 import hashlib
 import logging
+import re
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from uuid import UUID, uuid4
@@ -28,6 +44,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
 from sqlalchemy import select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.deps import Principal
@@ -36,6 +53,8 @@ from app.db.models import (
     AccreditationEvent,
     AccreditationEvidence,
     AccreditationRequest,
+    ImmoAuditEntry,
+    ImmoSession,
     MembershipRole,
     TechnicianCredential,
     Tenant,
@@ -58,7 +77,7 @@ log = logging.getLogger(__name__)
 ADELAIDE = ZoneInfo("Australia/Adelaide")
 WORKSHOP = "WORKSHOP"
 TECHNICIAN = "TECHNICIAN"
-KIND_LABEL = {WORKSHOP: "Workshop AASRA accreditation", TECHNICIAN: "Technician accreditation"}
+KIND_LABEL = {WORKSHOP: "Workshop business verification", TECHNICIAN: "Technician accreditation"}
 EVIDENCE_MAX_BYTES = 10 * 1024 * 1024
 EVIDENCE_MAX_FILES = 5
 DEFAULT_TERM_DAYS = 365
@@ -66,6 +85,14 @@ MAX_TERM_DAYS = 730
 STATUTORY_YEARS = 2
 MIN_REASON = 10
 _TYPES = {"application/pdf": "pdf", "image/png": "png", "image/jpeg": "jpg"}
+# Scheme rules s 7(1)(a): the individual's relationship to the repairer.
+RELATIONSHIPS = {
+    "EMPLOYEE": "Employee of this workshop",
+    "CONTRACTOR": "Contractor working for this workshop",
+    "OWNER_OPERATOR": "Owner or operator of this workshop",
+}
+_MEMBER_RE = re.compile(r"^[A-Z0-9][A-Z0-9._/-]{2,63}$")
+FINAL = ("REJECTED", "SUPERSEDED", "EXPIRED", "REVOKED")
 
 
 def _now() -> datetime:
@@ -91,6 +118,35 @@ def sniff(data: bytes) -> str | None:
     if data.startswith(b"\xff\xd8\xff"):
         return "image/jpeg"
     return None
+
+
+def normalize_member_id(raw: str) -> str:
+    """AASRA member IDs compared without case or spaces.
+
+    AASRA doesn't publish the format, so this only rules out obvious mistakes.
+    """
+    member = "".join((raw or "").split()).upper()
+    if not member:
+        raise HTTPException(status_code=422, detail="Enter the AASRA member ID")
+    if not _MEMBER_RE.match(member):
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "Enter the AASRA member ID as it appears on your AASRA account "
+                "(letters, digits and - . / _ only)"
+            ),
+        )
+    return member
+
+
+def _clean_name(raw: str | None) -> str:
+    name = " ".join((raw or "").split())
+    if not 2 <= len(name) <= 120 or not any(c.isalpha() for c in name):
+        raise HTTPException(
+            status_code=422,
+            detail="Enter your full name exactly as it appears on your AASRA account",
+        )
+    return name
 
 
 def normalize_abn(raw: str) -> str:
@@ -139,11 +195,18 @@ class EvidenceFile:
 
 
 def _paperwork_limit(req: AccreditationRequest) -> date | None:
-    """A technician's approval can't outlast their police check or licence (2 years)."""
+    """The last day a technician's approval may run to.
+
+    Two years from the police check or licence (scheme rules s 7(3)), and never
+    past the AASRA VSP membership expiry the technician gave.
+    """
     dates = [d for d in (req.national_police_check_dated, req.repairer_licence_renewed_at) if d]
-    if not dates:
-        return None
-    return _years_after(max(dates), STATUTORY_YEARS)
+    limits = []
+    if dates:
+        limits.append(_years_after(max(dates), STATUTORY_YEARS))
+    if req.aasra_vsp_expires_on:
+        limits.append(req.aasra_vsp_expires_on)
+    return min(limits) if limits else None
 
 
 def _event(session: Session, req: AccreditationRequest, event: str, actor: UUID | None, **detail):
@@ -191,16 +254,44 @@ def submit(
     business_abn: str | None = None,
     national_police_check_dated: date | None = None,
     repairer_licence_renewed_at: date | None = None,
+    legal_name: str | None = None,
+    relationship: str | None = None,
+    aasra_vsp_expires_on: date | None = None,
+    privacy_consent: bool = False,
 ) -> dict:
-    member = " ".join(aasra_member_id.split())
-    if not member or len(member) > 64:
-        raise HTTPException(status_code=422, detail="Enter the AASRA member ID")
+    member = normalize_member_id(aasra_member_id)
     if not declared:
         raise HTTPException(status_code=422, detail="Tick the declaration to submit")
+    if not privacy_consent:
+        raise HTTPException(
+            status_code=422,
+            detail="Tick that you've read how RootCause handles these details",
+        )
     abn = None
+    name = None
+    rel = None
     if kind == WORKSHOP:
         abn = normalize_abn(business_abn or "")
     else:
+        name = _clean_name(legal_name)
+        rel = (relationship or "").strip().upper()
+        if rel not in RELATIONSHIPS:
+            raise HTTPException(
+                status_code=422,
+                detail="Say how you work with this workshop: employee, contractor or owner",
+            )
+        if aasra_vsp_expires_on is None:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    "Enter when your AASRA Vehicle Security Professional (VSP) membership expires"
+                ),
+            )
+        if aasra_vsp_expires_on <= datetime.now(ADELAIDE).date():
+            raise HTTPException(
+                status_code=422,
+                detail="Your AASRA VSP membership has expired. Renew it with AASRA first.",
+            )
         if national_police_check_dated is None and repairer_licence_renewed_at is None:
             raise HTTPException(
                 status_code=422,
@@ -227,7 +318,10 @@ def submit(
         raise HTTPException(
             status_code=422,
             detail=(
-                "Attach evidence: your AASRA membership confirmation and police check or licence"
+                "Attach evidence: your AASRA account page showing your name, member ID and "
+                "VSP status (not your police check certificate)"
+                if kind == TECHNICIAN
+                else "Attach evidence: the workshop's AASRA business account or ABN record"
             ),
         )
 
@@ -279,6 +373,10 @@ def submit(
                 status="PENDING",
                 submitted_at=now,
                 reminders_sent=[],
+                legal_name=name,
+                relationship=rel,
+                aasra_vsp_expires_on=aasra_vsp_expires_on if kind == TECHNICIAN else None,
+                privacy_consent_at=now,
             )
             session.add(req)
             session.flush()
@@ -294,7 +392,14 @@ def submit(
                         sha256=hashlib.sha256(f.data).hexdigest(),
                     )
                 )
-            _event(session, req, "submitted", principal.user_id, evidence_files=len(stored))
+            _event(
+                session,
+                req,
+                "submitted",
+                principal.user_id,
+                evidence_files=len(stored),
+                privacy_consent=True,
+            )
             if kind == TECHNICIAN:
                 _record_paperwork(session, req, now)
             if auto:
@@ -308,6 +413,13 @@ def submit(
                     dev_auto_approve=True,
                     expires_at=term.isoformat(),
                 )
+                session.flush()
+    except IntegrityError as exc:
+        _forget(stored)
+        raise HTTPException(
+            status_code=409,
+            detail="Another person already holds an approval under this AASRA member ID",
+        ) from exc
     except Exception:
         _forget(stored)
         raise
@@ -347,11 +459,19 @@ def _record_paperwork(session: Session, req: AccreditationRequest, now: datetime
     if not active:
         cred.vsp_status = "pending"
         cred.accredited_until = None
-        cred.aasra_member_id = req.aasra_member_id
-        cred.national_police_check_dated = req.national_police_check_dated
-        cred.repairer_licence_renewed_at = req.repairer_licence_renewed_at
+        cred.approved_request_id = None
+        _copy_details(cred, req)
         cred.declaration_at = now
     cred.updated_at = now
+
+
+def _copy_details(cred: TechnicianCredential, req: AccreditationRequest) -> None:
+    cred.aasra_member_id = req.aasra_member_id
+    cred.national_police_check_dated = req.national_police_check_dated
+    cred.repairer_licence_renewed_at = req.repairer_licence_renewed_at
+    cred.legal_name = req.legal_name
+    cred.relationship = req.relationship
+    cred.aasra_vsp_expires_on = req.aasra_vsp_expires_on
 
 
 def _default_expiry(req: AccreditationRequest) -> datetime:
@@ -388,12 +508,11 @@ def _apply_approval(
         if cred is None:
             cred = TechnicianCredential(tenant_id=req.tenant_id, user_id=req.user_id)
             session.add(cred)
-        cred.aasra_member_id = req.aasra_member_id
-        cred.national_police_check_dated = req.national_police_check_dated
-        cred.repairer_licence_renewed_at = req.repairer_licence_renewed_at
+        _copy_details(cred, req)
         cred.declaration_at = req.declaration_at
         cred.vsp_status = "active"
         cred.accredited_until = expires_at
+        cred.approved_request_id = req.id
         cred.updated_at = now
     else:
         tenant = session.get(Tenant, req.tenant_id)
@@ -410,13 +529,90 @@ def _clear_approval(session: Session, req: AccreditationRequest, status: str, no
         if cred is not None:
             cred.vsp_status = status.lower()
             cred.accredited_until = None
+            cred.approved_request_id = None
             cred.updated_at = now
+        suspend_sessions(session, req.tenant_id, req.user_id, f"technician accreditation {status}")
     else:
         tenant = session.get(Tenant, req.tenant_id)
         if tenant is not None:
             tenant.aasra_verified = False
             tenant.aasra_verified_until = None
             tenant.lease_version = int(tenant.lease_version or 0) + 1
+        suspend_sessions(session, req.tenant_id, None, f"workshop verification {status}")
+
+
+def suspend_sessions(session: Session, tenant_id: UUID, user_id: UUID | None, why: str) -> int:
+    """Stop running key-programming sessions when the right to run them ends.
+
+    The daemon also refuses once the lease expires (at most 30 minutes, and never
+    past the accreditation's end), but a revoked technician shouldn't keep a live
+    session until then. ``user_id=None`` stops every session in the workshop.
+    """
+    now = _now()
+    query = select(ImmoSession).where(
+        ImmoSession.tenant_id == tenant_id,
+        ImmoSession.status.in_(("pending", "active")),
+    )
+    if user_id is not None:
+        query = query.where(ImmoSession.user_id == user_id)
+    stopped = 0
+    for row in session.scalars(query.with_for_update()).all():
+        row.status = "aborted"
+        row.completed_at = now
+        row.updated_at = now
+        session.add(
+            ImmoAuditEntry(
+                tenant_id=tenant_id,
+                session_id=row.id,
+                at=now,
+                user_id=row.user_id,
+                vin_hmac=row.vin_hmac,
+                device_id=row.device_id,
+                device_tier=row.device_tier,
+                oem=row.oem,
+                operation=row.operation,
+                event="suspended",
+                detail=why[:200],
+                retain_until=now + timedelta(days=365 * 5),
+            )
+        )
+        stopped += 1
+    if stopped:
+        inc("immo_sessions_suspended", stopped)
+    return stopped
+
+
+def end_for_departed_member(
+    session: Session, tenant_id: UUID, user_id: UUID, actor: UUID | None
+) -> None:
+    """A technician removed from a workshop loses its accreditation there.
+
+    Their relationship to the repairer is part of the fit and proper test
+    (scheme rules s 7(1)(a)); a new one needs a new review. Runs inside the
+    caller's tenant session.
+    """
+    now = _now()
+    reqs = session.scalars(
+        select(AccreditationRequest).where(
+            AccreditationRequest.tenant_id == tenant_id,
+            AccreditationRequest.user_id == user_id,
+            AccreditationRequest.kind == TECHNICIAN,
+            AccreditationRequest.status.in_(("APPROVED", "PENDING")),
+        )
+    ).all()
+    for req in reqs:
+        was = req.status
+        req.status = "REVOKED" if was == "APPROVED" else "SUPERSEDED"
+        req.reviewed_at = now
+        req.decision_reason = "Left the workshop"
+        _event(session, req, "left_workshop", actor, previous=was.lower())
+    cred = session.get(TechnicianCredential, (tenant_id, user_id))
+    if cred is not None:
+        cred.vsp_status = "revoked"
+        cred.accredited_until = None
+        cred.approved_request_id = None
+        cred.updated_at = now
+    suspend_sessions(session, tenant_id, user_id, "technician left the workshop")
 
 
 # --- what the subject sees -------------------------------------------------------
@@ -435,6 +631,14 @@ def _request_json(req: AccreditationRequest, evidence: list[AccreditationEvidenc
         "repairer_licence_renewed_at": (
             req.repairer_licence_renewed_at.isoformat() if req.repairer_licence_renewed_at else None
         ),
+        "legal_name": req.legal_name,
+        "relationship": req.relationship,
+        "aasra_vsp_expires_on": (
+            req.aasra_vsp_expires_on.isoformat() if req.aasra_vsp_expires_on else None
+        ),
+        "privacy_consent_at": (
+            req.privacy_consent_at.isoformat() if req.privacy_consent_at else None
+        ),
         "submitted_at": req.submitted_at.isoformat() if req.submitted_at else None,
         "reviewed_at": req.reviewed_at.isoformat() if req.reviewed_at else None,
         "decision_reason": req.decision_reason,
@@ -445,6 +649,7 @@ def _request_json(req: AccreditationRequest, evidence: list[AccreditationEvidenc
                 "filename": e.filename,
                 "content_type": e.content_type,
                 "size_bytes": e.size_bytes,
+                "purged": e.purged_at is not None,
             }
             for e in evidence
         ],
@@ -505,6 +710,8 @@ def subject_status(principal: Principal) -> dict:
         },
         "reminder_days": days,
         "dev_auto_approve": dev_auto_approve(),
+        "relationships": RELATIONSHIPS,
+        "evidence_retention_days": get_settings().accreditation_evidence_retention_days,
     }
 
 
@@ -519,6 +726,10 @@ def member_evidence(principal: Principal, evidence_id: UUID) -> tuple[str, str, 
         owner = req.kind == WORKSHOP and principal.role == MembershipRole.OWNER
         if not (mine or owner):
             raise HTTPException(status_code=404, detail="No evidence with that id")
+        if ev.purged_at is not None:
+            raise HTTPException(
+                status_code=410, detail="This file was deleted under the retention rule"
+            )
         return ev.s3_key, ev.content_type, ev.filename
 
 
@@ -573,6 +784,10 @@ def admin_queue(status: str, limit: int = 100) -> list[dict]:
                         if r.kind == TECHNICIAN and _paperwork_limit(r)
                         else None
                     ),
+                    "account_name": user.display_name if user else None,
+                    "member_id_conflicts": (
+                        _member_conflicts(session, r) if r.kind == TECHNICIAN else []
+                    ),
                     "events": [
                         {
                             "at": e.at.isoformat() if e.at else None,
@@ -587,11 +802,40 @@ def admin_queue(status: str, limit: int = 100) -> list[dict]:
         return out
 
 
+def _member_conflicts(session: Session, req: AccreditationRequest) -> list[dict]:
+    """Other people who have submitted or hold the same AASRA member ID."""
+    rows = session.scalars(
+        select(AccreditationRequest).where(
+            AccreditationRequest.kind == TECHNICIAN,
+            AccreditationRequest.aasra_member_id == req.aasra_member_id,
+            AccreditationRequest.user_id != req.user_id,
+            AccreditationRequest.status.in_(("APPROVED", "PENDING")),
+        )
+    ).all()
+    out = []
+    for r in rows:
+        other = session.get(User, r.user_id)
+        shop = session.get(Tenant, r.tenant_id)
+        out.append(
+            {
+                "status": r.status,
+                "subject_email": other.email if other else None,
+                "legal_name": r.legal_name,
+                "workshop": shop.name if shop else None,
+            }
+        )
+    return out
+
+
 def admin_evidence(request_id: UUID, evidence_id: UUID) -> tuple[str, str, str]:
     with Session(owner_engine()) as session:
         ev = session.get(AccreditationEvidence, evidence_id)
         if ev is None or ev.request_id != request_id:
             raise HTTPException(status_code=404, detail="No evidence with that id")
+        if ev.purged_at is not None:
+            raise HTTPException(
+                status_code=410, detail="This file was deleted under the retention rule"
+            )
         return ev.s3_key, ev.content_type, ev.filename
 
 
@@ -647,9 +891,34 @@ def approve(admin_id: UUID, request_id: UUID, expires_on: date | None) -> dict:
                     f"{limit.strftime('%-d %b %Y')}; pick that date or earlier"
                 ),
             )
+        if req.kind == TECHNICIAN:
+            if not req.legal_name or not req.aasra_vsp_expires_on or not req.relationship:
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        "This request predates the name, relationship and VSP expiry fields. "
+                        "Reject it and ask the technician to submit again."
+                    ),
+                )
+            if any(c["status"] == "APPROVED" for c in _member_conflicts(session, req)):
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        "Another person already holds an approval under this AASRA member ID. "
+                        "AASRA accredits one individual per member ID: check who it belongs to "
+                        "and revoke the wrong one first."
+                    ),
+                )
         expires_at = _end_of_day(day)
         _apply_approval(session, req, expires_at, actor=admin_id, now=now)
         _event(session, req, "approved", admin_id, expires_at=expires_at.isoformat())
+        try:
+            session.flush()
+        except IntegrityError as exc:
+            raise HTTPException(
+                status_code=409,
+                detail="Another person already holds an approval under this AASRA member ID",
+            ) from exc
         to = _recipients(session, req)
         kind = req.kind
     for addr in to:

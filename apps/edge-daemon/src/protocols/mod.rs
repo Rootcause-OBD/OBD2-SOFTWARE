@@ -247,6 +247,12 @@ impl DiagTransport for DiagChannel {
                 }
                 [first, ..] if *first == sid.wrapping_add(0x40) => {
                     self.interlock.observe_response(&gated, &resp);
+                    // The car's own VIN, for matching an immobilizer lease to it.
+                    if let Some(vin) =
+                        crate::safety::security::vin_from_response(req.payload, &resp)
+                    {
+                        self.interlock.observe_vin(&vin);
+                    }
                     return Ok(resp);
                 }
                 _ => tracing::debug!("ignoring unrelated response {resp:02X?} to {sid:#04X}"),

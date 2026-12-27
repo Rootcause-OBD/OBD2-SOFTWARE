@@ -28,7 +28,7 @@ class TenantScopedGraphRepository:
         self,
         tenant_id: str,
         modules: list[str],
-        profile: str = "ford_ranger_px3",
+        profile: str | None = None,
     ) -> dict[str, Any]:
         """Executes against Neo4j when a driver is attached, or evaluates
         against seed topologies in local sim.
@@ -39,7 +39,14 @@ class TenantScopedGraphRepository:
                 rows = [dict(r) for r in session.run(query_spec["cypher"], **query_spec["params"])]
             return {"tenant_id": tenant_id, "source": "neo4j", "rows": rows}
 
-        topo = get_seed_topology(profile)
+        topo = get_seed_topology(profile) if profile else None
+        if topo is None:
+            return {
+                "tenant_id": tenant_id,
+                "source": "no_topology",
+                "matched_modules": [],
+                "rows": [],
+            }
         matched_modules = [m for m in modules if m in topo["modules"]]
         shared_nodes = topo["shared_nodes"] if matched_modules else []
         rows = [{"node_id": nid, "labels": ["SharedCircuitNode"]} for nid in shared_nodes]

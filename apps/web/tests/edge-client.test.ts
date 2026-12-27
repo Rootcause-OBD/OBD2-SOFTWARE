@@ -9,6 +9,7 @@ import {
   type TransportFactory,
 } from "@/lib/edge-client";
 import { parseObdDtcs } from "@obd2/core/diag";
+import { errorHint, responseHint, securityRefusal } from "@/lib/edge-protocol";
 
 function waitFor(client: EdgeClient, pred: (s: EdgeSnapshot) => boolean, ms = 2000): Promise<EdgeSnapshot> {
   return new Promise((resolve, reject) => {
@@ -250,5 +251,34 @@ describe("EdgeClient handshake", () => {
     const s = await waitFor(c, (x) => x.failure?.kind === "auth");
     expect(s.failure?.needsCode).toBe(true);
     expect(s.failure?.message).toMatch(/cloud sign-in/);
+  });
+});
+
+describe("security-policy refusals (H3)", () => {
+  const detail = {
+    blocked_by: "security_policy",
+    security_class: "IMMO",
+    target_class: "IMMO_RELEVANT",
+    needs: ["immo_lease", "workshop_or_fleet_tier"],
+    hint: "Start a key-programming session from Key programming; it needs AASRA verification and owner authorisation.",
+    security_policy_version: "1.0.0",
+  };
+
+  it("reads what the daemon refused and why", () => {
+    expect(securityRefusal(detail)).toEqual({
+      securityClass: "IMMO",
+      targetClass: "IMMO_RELEVANT",
+      needs: ["immo_lease", "workshop_or_fleet_tier"],
+      hint: detail.hint,
+      policyVersion: "1.0.0",
+    });
+    expect(securityRefusal({ retry_after_ms: 100 })).toBeNull();
+    expect(securityRefusal(null)).toBeNull();
+  });
+
+  it("prefers the policy's own fix-it line over the generic code hint", () => {
+    expect(responseHint("LEASE_REQUIRED", "generic", detail)).toBe(detail.hint);
+    expect(responseHint("LEASE_REQUIRED", "generic", null)).toBe("generic");
+    expect(responseHint("LEASE_REQUIRED", "", null)).toBe(errorHint("LEASE_REQUIRED"));
   });
 });

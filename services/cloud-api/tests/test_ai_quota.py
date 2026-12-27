@@ -292,6 +292,43 @@ def test_ungrounded_citations_are_dropped_and_high_is_downgraded():
     assert cause["confidence_band"] == ("HIGH" if platform_note else "MEDIUM")
 
 
+@pytest.mark.parametrize(
+    ("engine_match", "case_dtc", "band", "cited_ids"),
+    [
+        (False, "P0171", "MEDIUM", ["case-1"]),
+        (True, "P0300", "MEDIUM", []),
+        (True, "P0171", "HIGH", ["case-1"]),
+    ],
+)
+def test_llm_high_confidence_requires_a_relevant_matching_case(
+    engine_match, case_dtc, band, cited_ids
+):
+    profile = "ford_ranger_px3"
+    cases = [
+        {
+            "case_id": "case-1",
+            "wmi_vds": "MPBUMFF8",
+            "engine_family": get_vehicle_platform(profile)["engine"] if engine_match else "other",
+            "dtcs": [case_dtc],
+            "verified_fix": "Replaced a hose",
+        }
+    ]
+    rules = diagnose_session("s", ["P0171"], matched_cases=cases, vehicle_profile=profile)
+    reply = {
+        "ranked_causes": [
+            {
+                "dtc": "P0171",
+                "confidence_band": "HIGH",
+                "hypothesis": "Vacuum leak",
+                "cited_case_ids": ["case-1"],
+            }
+        ]
+    }
+    result = llm_diagnosis(Model(reply=reply), rules, ["P0171"], profile)
+    assert result["ranked_causes"][0]["confidence_band"] == band
+    assert result["ranked_causes"][0]["cited_case_ids"] == cited_ids
+
+
 def test_prompt_injection_in_case_text_stays_data():
     """Case text goes in the evidence JSON, never in the instructions."""
     rules = diagnose_session(

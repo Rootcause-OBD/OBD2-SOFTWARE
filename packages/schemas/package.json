@@ -12,7 +12,9 @@
     "./module_catalog.json": "./module_catalog.json",
     "./module_catalog.schema.json": "./module_catalog.schema.json",
     "./plan_features.json": "./plan_features.json",
-    "./plan_features.schema.json": "./plan_features.schema.json"
+    "./plan_features.schema.json": "./plan_features.schema.json",
+    "./security_policy.json": "./security_policy.json",
+    "./security_policy.schema.json": "./security_policy.schema.json"
   },
   "scripts": {
     "codegen": "node scripts/codegen.mjs",

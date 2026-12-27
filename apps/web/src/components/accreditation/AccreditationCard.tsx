@@ -1,10 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Badge, Banner, Button, Card, Field, Skeleton } from "@/components/ui";
+import Link from "next/link";
+import { Badge, Banner, Button, Card, Field, Select, Skeleton } from "@/components/ui";
 import { useAuth } from "@/context/auth";
 import { ApiError, api, apiBlob, type AccreditationEvidence, type AccreditationOverview } from "@/lib/api";
-import { evidenceProblem, stateView, validAbn } from "@/lib/accreditation";
+import { evidenceProblem, stateView, technicianProblem, todayIso, validAbn } from "@/lib/accreditation";
 import { formatBytes, formatDate, formatDateTime } from "@/lib/format";
 
 function errText(e: unknown): string {
@@ -22,6 +23,11 @@ function EvidenceList({ items }: { items: AccreditationEvidence[] }) {
       <ul className="mt-1 space-y-1">
         {items.map((ev) => (
           <li key={ev.id}>
+            {ev.purged ? (
+              <span className="text-faint">
+                {ev.filename} (deleted under the retention rule)
+              </span>
+            ) : (
             <button
               type="button"
               className="underline"
@@ -39,7 +45,8 @@ function EvidenceList({ items }: { items: AccreditationEvidence[] }) {
               }}
             >
               {ev.filename}
-            </button>{" "}
+            </button>
+            )}{" "}
             <span className="text-faint">({formatBytes(ev.size_bytes)})</span>
           </li>
         ))}
@@ -61,6 +68,10 @@ export function AccreditationCard({ kind, onChange, className }: { kind: "techni
   const [abn, setAbn] = useState("");
   const [police, setPolice] = useState("");
   const [licence, setLicence] = useState("");
+  const [legalName, setLegalName] = useState("");
+  const [relationship, setRelationship] = useState("");
+  const [vspExpires, setVspExpires] = useState("");
+  const [consent, setConsent] = useState(false);
   const [declared, setDeclared] = useState(false);
   const [files, setFiles] = useState<File[]>([]);
   const [busy, setBusy] = useState(false);
@@ -77,6 +88,8 @@ export function AccreditationCard({ kind, onChange, className }: { kind: "techni
       const last = d[kind].current ?? d[kind].latest;
       if (last?.aasra_member_id) setMember((m) => m || last.aasra_member_id || "");
       if (last?.business_abn) setAbn((a) => a || last.business_abn || "");
+      if (last?.legal_name) setLegalName((n) => n || last.legal_name || "");
+      if (last?.relationship) setRelationship((r) => r || last.relationship || "");
     } catch (e) {
       setLoadError(errText(e));
     }
@@ -86,7 +99,7 @@ export function AccreditationCard({ kind, onChange, className }: { kind: "techni
     void load();
   }, [load]);
 
-  const title = kind === "technician" ? "Your technician accreditation" : "Workshop AASRA verification";
+  const title = kind === "technician" ? "Your AASRA accreditation" : "Workshop business verification";
   if (loadError) {
     return (
       <Card title={title} className={className}>
@@ -110,8 +123,16 @@ export function AccreditationCard({ kind, onChange, className }: { kind: "techni
   const evidenceRequired = !data.dev_auto_approve;
   const fileProblem = files.length || evidenceRequired ? evidenceProblem(files, rules, evidenceRequired) : null;
   const abnOk = kind !== "workshop" || validAbn(abn);
-  const datesOk = kind !== "technician" || Boolean(police || licence);
-  const ready = member.trim() && abnOk && datesOk && declared && !fileProblem;
+  const techProblem =
+    kind === "technician" ? technicianProblem({ legalName, relationship, vspExpires, police, licence, consent }) : null;
+  const consentOk = kind === "technician" || consent;
+  const ready = member.trim() && abnOk && !techProblem && consentOk && declared && !fileProblem;
+  const relationships = data.relationships ?? {
+    EMPLOYEE: "Employee of this workshop",
+    CONTRACTOR: "Contractor working for this workshop",
+    OWNER_OPERATOR: "Owner or operator of this workshop",
+  };
+  const retentionDays = data.evidence_retention_days ?? 90;
   const shown = block.pending ?? block.current ?? block.latest;
   const formOpen = view.canSubmit && (showForm || block.state === "not_submitted" || block.state === "rejected" || block.state === "expired");
 
@@ -124,10 +145,14 @@ export function AccreditationCard({ kind, onChange, className }: { kind: "techni
     const form = new FormData();
     form.append("aasra_member_id", member.trim());
     form.append("declared", String(declared));
+    form.append("privacy_consent", String(consent));
     if (kind === "workshop") form.append("business_abn", abn.replace(/\D/g, ""));
     if (kind === "technician") {
       if (police) form.append("national_police_check_dated", police);
       if (licence) form.append("repairer_licence_renewed_at", licence);
+      form.append("legal_name", legalName.trim());
+      form.append("relationship", relationship);
+      form.append("aasra_vsp_expires_on", vspExpires);
     }
     for (const f of files) form.append("evidence", f);
     try {
@@ -140,6 +165,7 @@ export function AccreditationCard({ kind, onChange, className }: { kind: "techni
       );
       setFiles([]);
       setDeclared(false);
+      setConsent(false);
       setShowForm(false);
       if (input.current) input.current.value = "";
       await refresh();
@@ -169,6 +195,12 @@ export function AccreditationCard({ kind, onChange, className }: { kind: "techni
               </>
             ) : (
               <>
+                <dt className="text-muted">Name</dt>
+                <dd>{shown.legal_name ?? "—"}</dd>
+                <dt className="text-muted">Works here as</dt>
+                <dd>{shown.relationship ? relationships[shown.relationship] ?? shown.relationship : "—"}</dd>
+                <dt className="text-muted">VSP membership expires</dt>
+                <dd>{shown.aasra_vsp_expires_on ? formatDate(shown.aasra_vsp_expires_on) : "—"}</dd>
                 <dt className="text-muted">Police check</dt>
                 <dd>{shown.national_police_check_dated ? formatDate(shown.national_police_check_dated) : "—"}</dd>
                 <dt className="text-muted">Licence renewed</dt>
@@ -194,7 +226,45 @@ export function AccreditationCard({ kind, onChange, className }: { kind: "techni
         ) : null}
         {formOpen ? (
           <form className="space-y-3 rounded-lg border border-line bg-raised p-3" onSubmit={submit} noValidate>
-            <Field label="AASRA member ID" required value={member} maxLength={64} onChange={(e) => setMember(e.target.value)} />
+            {kind === "technician" ? (
+              <>
+                <Field
+                  label="Full name"
+                  required
+                  value={legalName}
+                  maxLength={120}
+                  autoComplete="name"
+                  onChange={(e) => setLegalName(e.target.value)}
+                  hint="As it appears on your AASRA membership. Accreditation belongs to you, not the workshop."
+                />
+                <Select
+                  label="How you work with this workshop"
+                  required
+                  value={relationship}
+                  onChange={(e) => setRelationship(e.target.value)}
+                  options={[{ value: "", label: "Choose one" }, ...Object.entries(relationships).map(([value, label]) => ({ value, label }))]}
+                />
+              </>
+            ) : null}
+            <Field
+              label="AASRA member ID"
+              required
+              value={member}
+              maxLength={64}
+              onChange={(e) => setMember(e.target.value)}
+              hint={kind === "technician" ? "Your own member ID. One ID can only be approved for one person." : undefined}
+            />
+            {kind === "technician" ? (
+              <Field
+                label="VSP membership expiry date"
+                type="date"
+                required
+                min={todayIso()}
+                value={vspExpires}
+                onChange={(e) => setVspExpires(e.target.value)}
+                hint="Shown in your AASRA account. Key programming stops on this date unless you renew."
+              />
+            ) : null}
             {kind === "workshop" ? (
               <Field
                 label="ABN"
@@ -226,11 +296,24 @@ export function AccreditationCard({ kind, onChange, className }: { kind: "techni
               />
               <p className="mt-1 text-xs text-faint">
                 {kind === "technician"
-                  ? "Your AASRA membership card and the police check or licence. Only RootCause administrators and you can open these."
-                  : "The AASRA membership certificate. Only RootCause administrators and the owner can open it."}
+                  ? "A screenshot or PDF of your AASRA account showing your name, member ID and Vehicle Security Professional status. Don't upload your police check certificate; we only need its date."
+                  : "The AASRA business account page or membership certificate showing the ABN."}{" "}
+                {`Only RootCause administrators and ${kind === "technician" ? "you" : "the owner"} can open it. Files are deleted ${retentionDays} days after the decision.`}
               </p>
               {files.length && fileProblem ? <p className="mt-1 text-xs text-danger-ink">{fileProblem}</p> : null}
             </div>
+            <label className="flex min-h-[44px] items-start gap-3 text-sm">
+              <input type="checkbox" className="mt-1 h-5 w-5" checked={consent} onChange={(e) => setConsent(e.target.checked)} />
+              <span>
+                I&apos;ve read{" "}
+                <Link className="underline" href="/privacy/accreditation" target="_blank">
+                  how RootCause handles these details
+                </Link>{" "}
+                {kind === "technician"
+                  ? "and agree to it collecting them, including the date of my police check, to check my accreditation."
+                  : "and agree to it collecting them to verify the workshop."}
+              </span>
+            </label>
             <label className="flex min-h-[44px] items-start gap-3 text-sm">
               <input type="checkbox" className="mt-1 h-5 w-5" checked={declared} onChange={(e) => setDeclared(e.target.checked)} />
               <span>
@@ -238,6 +321,9 @@ export function AccreditationCard({ kind, onChange, className }: { kind: "techni
                 authorised the work.
               </span>
             </label>
+            {kind === "technician" && techProblem && (legalName || relationship || vspExpires || police || licence) ? (
+              <p className="text-xs text-muted">{techProblem}</p>
+            ) : null}
             {error ? <Banner tone="danger">{error}</Banner> : null}
             <div className="flex flex-wrap gap-2">
               <Button type="submit" variant="primary" busy={busy} disabled={!ready || busy}>

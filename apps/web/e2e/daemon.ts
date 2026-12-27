@@ -47,11 +47,11 @@ export class CloudSigner implements EdgeTokens {
     };
   }
 
-  private issue(what: "key" | "pairing" | "lease"): Record<string, unknown> {
+  private issue(what: "key" | "pairing" | "lease" | "immo", extra: Record<string, string> = {}): Record<string, unknown> {
     const [cmd, pre] = python();
     const out = execFileSync(cmd, [...pre, "-m", "tests.edge_e2e_tokens", what], {
       cwd: CLOUD_API,
-      env: this.env,
+      env: { ...this.env, ...extra },
       encoding: "utf8",
       stdio: ["ignore", "pipe", "inherit"],
     });
@@ -65,6 +65,12 @@ export class CloudSigner implements EdgeTokens {
   pairing = (): string => this.issue("pairing").token as string;
 
   lease = (): unknown => this.issue("lease");
+
+  /** A diagnostic lease token on another plan, e.g. PRO. */
+  leaseToken = (tier: string): string => this.issue("lease", { E2E_TIER: tier }).token as string;
+
+  /** A key-programming lease for the sandbox immobilizer ECU only. */
+  immoToken = (): string => this.issue("immo").token as string;
 }
 
 function portOpen(port: number): Promise<boolean> {

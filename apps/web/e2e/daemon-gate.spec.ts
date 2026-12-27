@@ -360,6 +360,106 @@ test("a phone pairs by QR code and clears codes through the PC's safety interloc
   }
 });
 
+/**
+ * A raw socket from the app's origin, as a modified client would open one: no UI
+ * checks, just the daemon. Messages are answered by request_id.
+ */
+async function rawSocket(page: Page) {
+  // A page the app really serves (a stubbed response would lose its loopback address
+  // space, and Chrome would refuse the local socket). Sign-in doesn't open one itself.
+  await page.goto("/signin");
+  await page.evaluate(async (port) => {
+    const w = window as unknown as { rpc(m: Record<string, unknown>): Promise<Record<string, unknown>> };
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/`);
+    const waiting = new Map<string, (m: Record<string, unknown>) => void>();
+    ws.onmessage = (e) => {
+      const m = JSON.parse(e.data as string);
+      waiting.get(m.request_id)?.(m);
+      waiting.delete(m.request_id);
+    };
+    await new Promise((ok, fail) => {
+      ws.onopen = ok;
+      ws.onerror = fail;
+    });
+    w.rpc = (m) =>
+      new Promise((ok) => {
+        waiting.set(m.request_id as string, ok);
+        ws.send(JSON.stringify(m));
+      });
+  }, DAEMON_PORT);
+  return (m: Record<string, unknown>) =>
+    page.evaluate((msg) => (window as unknown as { rpc(m: unknown): Promise<Record<string, unknown>> }).rpc(msg), m);
+}
+
+test("the daemon refuses SecurityAccess, flashing and memory reads without a key-programming lease (H3)", async ({ page }) => {
+  test.setTimeout(90_000);
+  const rpc = await rawSocket(page);
+  const v = wireVersions();
+  let n = 0;
+  const id = () => `r${++n}`;
+  const hello = await rpc({ type: "HelloRequest", request_id: id(), client_token: signer.pairing(), client_version: "0.2.0", protocol_version: v.protocol, policy_version: v.policy });
+  expect(hello.type, JSON.stringify(hello)).toBe("HelloResponse");
+  const install = (kind: string, token: string) => rpc({ type: "LeaseInstallRequest", request_id: id(), kind, lease_token: token });
+  const connect = async () => {
+    const c = await rpc({ type: "ConnectRequest", request_id: id(), adapter_id: "virtual-sandbox-immo", protocol: "AUTO", baud_rate: null, safety_mode: "ACTIVE_CONFIRMED" });
+    expect(c.state, JSON.stringify(c)).toBe("CONNECTED");
+    await page.waitForTimeout(1_500); // fresh speed, RPM and battery for the interlock
+  };
+  const confirm = (tx: number, rx: number, protocol: string, payload: string) =>
+    rpc({ type: "SafetyConfirmRequest", request_id: id(), tx_id: tx, rx_id: rx, protocol, service_id: parseInt(payload.slice(0, 2), 16), payload_hex: payload, user_ack_text: "Technician held to confirm" });
+  const diag = (tx: number, rx: number, protocol: string, payload: string, token: unknown) =>
+    rpc({ type: "DiagCommandRequest", request_id: id(), tx_id: tx, rx_id: rx, protocol, service_id: parseInt(payload.slice(0, 2), 16), payload_hex: payload, safety_token: token });
+  const blocked = (r: Record<string, unknown>, code: string, cls: string) => {
+    expect(r.code, JSON.stringify(r)).toBe(code);
+    const d = r.detail_json as Record<string, unknown>;
+    expect(d.blocked_by).toBe("security_policy");
+    expect(d.security_class).toBe(cls);
+    expect(String(d.hint)).not.toBe("");
+  };
+  const [IMMO_TX, IMMO_RX, PCM_TX, PCM_RX] = [0x7e2, 0x7ea, 0x7e0, 0x7e8];
+
+  await test.step("a Pro plan with hold-to-confirm gets no SecurityAccess, flashing or memory reads", async () => {
+    expect((await install("DIAGNOSTIC", signer.leaseToken("PRO"))).lease_tier).toBe("PRO");
+    await connect();
+    for (const label of ["UDS", "OBD", "KWP2000"]) {
+      blocked(await confirm(IMMO_TX, IMMO_RX, label, "2701"), "LEASE_REQUIRED", "IMMO");
+      blocked(await diag(IMMO_TX, IMMO_RX, label, "2701", "st_00000000000000000000000000000000"), "LEASE_REQUIRED", "IMMO");
+    }
+    blocked(await confirm(PCM_TX, PCM_RX, "UDS", "2314000010"), "SAFETY_BLOCKED", "DENIED");
+    blocked(await confirm(PCM_TX, PCM_RX, "UDS", "3400440000000000"), "SAFETY_BLOCKED", "DENIED");
+    blocked(await confirm(PCM_TX, PCM_RX, "UDS", "2EF19000"), "LEASE_REQUIRED", "IMMO");
+    await rpc({ type: "DisconnectRequest", request_id: id(), adapter_id: "virtual-sandbox-immo" });
+  });
+
+  await test.step("Workshop without a key-programming session is refused too", async () => {
+    expect((await install("DIAGNOSTIC", signer.leaseToken("WORKSHOP"))).lease_tier).toBe("WORKSHOP");
+    await connect();
+    const r = await confirm(IMMO_TX, IMMO_RX, "UDS", "2701");
+    blocked(r, "LEASE_REQUIRED", "IMMO");
+    expect((r.detail_json as { needs: string[] }).needs).toEqual(["IMMO_LEASE"]);
+    await rpc({ type: "DisconnectRequest", request_id: id(), adapter_id: "virtual-sandbox-immo" });
+  });
+
+  await test.step("with the cloud's immobilizer lease, SecurityAccess reaches only the sandbox car's leased module", async () => {
+    const lease = await install("IMMO", signer.immoToken());
+    expect(lease.immo_expires_at, JSON.stringify(lease)).toBeTruthy();
+    await connect();
+    const before = daemon.audit().length;
+    // The sandbox ECU wants its extended session first, as a real one would.
+    let session = await diag(IMMO_TX, IMMO_RX, "UDS", "1003", null);
+    if (session.type === "ErrorResponse") session = await diag(IMMO_TX, IMMO_RX, "UDS", "1003", (await confirm(IMMO_TX, IMMO_RX, "UDS", "1003")).safety_token);
+    expect(session.positive, JSON.stringify(session)).toBe(true);
+    const grant = await confirm(IMMO_TX, IMMO_RX, "UDS", "2701");
+    expect(grant.type, JSON.stringify(grant)).toBe("SafetyConfirmResponse");
+    const seed = await diag(IMMO_TX, IMMO_RX, "UDS", "2701", grant.safety_token);
+    expect(seed.positive, JSON.stringify(seed)).toBe(true);
+    blocked(await confirm(PCM_TX, PCM_RX, "UDS", "2701"), "SAFETY_BLOCKED", "IMMO");
+    const entries = daemon.audit().slice(before);
+    expect(entries.some((e) => String(e.detail ?? "").startsWith("[IMMO]")), JSON.stringify(entries)).toBe(true);
+    await rpc({ type: "DisconnectRequest", request_id: id(), adapter_id: "virtual-sandbox-immo" });
+  });
+});
+
 test("a killed daemon shows not running, with the fix", async ({ page, context }) => {
   await useStandIns(context, { edgeMode: "daemon", edge: signer });
   await page.goto("/devices");

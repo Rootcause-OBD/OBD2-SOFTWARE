@@ -3,6 +3,8 @@
 grant-platform-admin EMAIL     let an existing user review accreditation and import procedures
 revoke-platform-admin EMAIL
 accreditation-reminders        send "lapses soon" emails and lapse expired approvals (run daily)
+compliance-retention           delete old evidence files and records past retention (run daily)
+compliance-daily               both of the above, in that order: schedule this once a day
 import-procedures FILE         import a licensed procedure JSON file (docs/dev/oem-procedures.md)
 sync-procedures                pull the licensed provider feed (PROCEDURE_PROVIDER_FEED_URL)
 drain-can-traces               upload raw CAN traces S3 refused at sync time (run every few minutes)
@@ -29,6 +31,17 @@ def main(argv: list[str]) -> int:
         from app.services.accreditation import run_reminders
 
         print(json.dumps(run_reminders()))
+        return 0
+    if command == "compliance-retention" and not args:
+        from app.services import retention
+
+        print(json.dumps(retention.run()))
+        return 0
+    if command == "compliance-daily" and not args:
+        from app.services import retention
+        from app.services.accreditation import run_reminders
+
+        print(json.dumps({"reminders": run_reminders(), "retention": retention.run()}))
         return 0
     if command == "import-procedures" and len(args) == 1:
         from fastapi import HTTPException

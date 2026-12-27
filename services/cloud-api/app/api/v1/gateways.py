@@ -6,8 +6,11 @@ from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel, Field
 
 from app.api.deps import RequirePrincipal
+from app.db.models import TechnicianCredential
+from app.db.session import tenant_session
 from app.observability.metrics import inc
 from app.services.aasra import default_verifier
+from app.services.immo import is_accredited
 
 router = APIRouter(prefix="/api/v1/gateways", tags=["gateways"])
 
@@ -37,10 +40,18 @@ def verify_aasra_entitlement(req: AasraCheckRequest, principal: RequirePrincipal
         principal.tenant_id, tenant_flag=principal.aasra_verified
     )
     well_formed = len(req.workshop_abn.replace(" ", "")) == 11 and bool(req.aasra_member_id.strip())
-    # Eligibility requires the trusted verifier, not the client flag or ABN format alone.
-    eligible = bool(verified)
+    # AASRA accredits individuals: eligibility needs the workshop check AND this
+    # technician's own reviewed accreditation, never the client's flags or ABN.
+    with tenant_session(principal.tenant_id) as session:
+        cred = session.get(TechnicianCredential, (principal.tenant_id, principal.user_id))
+        if cred is not None:
+            session.expunge(cred)
+    technician = is_accredited(cred)
+    eligible = bool(verified) and technician
     resp: dict = {
         "eligible": eligible,
+        "workshop_verified": bool(verified),
+        "technician_accredited": technician,
         "scheme": "AU-MVIS-AASRA",
         "oem": req.oem,
         "region": "ap-southeast-2",

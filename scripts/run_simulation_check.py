@@ -302,12 +302,31 @@ assert pclaims["origin"] == "http://localhost:3000" and 0 < (pclaims["exp"] - pc
 
 
 # --- Immobilizer Phase 1 (feature flag + deny paths + sandbox happy path) ---
-from datetime import date
+from datetime import date, timedelta
+
+# One AASRA member ID belongs to one person, so each run uses its own.
+ENROL = {
+    "aasra_member_id": f"VSP-SIM-{uuid.uuid4().hex[:8]}",
+    "legal_name": "Sim Technician",
+    "relationship": "EMPLOYEE",
+    "aasra_vsp_expires_on": (date.today() + timedelta(days=300)).isoformat(),
+    "national_police_check_dated": date.today().isoformat(),
+    "declared": True,
+    "privacy_consent": True,
+}
+OWNER = {
+    "vin": SANDBOX_VIN,
+    "owner_name": "Sim Owner",
+    "authorised_by": "OWNER",
+    "ownership_proof": "REGISTRATION_CERTIFICATE",
+    "photo_id_sighted": True,
+    "declared": True,
+}
 
 os.environ["IMMO_FEATURE_ENABLED"] = "false"
 denied_flag = client.post(
     "/api/v1/immo/technicians/enrol",
-    json={"aasra_member_id": "VSP-SIM", "national_police_check_dated": date.today().isoformat(), "declared": True},
+    json=ENROL,
     headers=auth,
 )
 assert denied_flag.status_code == 403, denied_flag.text
@@ -327,12 +346,12 @@ grant = client.post(
 assert grant.status_code == 200, grant.text
 enrol = client.post(
     "/api/v1/immo/technicians/enrol",
-    json={"aasra_member_id": "VSP-SIM", "national_police_check_dated": date.today().isoformat(), "declared": True},
+    json=ENROL,
     headers=auth,
 )
 assert enrol.status_code == 200 and enrol.json()["accredited"] is True, enrol.text
 
-authz = client.post("/api/v1/immo/owner-authorisations", json={"vin": SANDBOX_VIN}, headers=auth)
+authz = client.post("/api/v1/immo/owner-authorisations", json=OWNER, headers=auth)
 assert authz.status_code == 200, authz.text
 job = client.post(
     "/api/v1/immo/sessions",
@@ -357,6 +376,8 @@ iclaims = b64url_json(ip)
 assert iclaims["aud"] == "edge-daemon" and iclaims["lease_kind"] == "immo_lease"
 assert iclaims["vin"] == SANDBOX_VIN and iclaims["device_id"] == SANDBOX_DEVICE_ID
 assert 0 < (iclaims["exp"] - iclaims["nbf"]) <= 30 * 60
+assert iclaims["owner_authorisation_id"] == authz.json()["id"]
+assert isinstance(iclaims["ecu_tx"], int) and isinstance(iclaims["ecu_rx"], int)
 
 sid = job.json()["session_id"]
 tok = client.post(f"/api/v1/immo/sessions/{sid}/token", headers=auth)
@@ -365,7 +386,7 @@ done = client.post(f"/api/v1/immo/sessions/{sid}/complete", headers=auth)
 assert done.status_code == 200 and done.json()["status"] == "completed"
 
 # Second start on a new authorisation should work now that the first job completed.
-authz2 = client.post("/api/v1/immo/owner-authorisations", json={"vin": SANDBOX_VIN}, headers=auth)
+authz2 = client.post("/api/v1/immo/owner-authorisations", json=OWNER, headers=auth)
 job2 = client.post(
     "/api/v1/immo/sessions",
     json={"vin": SANDBOX_VIN, "authorisation_id": authz2.json()["id"], "oem": "FORD", "operation": SANDBOX_OPERATION, "device_id": SANDBOX_DEVICE_ID, "device_tier": "dongle"},

@@ -21,6 +21,8 @@ const MANIFEST = [
   ['/slash-menu.mjs', 'text/javascript; charset=utf-8', 'slash-menu.mjs'],
   ['/gstack-catalog.mjs', 'text/javascript; charset=utf-8', 'gstack-catalog.mjs'],
   ['/hub-ui.mjs', 'text/javascript; charset=utf-8', 'hub-ui.mjs'],
+  ['/attention.mjs', 'text/javascript; charset=utf-8', 'attention.mjs'],
+  ['/capability-status.mjs', 'text/javascript; charset=utf-8', 'capability-status.mjs'],
 ];
 
 const assets = {};

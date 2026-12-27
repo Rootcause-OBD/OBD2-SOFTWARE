@@ -74,6 +74,36 @@ export function errorHint(code: ErrorCode): string {
   return HINTS[code] ?? "Check the edge daemon log for details.";
 }
 
+/** What the daemon's security policy said when it refused a request (H3). */
+export interface SecurityRefusal {
+  securityClass: string;
+  targetClass: string;
+  needs: string[];
+  hint: string;
+  policyVersion: string | null;
+}
+
+/**
+ * Reads a security-policy refusal out of an ErrorResponse's detail_json, or null when
+ * the refusal came from elsewhere. The daemon is the authority; this only explains it.
+ */
+export function securityRefusal(detail: Record<string, unknown> | null | undefined): SecurityRefusal | null {
+  if (!detail || detail.blocked_by !== "security_policy") return null;
+  const str = (v: unknown) => (typeof v === "string" ? v : "");
+  return {
+    securityClass: str(detail.security_class),
+    targetClass: str(detail.target_class),
+    needs: Array.isArray(detail.needs) ? detail.needs.filter((n): n is string => typeof n === "string") : [],
+    hint: str(detail.hint),
+    policyVersion: typeof detail.security_policy_version === "string" ? detail.security_policy_version : null,
+  };
+}
+
+/** The best fix-it line for an ErrorResponse: the security policy's own hint wins. */
+export function responseHint(code: ErrorCode, hint: string | undefined, detail?: Record<string, unknown> | null): string {
+  return securityRefusal(detail)?.hint || hint || errorHint(code);
+}
+
 function parseSemver(version: string): [number, number, number] | null {
   const match = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/.exec(version);
   return match ? [Number(match[1]), Number(match[2]), Number(match[3])] : null;

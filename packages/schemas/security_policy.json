@@ -1,0 +1,90 @@
+{
+  "$schema": "./security_policy.schema.json",
+  "policy_version": "1.0.0",
+  "description": "Security-sensitive diagnostic operations and what each needs, enforced by the edge daemon on every transport before anything reaches the vehicle. Deny by default: a service not listed here or in safety_policy.json is refused. This file only restricts; it never names a seed/key algorithm, PIN location or bypass. See docs/design/immobilizer-key-programming.md.",
+  "classes": {
+    "READ": "Read-only service on the allow-list. Sent without a hold-to-confirm.",
+    "STANDARD": "Changes the vehicle. Needs the safety interlock (ACTIVE_CONFIRMED, hold-to-confirm token, tier preconditions) and is audited.",
+    "PROGRAMMING": "Security access, flashing or memory access on a module that cannot hold immobilizer data. Needs a Workshop or Fleet lease, plus the interlock and audit.",
+    "IMMO": "Security access, key routines or immobilizer identifier writes on a module that may hold immobilizer data. Needs an immobilizer lease bound to this VIN, technician, adapter and module, carrying IMMO_PROGRAM, AASRA verification and owner authorisation; plus a Workshop or Fleet lease, the interlock, the 13 V battery floor and audit.",
+    "DENIED": "Never sent by RootCause.",
+    "UNCLASSIFIED": "Not on any list. Refused (deny by default)."
+  },
+  "programming_tiers": ["WORKSHOP", "FLEET"],
+  "immo_tiers": ["WORKSHOP", "FLEET"],
+  "module_catalog_rule": "A target is classified from packages/schemas/module_catalog.json by its request id across every family (the daemon does not know the make of a real vehicle). If any family names that id as a key_control module the target is KEY_CONTROL; else if any names it as an immo_relevant module it is IMMO_RELEVANT; else if the catalog knows it, OTHER; otherwise UNKNOWN. UNKNOWN is treated like IMMO_RELEVANT. BMW modules (tester 0x6F1) match on the request and response id pair.",
+  "key_control_modules": ["BCM", "CAS/FEM", "FEM_GW", "GWM", "GW", "19-GW", "RFA"],
+  "immo_relevant_modules": [
+    "PCM", "ECM", "ECM2", "ECM/VCU", "DME", "DME (OBD)", "PGM-FI", "ECU1", "ECU2", "01-ENG",
+    "HV", "HV2", "HCP",
+    "IPC", "KOMBI", "17-INST", "CLU", "METER", "GAUGE",
+    "TCU"
+  ],
+  "read_services": [
+    { "service_id": "0x01", "name": "OBD current data" },
+    { "service_id": "0x02", "name": "OBD freeze frame" },
+    { "service_id": "0x03", "name": "OBD stored DTCs" },
+    { "service_id": "0x05", "name": "OBD O2 sensor results" },
+    { "service_id": "0x06", "name": "OBD on-board monitor results" },
+    { "service_id": "0x07", "name": "OBD pending DTCs" },
+    { "service_id": "0x09", "name": "OBD vehicle information" },
+    { "service_id": "0x0A", "name": "OBD permanent DTCs" },
+    { "service_id": "0x10", "name": "Diagnostic session control (not programming)" },
+    { "service_id": "0x12", "name": "KWP read freeze frame data" },
+    { "service_id": "0x13", "name": "KWP read DTCs" },
+    { "service_id": "0x17", "name": "KWP read status of DTC" },
+    { "service_id": "0x18", "name": "KWP read DTC by status" },
+    { "service_id": "0x19", "name": "UDS read DTC information" },
+    { "service_id": "0x1A", "name": "KWP read ECU identification" },
+    { "service_id": "0x20", "name": "KWP stop diagnostic session" },
+    { "service_id": "0x21", "name": "KWP read data by local identifier" },
+    { "service_id": "0x22", "name": "Read data by identifier" },
+    { "service_id": "0x24", "name": "UDS read scaling data by identifier" },
+    { "service_id": "0x2A", "name": "UDS read data by periodic identifier" },
+    { "service_id": "0x2C", "name": "Dynamically define identifier (by identifier only)" },
+    { "service_id": "0x32", "name": "KWP stop routine by local identifier" },
+    { "service_id": "0x33", "name": "KWP request routine results by local identifier" },
+    { "service_id": "0x3E", "name": "Tester present" },
+    { "service_id": "0x81", "name": "KWP start communication" },
+    { "service_id": "0x82", "name": "KWP stop communication" },
+    { "service_id": "0x83", "name": "KWP access timing parameters" }
+  ],
+  "security_access_services": [
+    { "service_id": "0x27", "name": "SecurityAccess" },
+    { "service_id": "0x29", "name": "Authentication" }
+  ],
+  "programming_session_sub_functions": [
+    { "service_id": "0x10", "sub_function": "0x02", "masked": true, "name": "UDS programmingSession" },
+    { "service_id": "0x10", "sub_function": "0x85", "masked": false, "name": "KWP2000 programmingSession" }
+  ],
+  "flash_services": [
+    { "service_id": "0x34", "name": "RequestDownload" },
+    { "service_id": "0x36", "name": "TransferData" },
+    { "service_id": "0x37", "name": "RequestTransferExit" },
+    { "service_id": "0x38", "name": "RequestFileTransfer / StartRoutineByAddress" },
+    { "service_id": "0x3D", "name": "WriteMemoryByAddress" }
+  ],
+  "memory_read_services": [
+    { "service_id": "0x23", "name": "ReadMemoryByAddress" },
+    { "service_id": "0x35", "name": "RequestUpload" }
+  ],
+  "memory_define_sub_functions": [
+    { "service_id": "0x2C", "sub_function": "0x02", "name": "UDS defineByMemoryAddress" },
+    { "service_id": "0x2C", "sub_function": "0x03", "name": "KWP2000 defineByMemoryAddress (UDS clear, refused here to stay conservative)" }
+  ],
+  "flash_routines": [
+    { "routine_id": "0xFF00", "name": "eraseMemory" },
+    { "routine_id": "0xFF01", "name": "checkProgrammingDependencies" }
+  ],
+  "denied_routine_ranges": [
+    { "from": "0xE200", "to": "0xE2FF", "name": "Safety-system routines (pyrotechnic deployment)", "reason": "RootCause never runs airbag or pretensioner deployment routines." }
+  ],
+  "immo_write_identifiers": [
+    { "service_id": "0x2E", "identifier": "0xF190", "name": "VIN (UDS WriteDataByIdentifier)" },
+    { "service_id": "0x3B", "identifier": "0x90", "name": "VIN (KWP2000 WriteDataByLocalIdentifier)" }
+  ],
+  "denied_services": [
+    { "service_id": "0x84", "name": "SecuredDataTransmission", "reason": "Encrypted payloads cannot be classified, so they are never sent." },
+    { "service_id": "0x86", "name": "ResponseOnEvent", "reason": "It makes the ECU run other services later, outside the interlock." }
+  ]
+}

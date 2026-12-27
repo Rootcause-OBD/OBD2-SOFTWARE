@@ -6,14 +6,31 @@ import { useCallback, useEffect, useState } from "react";
 import { SafetyConfirmModal } from "@/components/safety/SafetyConfirmModal";
 import { useGatedRunner, useLiveReadings } from "@/components/safety/useGated";
 import { AccreditationCard } from "@/components/accreditation/AccreditationCard";
-import { Badge, Banner, Button, ButtonLink, Card, Field, Mono, PageHeader, Skeleton } from "@/components/ui";
+import { Badge, Banner, Button, ButtonLink, Card, Field, Mono, PageHeader, Select, Skeleton } from "@/components/ui";
 import { useAuth } from "@/context/auth";
 import { useEdge } from "@/context/edge";
-import { api, ApiError, type ImmoEligibility, type ImmoProfile, type ImmoProfiles, type ImmoSessionStart } from "@/lib/api";
+import {
+  api,
+  ApiError,
+  type ImmoEligibility,
+  type ImmoProfile,
+  type ImmoProfiles,
+  type ImmoSessionStart,
+  type OwnerDeclarationInfo,
+} from "@/lib/api";
 import { bytesOf, hexId, nrcText, parseVin } from "@obd2/core/diag";
 import { EdgeRequestError } from "@/lib/edge-client";
 import { formatTime } from "@/lib/format";
-import { IMMO_SESSION_KEY, OPERATION_LABEL, VIN_RE, adapterMatchesProfile, canonicalDeviceId } from "@/lib/immo";
+import {
+  EMPTY_OWNER_FORM,
+  IMMO_SESSION_KEY,
+  OPERATION_LABEL,
+  VIN_RE,
+  adapterMatchesProfile,
+  canonicalDeviceId,
+  ownerFormProblem,
+  type OwnerForm,
+} from "@/lib/immo";
 
 type Step = "vehicle" | "authorise" | "session" | "learn" | "done";
 const STEPS: [Step, string][] = [
@@ -28,8 +45,8 @@ const CHECK_TEXT: Record<keyof ImmoEligibility["checks"], { label: string; fix: 
   feature_enabled: { label: "Key programming is switched on for this service", fix: "It's off on this server. Ask your administrator." },
   plan: { label: "Workshop or Fleet plan", fix: <Link className="underline" href="/workshop/billing">See plans</Link> },
   addon: { label: "IMMO add-on record", fix: "This add-on is not available to buy for real vehicles." },
-  aasra: { label: "Workshop verified with AASRA", fix: <Link className="underline" href="/workshop#accreditation">The owner submits it on the Workshop page</Link> },
-  technician: { label: "You're an accredited technician", fix: "Send your AASRA details and evidence below for review." },
+  aasra: { label: "Workshop business verified (ABN and AASRA business account)", fix: <Link className="underline" href="/workshop#accreditation">The owner submits it on the Workshop page</Link> },
+  technician: { label: "Your own AASRA VSP accreditation is approved and current", fix: "Send your AASRA details and evidence below for review." },
 };
 
 function errText(e: unknown): string {
@@ -50,8 +67,8 @@ export default function KeyProgrammingPage() {
   const [step, setStep] = useState<Step>("vehicle");
   const [vin, setVin] = useState("");
   const [vinBusy, setVinBusy] = useState(false);
-  const [sightedId, setSightedId] = useState(false);
-  const [sightedOwnership, setSightedOwnership] = useState(false);
+  const [owner, setOwner] = useState<OwnerForm>(EMPTY_OWNER_FORM);
+  const [declaration, setDeclaration] = useState<OwnerDeclarationInfo | null>(null);
   const [authId, setAuthId] = useState<string | null>(null);
   const [session, setSession] = useState<ImmoSessionStart | null>(null);
   const [interrupted, setInterrupted] = useState<string | null>(null);
@@ -72,6 +89,7 @@ export default function KeyProgrammingPage() {
         const p = await api<ImmoProfiles>("/api/v1/immo/profiles", { token });
         setProfiles(p);
         setProfile((cur) => cur ?? p.profiles[0] ?? null);
+        setDeclaration(await api<OwnerDeclarationInfo>("/api/v1/immo/owner-declaration", { token }));
       }
     } catch (err) {
       setEligError(errText(err));
@@ -150,7 +168,10 @@ export default function KeyProgrammingPage() {
     setBusy("authorise");
     setError(null);
     try {
-      const r = await api<{ id: string }>("/api/v1/immo/owner-authorisations", { token, body: { vin } });
+      const r = await api<{ id: string }>("/api/v1/immo/owner-authorisations", {
+        token,
+        body: { vin, ...owner, owner_name: owner.owner_name.trim(), owner_contact: owner.owner_contact.trim() },
+      });
       setAuthId(r.id);
       setStep("session");
     } catch (e) {
@@ -384,20 +405,82 @@ export default function KeyProgrammingPage() {
           {step === "authorise" ? (
             <Card title="2. Owner authorisation" subtitle={<>For VIN <Mono>{vin}</Mono></>}>
               <div className="space-y-3">
+                <p className="text-sm text-muted">
+                  The law only allows security information to be used for a vehicle whose owner has authorised the work. Record who
+                  authorised it and what you sighted. Don&apos;t upload their documents.
+                </p>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <Field
+                    label="Owner's name (or the person authorising for them)"
+                    required
+                    maxLength={120}
+                    value={owner.owner_name}
+                    onChange={(e) => setOwner({ ...owner, owner_name: e.target.value })}
+                  />
+                  <Field
+                    label="Phone or email (optional)"
+                    maxLength={120}
+                    value={owner.owner_contact}
+                    onChange={(e) => setOwner({ ...owner, owner_contact: e.target.value })}
+                  />
+                  <Select
+                    label="Authorised by"
+                    value={owner.authorised_by}
+                    onChange={(e) => setOwner({ ...owner, authorised_by: e.target.value })}
+                    options={Object.entries(declaration?.authorised_by ?? { OWNER: "The registered owner" }).map(([value, label]) => ({ value, label }))}
+                  />
+                  <Select
+                    label="Proof of ownership sighted"
+                    value={owner.ownership_proof}
+                    onChange={(e) => setOwner({ ...owner, ownership_proof: e.target.value })}
+                    options={[
+                      { value: "", label: "Choose one" },
+                      ...Object.entries(declaration?.ownership_proofs ?? {}).map(([value, label]) => ({ value, label })),
+                    ]}
+                  />
+                </div>
+                {owner.ownership_proof === "OTHER" ? (
+                  <Field
+                    label="Describe the proof"
+                    required
+                    maxLength={200}
+                    value={owner.ownership_proof_note}
+                    onChange={(e) => setOwner({ ...owner, ownership_proof_note: e.target.value })}
+                  />
+                ) : null}
                 <label className="flex min-h-[44px] items-start gap-3 text-sm">
-                  <input type="checkbox" className="mt-1 h-5 w-5" checked={sightedId} onChange={(e) => setSightedId(e.target.checked)} />
-                  <span>I have sighted the owner&apos;s photo ID.</span>
+                  <input
+                    type="checkbox"
+                    className="mt-1 h-5 w-5"
+                    checked={owner.photo_id_sighted}
+                    onChange={(e) => setOwner({ ...owner, photo_id_sighted: e.target.checked })}
+                  />
+                  <span>I have sighted the photo ID of the person authorising the work.</span>
                 </label>
                 <label className="flex min-h-[44px] items-start gap-3 text-sm">
-                  <input type="checkbox" className="mt-1 h-5 w-5" checked={sightedOwnership} onChange={(e) => setSightedOwnership(e.target.checked)} />
-                  <span>I have sighted proof of ownership (registration papers) for this VIN, and the owner asked for this work.</span>
+                  <input
+                    type="checkbox"
+                    className="mt-1 h-5 w-5"
+                    checked={owner.declared}
+                    disabled={!declaration}
+                    onChange={(e) => setOwner({ ...owner, declared: e.target.checked })}
+                  />
+                  <span>{declaration?.text ?? "Loading the declaration…"}</span>
                 </label>
-                <p className="text-xs text-faint">The authorisation is recorded against your accreditation and expires automatically.</p>
+                <p className="text-xs text-faint">
+                  Recorded against your accreditation, valid for this VIN for 24 hours, and kept for five years.{" "}
+                  <Link className="underline" href="/privacy/accreditation" target="_blank">
+                    How we handle these details
+                  </Link>
+                </p>
+                {ownerFormProblem(owner) && (owner.owner_name || owner.ownership_proof) ? (
+                  <p className="text-xs text-muted">{ownerFormProblem(owner)}</p>
+                ) : null}
                 <div className="flex gap-2">
                   <Button variant="ghost" onClick={() => setStep("vehicle")}>
                     Back
                   </Button>
-                  <Button busy={busy === "authorise"} disabled={!sightedId || !sightedOwnership} onClick={() => void authorise()}>
+                  <Button busy={busy === "authorise"} disabled={!declaration || !!ownerFormProblem(owner)} onClick={() => void authorise()}>
                     Record authorisation
                   </Button>
                 </div>
@@ -450,8 +533,7 @@ export default function KeyProgrammingPage() {
                     setSession(null);
                     setAuthId(null);
                     setVin("");
-                    setSightedId(false);
-                    setSightedOwnership(false);
+                    setOwner(EMPTY_OWNER_FORM);
                     setStep("vehicle");
                   }}
                 >

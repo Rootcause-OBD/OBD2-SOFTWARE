@@ -7,12 +7,17 @@ try {
   await apiCall(page, '/api/v1/auth/dev-grant-plan', { tier: 'WORKSHOP', immo_entitled: true });
   await apiCall(page, '/api/v1/auth/dev-mark-aasra', {});
   await page.goto(BASE + '/key-programming');
-  await page.getByText('Technician accreditation').waitFor({ timeout: 20000 });
+  await page.getByText('Your AASRA accreditation').waitFor({ timeout: 20000 });
   await shot(page, '50-immo-eligibility-enrol');
-  await page.getByLabel('AASRA member ID').fill('AASRA-SBX-0001');
-  await page.getByLabel('National police check date').fill(new Date(Date.now() - 30 * 864e5).toISOString().slice(0, 10));
-  await page.locator('input[type=checkbox]').first().check();
-  await page.getByRole('button', { name: 'Submit accreditation' }).click();
+  // Needs AASRA_DEV_AUTO_APPROVE=true (dev only) so the sandbox technician is approved on submit.
+  const day = (n) => new Date(Date.now() + n * 864e5).toISOString().slice(0, 10);
+  await page.getByLabel('Full name').fill('Sandbox Technician');
+  await page.getByLabel('How you work with this workshop').selectOption('EMPLOYEE');
+  await page.getByLabel('AASRA member ID').fill(`AASRA-SBX-${Date.now().toString(36).toUpperCase()}`);
+  await page.getByLabel('VSP membership expiry date').fill(day(300));
+  await page.getByLabel('National police check date').fill(day(-30));
+  for (const cb of await page.locator('form input[type=checkbox]').all()) await cb.check();
+  await page.getByRole('button', { name: 'Send for review' }).click();
   await page.getByRole('button', { name: 'Read from vehicle' }).waitFor({ timeout: 20000 });
   log('eligible after enrol');
   await connectAdapter(page, 'virtual-sandbox-immo', { active: true });
@@ -21,6 +26,8 @@ try {
   await page.waitForFunction(() => [...document.querySelectorAll('input')].some((i) => i.value === 'SBXTESTVAN0000001'), null, { timeout: 15000 });
   await shot(page, '51-immo-vehicle');
   await page.getByRole('button', { name: 'Continue' }).click();
+  await page.getByLabel("Owner's name (or the person authorising for them)").fill('Sandbox Owner');
+  await page.getByLabel('Proof of ownership sighted').selectOption('REGISTRATION_CERTIFICATE');
   for (const cb of await page.locator('input[type=checkbox]').all()) await cb.check();
   await shot(page, '52-immo-owner-authorisation');
   await page.getByRole('button', { name: 'Record authorisation' }).click();

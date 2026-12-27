@@ -47,7 +47,14 @@ export async function commitAndOpenPR(request, {token, branch, baseSha, title, b
   if (!token) fail(409, 'Connect a GitHub token with write access in Model API first.');
   if (!/^[a-f0-9]{40}$/.test(String(baseSha || ''))) fail(400, 'A pinned 40-character base revision is required.');
   if (!Array.isArray(edits) || !edits.length) fail(400, 'No edits to apply.');
-  for (const edit of edits) if (!projectPath(edit.path)) fail(400, 'Unsupported repository path: ' + edit.path + '.');
+  // JARVIS only ever creates its own jarvis/<uuid> branch and a pull request into
+  // main. It never updates an existing ref, and never touches .github/ files.
+  if (!/^jarvis\/[a-f0-9-]{36}$/.test(String(branch || ''))) fail(400, 'JARVIS can only publish to its own jarvis/<job id> branch.');
+  if (base !== 'main') fail(400, 'JARVIS pull requests must target main.');
+  for (const edit of edits) {
+    if (!projectPath(edit.path)) fail(400, 'Unsupported repository path: ' + edit.path + '.');
+    if (/^\.github(?:\/|$)/i.test(edit.path)) fail(400, 'JARVIS cannot change .github/ workflow or repository automation files: ' + edit.path + '.');
+  }
 
   // Read the base commit's tree once (modes + blob shas), so modes are preserved
   // and original content comes from the exact pinned revision.

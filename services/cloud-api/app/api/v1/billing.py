@@ -278,7 +278,9 @@ async def stripe_webhook(request: Request) -> dict[str, Any]:
         ) from exc
 
     if isinstance(event, stripe.Event):
-        event_dict = event.to_dict()
+        # Modern Stripe events decode decimal strings to Decimal objects. The
+        # event is stored in a JSON column, which needs JSON-safe values.
+        event_dict = event.to_dict(for_json=True)
     elif isinstance(event, dict):
         event_dict = event
     else:

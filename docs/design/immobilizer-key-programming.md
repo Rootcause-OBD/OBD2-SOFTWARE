@@ -93,6 +93,7 @@ OEM-issued, short-lived response bound to an `immo_lease`.
 | Gateways | `POST /api/v1/gateways/aasra/verify` reports eligibility from that tenant flag. `POST /api/v1/gateways/sgw/unlock` makes the same check and then answers `not_available` (no OEM gateway service is integrated; it used to hand out a 900 s diagnostic edge lease). Neither binds VIN, technician, or device, and neither issues an immobilizer lease. |
 | Leases | Ed25519 JWT, `aud=edge-daemon`, up to 72 h. Claims: `tenant_id`, `tier`, `features`, `aasra_verified`. Features are only `J2534`, `UDS_ACTIVE`, `CAN_RE_PRO`. |
 | Safety | `SafetyInterlock` gates `0x27`. One NRC `0x35` (invalid key) halts SecurityAccess to that ECU for the session. NRC `0x36`/`0x37` halt for 10 s (`DEFAULT_SECURITY_DELAY`) when the ECU does not report a delay. Tier B (programming session, download/upload) already requires speed 0, RPM 0, and battery ≥ 12.5 V. |
+| Security policy (H3, Dec 2026) | `packages/schemas/security_policy.json` classifies every request on every transport by service, sub-function, identifier, routine and target module (section 9a). `0x27`/`0x29` and key routines on any module that may hold immobilizer data need a bound `immo_lease`; flashing and memory access on those modules are refused outright. Before this, the immobilizer gate only ran on the simulator. |
 | Simulator | Virtual ECUs implement a fake seed/key and lockout, for tests only. |
 | Topology | `PIM_IMMOBILIZER` appears as a node name only. |
 | Hardware | STN/ELM, SocketCAN, K-line FTDI, and a 32-bit `j2534-bridge` already exist. There is no transponder programmer HAL and no `immo_lease`. |
@@ -366,7 +367,7 @@ Introduce a distinct `immo_lease` JWT, still Ed25519, with at least:
 
 | Claim | Rule |
 | --- | --- |
-| `aud` | `edge-daemon-immo` (new audience; a diagnostic lease is rejected) |
+| `aud` | `edge-daemon`, the same audience as a diagnostic lease. The daemon tells them apart by `lease_kind`: an `immo_lease` is refused as a diagnostic lease and a diagnostic lease is refused as an `immo_lease` |
 | `typ` / `lease_kind` | `immo_lease` |
 | `session_id` | Cloud session primary key |
 | `sub` / `user_id` | The verified technician, not merely the tenant |
@@ -380,6 +381,8 @@ Introduce a distinct `immo_lease` JWT, still Ed25519, with at least:
 | `features` | `IMMO_PROGRAM` only; do not include it on diagnostic leases |
 | `nbf` / `exp` | Short TTL: 15 minutes default, hard cap 30 minutes |
 | `jti` | Unique; daemon and API treat reuse after revoke as invalid |
+| `owner_authorisation_id` | The cloud `owner_authorisations` row for this vehicle and job; required, non-empty |
+| `ecu_tx` / `ecu_rx` | The one module the session may program (request and response CAN ids); required |
 
 `KNOWN_FEATURES` in `signing.py` and the Rust `Feature` enum gain
 `IMMO_PROGRAM`. `features_for_tier` must not grant it from COMMUNITY,
@@ -465,6 +468,57 @@ profile than ordinary tier-A SecurityAccess.
   plus a programming-capable adapter kind.
 - Programmer jobs additionally bind the programmer serial and refuse to
   start if it is missing.
+
+## 9a. Security classification on every transport (H3)
+
+Audit finding H3 (9 Dec 2026): immobilizer gating only ran on the
+simulator. On a real car any Pro session could send SecurityAccess,
+key-learn routines, flashing or immobilizer writes behind nothing more
+than hold-to-confirm. The fix moves the decision into the daemon, ahead
+of the tier rules, at the one point every transport passes through
+(`DiagChannel::request` → `SafetyInterlock::check`). STN/ELM, K-line,
+J2534, SocketCAN, the virtual vehicles and the LAN phone relay all use
+it; there is no DoIP transport and no raw CAN transmit message. The
+mobile Bluetooth path stays read-only behind `sendGuard.ts`.
+
+Each request is classified from its wire bytes (the protocol label the
+client sends is ignored, so `0x27` labelled `OBD` is still SecurityAccess)
+and its target module, looked up by CAN id in `module_catalog.json`
+across every family. A module the catalog does not know is treated as
+immobilizer-relevant.
+
+| Class | Examples | Who may send it |
+| --- | --- | --- |
+| READ | OBD modes, `0x19`, `0x22`, `0x3E`, default/extended session | Any session, as before |
+| STANDARD | Clear codes, `0x2E`/`0x31`/`0x2F` service functions on non-key modules | Existing tier A/B rules and hold-to-confirm |
+| PROGRAMMING | `0x27`/`0x29`, programming session, flashing and memory services **on a chassis module the catalog marks as not immobilizer-relevant** | Workshop or Fleet plan, then tier A/B and hold-to-confirm |
+| IMMO | `0x27`/`0x29` on key-control or immobilizer-relevant modules; `0x31`, `0x2E`, `0x3B` on key-control modules; VIN writes (`2E F190`, `3B 90`) anywhere | Workshop or Fleet plan **and** a bound `immo_lease` (below), then tier preconditions, battery ≥ 13.0 V, hold-to-confirm and audit |
+| DENIED | Flashing, `0x23`/`0x35` memory reads, memory-defined DIDs, programming session and erase/dependency routines on modules that may hold immobilizer data; airbag deployment routines `E200`–`E2FF`; `0x84`, `0x86` | Nobody |
+| UNCLASSIFIED | Any service not in either policy file | Nobody (deny by default) |
+
+An IMMO request passes only when all of these hold:
+
+- an `immo_lease` is bound to this session (`lease_kind=immo_lease`,
+  `aud=edge-daemon`, Ed25519, 15 min default, 30 min cap), not expired
+  and not aborted;
+- the lease carries `IMMO_PROGRAM`, `aasra_verified=true` and an
+  `owner_authorisation_id`;
+- the session's technician is the lease's `user_id`, and the adapter is
+  the lease's `device_id`;
+- the request goes to the lease's `ecu_tx`/`ecu_rx` module and no other;
+- the vehicle's VIN, read from the car itself (`09 02`, `22 F190` or
+  `1A 90` answers) or from the sandbox simulator, matches the lease. A
+  mismatching VIN aborts the lease; there is no silent resume;
+- the battery reading is fresh and at least 13.0 V.
+
+Refusals come back as `LEASE_REQUIRED` or `SAFETY_BLOCKED` with
+`detail_json.blocked_by = "security_policy"`, the class, the target class,
+what is missing (`needs`), a fix-it `hint` and the policy version. The web
+app shows that hint. Every refusal and every IMMO or PROGRAMMING request
+is written to the audit log with a `[CLASS]` prefix.
+
+The policy only restricts. It never names a seed/key algorithm, PIN
+location or bypass. See `docs/design/threat-model-diagnostic-security.md`.
 
 ## 10. Audit and retention
 

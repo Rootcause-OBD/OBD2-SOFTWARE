@@ -205,11 +205,34 @@ def issue_immo_lease(
     device_tier: str,
     oem: str,
     operation: str,
+    owner_authorisation_id: str,
+    ecu_tx: int,
+    ecu_rx: int,
+    accreditation_id: str | None = None,
+    not_after: int | None = None,
     ttl_s: int = DEFAULT_IMMO_LEASE_TTL_S,
 ) -> dict[str, Any]:
-    """Issue a short-lived immobilizer lease. Never granted by issue_edge_lease."""
+    """Issue a short-lived immobilizer lease. Never granted by issue_edge_lease.
+
+    The cloud has already checked the technician's accreditation and the owner
+    authorisation (``app.services.immo``); the claims carry what the daemon
+    enforces on the car: the owner authorisation id, and the one module
+    (``ecu_tx``/``ecu_rx``, 11- or 29-bit CAN ids) the lease may unlock.
+    ``not_after`` caps the expiry at the end of the accreditation or the owner
+    authorisation, whichever is first.
+    """
+    if not (owner_authorisation_id or "").strip():
+        raise ValueError("an immobilizer lease needs the owner authorisation id")
+    for name, value in (("ecu_tx", ecu_tx), ("ecu_rx", ecu_rx)):
+        if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= 0x1FFF_FFFF:
+            raise ValueError(f"{name} must be a CAN id")
     now = int(time.time())
     effective_ttl = min(max(int(ttl_s), 1), MAX_IMMO_LEASE_TTL_S)
+    exp = now + effective_ttl
+    if not_after is not None:
+        exp = min(exp, int(not_after))
+    if exp <= now:
+        raise ValueError("the immobilizer lease would already be expired")
     payload: dict[str, Any] = {
         "iss": ISSUER,
         "aud": "edge-daemon",
@@ -226,10 +249,15 @@ def issue_immo_lease(
         "operation": operation,
         "aasra_verified": True,
         "features": [IMMO_FEATURE],
+        "owner_authorisation_id": owner_authorisation_id,
+        "ecu_tx": ecu_tx,
+        "ecu_rx": ecu_rx,
         "nbf": now,
         "iat": now,
-        "exp": now + effective_ttl,
+        "exp": exp,
     }
+    if accreditation_id:
+        payload["accreditation_id"] = accreditation_id
     token = _sign_payload({"alg": "EdDSA", "typ": "JWT", "kid": PINNED_KID}, payload)
     return {
         "token": token,
@@ -243,6 +271,9 @@ def issue_immo_lease(
         "operation": operation,
         "device_id": device_id,
         "device_tier": device_tier,
+        "owner_authorisation_id": owner_authorisation_id,
+        "ecu_tx": ecu_tx,
+        "ecu_rx": ecu_rx,
         # VIN is in the token for the daemon; it is not repeated here.
     }
 

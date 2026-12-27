@@ -25,6 +25,10 @@ export const DEFAULT_SETTINGS = {
   missionDefaultHours: 12,
   missionDefaultMaxSlices: 24,
   missionDefaultMaxRepairs: 2,
+  /** Opt-in scheduled read-only sample of connected business connectors (6h cooldown). */
+  businessPulseEnabled: false,
+  businessPulseLastAt: null,
+  businessPulseLastResult: null,
 };
 
 export async function ensureSettingsTable(env) {
@@ -124,6 +128,9 @@ export async function getUnifiedSettings(env, { ownerEmail = 'owner' } = {}) {
       runnerEnabled: Boolean(runnerRow?.enabled),
       runnerLastSeen: runnerRow?.last_seen || null,
       brainEnabled,
+      businessPulseEnabled: Boolean(cfg.businessPulseEnabled),
+      businessPulseLastAt: cfg.businessPulseLastAt || null,
+      businessPulseLastResult: cfg.businessPulseLastResult || null,
       limitsEnabled: Boolean(cfg.limitsEnabled),
       maxConcurrentJobs: cfg.maxConcurrentJobs,
       maxDailyCodeJobs: cfg.maxDailyCodeJobs,
@@ -184,7 +191,7 @@ export async function updateUnifiedSettings(env, body = {}) {
     } catch {}
   }
 
-  const boolKeys = ['limitsEnabled', 'allowWorkersAiFallback'];
+  const boolKeys = ['limitsEnabled', 'allowWorkersAiFallback', 'businessPulseEnabled'];
   for (const k of boolKeys) {
     if (body[k] !== undefined) {
       if (typeof body[k] !== 'boolean') fail(400, `${k} must be boolean.`);

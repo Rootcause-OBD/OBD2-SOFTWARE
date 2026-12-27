@@ -15,6 +15,7 @@ from app.services.signing import (
     issue_session_jwt,
     verify_session_jwt,
 )
+from app.services.vehicle_registry import get_vehicle_platform
 
 TEST_KEY = "ab" * 32
 
@@ -95,12 +96,14 @@ class TestCloudServices(unittest.TestCase):
                 {
                     "case_id": "CASE-REAL-7",
                     "wmi_vds": "MPBUMFF8",
+                    "engine_family": get_vehicle_platform("ford_ranger_px3")["engine"],
                     "dtcs": ["P2463"],
                     "verified_fix": "hose",
                 },
                 {
                     "case_id": "CASE-REAL-8",
                     "wmi_vds": "MNAUMFF5",
+                    "engine_family": get_vehicle_platform("ford_ranger_px3")["engine"],
                     "dtcs": ["P2463"],
                     "verified_fix": "sensor",
                 },
@@ -138,6 +141,24 @@ class TestCloudServices(unittest.TestCase):
             "sess-3", ["P0171"], matched_cases=other_make, vehicle_profile="generic_obd2_uds"
         )["ranked_causes"][0]
         self.assertEqual(generic["confidence_band"], "LOW")
+
+    def test_same_manufacturer_case_without_matching_engine_is_only_a_hint(self):
+        for engine in ("Different generation and engine", ""):
+            related = [
+                {
+                    "case_id": f"CASE-RELATED-{i}",
+                    "wmi_vds": "MPBUMFF8",
+                    "engine_family": engine,
+                    "dtcs": ["P0171"],
+                    "verified_fix": "Replaced a hose",
+                }
+                for i in range(3)
+            ]
+            cause = diagnose_session(
+                "s", ["P0171"], matched_cases=related, vehicle_profile="ford_ranger_px3"
+            )["ranked_causes"][0]
+            self.assertEqual(cause["confidence_band"], "LOW")
+            self.assertTrue(cause["hypothesis"].startswith("Not confirmed for this vehicle"))
 
     def test_fleet_is_a_real_tier_and_paid_leases_are_short(self):
         import time

@@ -1,4 +1,13 @@
-# Keeps the SHA-pinned GitHub Actions current (review L6). Proposes PRs only.
+# Proposes dependency PRs only; nothing merges on its own.
+#
+# npm: this is one pnpm workspace with one pnpm-lock.yaml at the root, so the
+# workspace has one npm entry, at "/". Dependabot updates every workspace package
+# (apps/web, apps/mobile, packages/*) from there and rewrites the shared
+# lockfile. tools/e2e-real-daemon is outside the workspace (npm, no lockfile)
+# and keeps its own entry. Separate entries per subdirectory left the root
+# lockfile stale, so every such PR failed `pnpm install --frozen-lockfile`.
+# `increase` raises the specifier in package.json with each bump, which is how
+# scripts/check-web-deps.mjs tells a deliberate web bump from drift.
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -9,25 +18,15 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    versioning-strategy: increase
+    open-pull-requests-limit: 10
     groups:
       dev-dependencies:
         dependency-type: "development"
-  - package-ecosystem: npm
-    directory: /apps/web
-    schedule:
-      interval: weekly
-  - package-ecosystem: npm
-    directory: /apps/mobile
-    schedule:
-      interval: weekly
-  - package-ecosystem: npm
-    directory: /packages/core
-    schedule:
-      interval: weekly
-  - package-ecosystem: npm
-    directory: /packages/schemas
-    schedule:
-      interval: weekly
+        update-types: ["minor", "patch"]
+      production-minor-and-patch:
+        dependency-type: "production"
+        update-types: ["minor", "patch"]
   - package-ecosystem: npm
     directory: /tools/e2e-real-daemon
     schedule:

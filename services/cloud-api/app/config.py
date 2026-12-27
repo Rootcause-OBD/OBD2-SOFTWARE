@@ -97,6 +97,17 @@ try:
         procedure_provider_api_key: str = ""
         # Days before an accreditation lapses that reminders go out.
         accreditation_reminder_days: str = "30,7"
+        # Days an accreditation evidence file is kept once its request is no
+        # longer current (rejected, superseded, expired, revoked). The request,
+        # its decision and the file's SHA-256 stay for the record. See
+        # docs/compliance/aasra.md.
+        accreditation_evidence_retention_days: int = 90
+        # Years key-programming records (immo audit, owner declarations, finished
+        # accreditation requests) are kept. Five matches CCA s 57DE.
+        compliance_record_retention_years: int = 5
+        # Server-side encryption for uploads: "" (bucket default), "AES256" or
+        # "aws:kms". AWS S3 encrypts new objects with SSE-S3 by default anyway.
+        s3_server_side_encryption: str = ""
 
         @model_validator(mode="after")
         def _check_residency(self) -> "Settings":
@@ -213,6 +224,17 @@ except ImportError:
         procedure_provider_api_key: str = ""
         # Days before an accreditation lapses that reminders go out.
         accreditation_reminder_days: str = "30,7"
+        # Days an accreditation evidence file is kept once its request is no
+        # longer current (rejected, superseded, expired, revoked). The request,
+        # its decision and the file's SHA-256 stay for the record. See
+        # docs/compliance/aasra.md.
+        accreditation_evidence_retention_days: int = 90
+        # Years key-programming records (immo audit, owner declarations, finished
+        # accreditation requests) are kept. Five matches CCA s 57DE.
+        compliance_record_retention_years: int = 5
+        # Server-side encryption for uploads: "" (bucket default), "AES256" or
+        # "aws:kms". AWS S3 encrypts new objects with SSE-S3 by default anyway.
+        s3_server_side_encryption: str = ""
 
         class Config:
             env_file = _ENV_FILES
