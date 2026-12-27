@@ -192,13 +192,16 @@ export default function LivePage() {
                       onClick={() =>
                         setCharts((c) => (charted ? c.filter((p) => p !== s.pid) : [...c, s.pid].slice(-MAX_CHARTS)))
                       }
-                      className={`w-full rounded-lg border p-2.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-accent ${
-                        charted ? "border-accent bg-raised" : "border-line bg-raised hover:border-faint"
+                      className={`w-full rounded-lg border p-2.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-(--focus) ${
+                        charted ? "border-blue-ink bg-raised" : "border-line bg-raised hover:border-faint"
                       }`}
                     >
                       <span className="flex items-center justify-between gap-1 text-xs text-muted">
                         <span className="truncate">{s.name}</span>
-                        <span className="font-mono text-[10px] text-faint">{pidLabel(s.pid)}</span>
+                        <span className="shrink-0 font-mono text-[10px] text-faint">
+                          {charted ? <span aria-hidden className="font-bold text-blue-ink">✓ </span> : null}
+                          {pidLabel(s.pid)}
+                        </span>
                       </span>
                       <span className="mt-0.5 block font-mono text-xl font-bold tabular-nums">
                         {last ? formatReading(last.v) : "—"} <span className="text-xs font-normal text-muted">{s.unit}</span>

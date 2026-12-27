@@ -8,34 +8,68 @@ import { useJob } from "@/context/job";
 import { api, ApiError, type Job } from "@/lib/api";
 import { formatDateTime } from "@/lib/format";
 
+interface Draft {
+  summary: string;
+  actual_fix: string;
+  parts: string;
+  labour_notes: string;
+  recommendations: string;
+  /** null: not touched, so it follows whether codes were cleared in this visit. */
+  dtcs_cleared: boolean | null;
+  publish_case: boolean;
+  /** null: not touched, so it follows the job's vehicle. */
+  engine_family: string | null;
+}
+
+const EMPTY: Draft = {
+  summary: "",
+  actual_fix: "",
+  parts: "",
+  labour_notes: "",
+  recommendations: "",
+  dtcs_cleared: null,
+  publish_case: false,
+  engine_family: null,
+};
+
+/** Kept for this browser tab, so checking another job tab doesn't lose the write-up. */
+const draftKey = (id: string) => `rootcause.closeout.${id}`;
+
+function readDraft(id: string): Draft {
+  try {
+    const raw = sessionStorage.getItem(draftKey(id));
+    return raw ? { ...EMPTY, ...(JSON.parse(raw) as Partial<Draft>) } : EMPTY;
+  } catch {
+    return EMPTY;
+  }
+}
+
 export default function CloseoutPage() {
   const { job, setJob, cleared } = useJob();
   const { token } = useAuth();
-  const [form, setForm] = useState({
-    summary: "",
-    actual_fix: "",
-    parts: "",
-    labour_notes: "",
-    recommendations: "",
-    dtcs_cleared: false,
-    publish_case: false,
-    engine_family: "",
-  });
+  const [form, setFormState] = useState<Draft>(EMPTY);
+  const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [touched, setTouched] = useState(false);
 
+  const jobId = job?.id;
   useEffect(() => {
-    if (!job) return;
-    setForm((f) => ({
-      ...f,
-      dtcs_cleared: f.dtcs_cleared || cleared,
-      engine_family: f.engine_family || job.vehicle_label || "",
-      summary: f.summary || (job.complaint ? `Customer reported: ${job.complaint}` : ""),
-    }));
-  }, [job, cleared]);
+    if (jobId) setFormState(readDraft(jobId));
+  }, [jobId]);
 
   if (!job) return null;
+  const setForm = (next: Draft) => {
+    setFormState(next);
+    setConfirming(false);
+    try {
+      sessionStorage.setItem(draftKey(job.id), JSON.stringify(next));
+    } catch {
+      // No storage: the write-up still works, it just isn't kept between tabs.
+    }
+  };
+  const dtcsCleared = form.dtcs_cleared ?? cleared;
+  const engineFamily = form.engine_family ?? job.vehicle_label ?? "";
   const reportHref = `/report/${job.id}`;
 
   if (job.status === "CLOSED" && job.closeout) {
@@ -76,9 +110,10 @@ export default function CloseoutPage() {
   const fixErr = touched && form.actual_fix.trim().length < 3 ? "Describe the repair (at least 3 characters)." : null;
   const publishErr = form.publish_case && !codes.length ? "A published case needs at least one code read from the vehicle." : null;
 
+  const complete = form.summary.trim().length >= 3 && form.actual_fix.trim().length >= 3 && !publishErr;
+
   const submit = async () => {
-    setTouched(true);
-    if (form.summary.trim().length < 3 || form.actual_fix.trim().length < 3 || publishErr) return;
+    if (!complete) return;
     setBusy(true);
     setError(null);
     try {
@@ -94,11 +129,12 @@ export default function CloseoutPage() {
             .slice(0, 50),
           labour_notes: form.labour_notes.trim(),
           recommendations: form.recommendations.trim(),
-          dtcs_cleared: form.dtcs_cleared,
+          dtcs_cleared: dtcsCleared,
           publish_case: form.publish_case,
-          engine_family: form.engine_family.trim().slice(0, 120),
+          engine_family: engineFamily.trim().slice(0, 120),
         },
       });
+      sessionStorage.removeItem(draftKey(job.id));
       setJob(closed);
     } catch (e) {
       setError(e instanceof ApiError ? (e.offline ? "You're offline. Nothing was saved; try again when you're back online." : e.message) : String(e));
@@ -115,16 +151,17 @@ export default function CloseoutPage() {
           noValidate
           onSubmit={(e) => {
             e.preventDefault();
-            void submit();
+            setTouched(true);
+            setConfirming(complete);
           }}
         >
-          <TextArea label="What you found" required value={form.summary} error={summaryErr} maxLength={4000} onChange={(e) => setForm({ ...form, summary: e.target.value })} />
+          <TextArea label="What you found" hint={job.complaint ? `Customer reported: ${job.complaint}` : undefined} required value={form.summary} error={summaryErr} maxLength={4000} onChange={(e) => setForm({ ...form, summary: e.target.value })} />
           <TextArea label="Repair carried out" required value={form.actual_fix} error={fixErr} maxLength={4000} onChange={(e) => setForm({ ...form, actual_fix: e.target.value })} />
           <TextArea label="Parts replaced" hint="One per line or comma-separated." value={form.parts} onChange={(e) => setForm({ ...form, parts: e.target.value })} />
           <TextArea label="Labour notes" value={form.labour_notes} maxLength={4000} onChange={(e) => setForm({ ...form, labour_notes: e.target.value })} />
           <TextArea label="Recommendations for the customer" value={form.recommendations} maxLength={4000} onChange={(e) => setForm({ ...form, recommendations: e.target.value })} />
           <label className="flex min-h-[44px] items-start gap-3 text-sm">
-            <input type="checkbox" className="mt-1 h-5 w-5" checked={form.dtcs_cleared} onChange={(e) => setForm({ ...form, dtcs_cleared: e.target.checked })} />
+            <input type="checkbox" className="mt-1 h-5 w-5" checked={dtcsCleared} onChange={(e) => setForm({ ...form, dtcs_cleared: e.target.checked })} />
             <span>
               Codes were cleared after the repair
               {cleared ? <span className="block text-xs text-ok">Confirmed by the rescan in this visit.</span> : null}
@@ -142,19 +179,33 @@ export default function CloseoutPage() {
               </span>
             </label>
             {form.publish_case ? (
-              <Field label="Engine family" value={form.engine_family} onChange={(e) => setForm({ ...form, engine_family: e.target.value })} hint="e.g. Barra 4.0 I6" />
+              <Field label="Engine family" value={engineFamily} onChange={(e) => setForm({ ...form, engine_family: e.target.value })} hint="e.g. Barra 4.0 I6" />
             ) : null}
             {publishErr ? <p className="mt-2 text-sm text-danger-ink">{publishErr}</p> : null}
           </fieldset>
           {error ? <Banner tone="danger" title="Couldn't close the job">{error}</Banner> : null}
-          <div className="flex flex-wrap gap-2">
-            <Button type="submit" busy={busy} disabled={job.can_edit === false}>
-              Close job
-            </Button>
-            <ButtonLink href={reportHref} variant="ghost">
-              Preview report
-            </ButtonLink>
-          </div>
+          {confirming ? (
+            <Banner tone="warn" title="Close this job for good?">
+              A closed job can&apos;t be reopened or edited.
+              <div className="mt-3 flex flex-wrap gap-2">
+                <Button variant="primary" busy={busy} onClick={() => void submit()}>
+                  Yes, close it
+                </Button>
+                <Button variant="ghost" autoFocus disabled={busy} onClick={() => setConfirming(false)}>
+                  Keep editing
+                </Button>
+              </div>
+            </Banner>
+          ) : (
+            <div className="flex flex-wrap gap-2">
+              <Button type="submit" variant="primary" disabled={job.can_edit === false}>
+                Close job
+              </Button>
+              <ButtonLink href={reportHref} variant="ghost">
+                Preview report
+              </ButtonLink>
+            </div>
+          )}
         </form>
       </Card>
       <Card title="Before you close">

@@ -6,7 +6,7 @@ import { useEffect, useState } from "react";
 import { Banner, Button, Spinner } from "@/components/ui";
 import { useAuth } from "@/context/auth";
 import { api, ApiError, type JobReport } from "@/lib/api";
-import { diagnosisCauses, diagnosisIsStale, PREVIOUS_DIAGNOSIS_NOTE } from "@/lib/analysis";
+import { reportableCauses, diagnosisIsStale, PREVIOUS_DIAGNOSIS_NOTE } from "@/lib/analysis";
 import { APP_NAME } from "@/lib/config";
 import { describeDtc } from "@obd2/core/dtc-library";
 import { formatDateTime, formatNumber, formatReading } from "@/lib/format";
@@ -75,7 +75,7 @@ export default function ReportPage() {
   const { job, telemetry, actions } = report;
   const c = job.closeout;
   const draft = job.status !== "CLOSED";
-  const causes = diagnosisCauses(job.diagnosis);
+  const causes = reportableCauses(job.diagnosis);
 
   return (
     <main className="mx-auto max-w-3xl space-y-4 p-6 print:max-w-none print:p-0">
@@ -214,7 +214,7 @@ export default function ReportPage() {
             <tbody>
               {actions.map((a) => (
                 <tr key={a.seq} className="border-t border-line align-top">
-                  <td className="py-1 pr-2 whitespace-nowrap">{a.at ? formatDateTime(a.at) : "—"}</td>
+                  <td className="py-1 pr-2 sm:whitespace-nowrap">{a.at ? formatDateTime(a.at) : "—"}</td>
                   <td className="py-1 pr-2">{a.ecu}</td>
                   <td className="py-1 pr-2">{a.detail || a.service}</td>
                   <td className="py-1">{OUTCOME_TEXT[a.outcome] ?? a.outcome}</td>

@@ -152,7 +152,7 @@ export default function NewJobPage() {
               </div>
             ) : (
               <div className="space-y-3">
-                <AdapterPicker />
+                <AdapterPicker compact />
                 {!linked ? (
                   <Button variant="ghost" size="sm" onClick={() => setManual(true)}>
                     No device? Enter the details by hand

@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { BrandLockup } from "@/components/brand/Logo";
 import { Badge, Banner, Button, cx } from "@/components/ui";
 import { Menu, MenuItem } from "@/components/shell/Menu";
@@ -68,7 +69,7 @@ function WorkshopSwitcher() {
   if (!me) return null;
   const label = (
     <span className="flex min-w-0 flex-col items-start leading-tight">
-      <span className="max-w-[160px] truncate">{me.workspace.name}</span>{" "}
+      <span className="max-w-[88px] truncate sm:max-w-[160px]">{me.workspace.name}</span>{" "}
       <span className="text-[11px] font-normal text-muted">{(ROLE_LABEL[me.workspace.role as TeamRole] ?? me.workspace.role).toLowerCase()}</span>
       <span className="sr-only">. Switch workshop</span>
     </span>
@@ -131,6 +132,9 @@ function DeviceChip() {
   let tone = "bg-faint";
   let text = "Daemon";
   let sub = "";
+  // Phones have no room for the safety badge, so the chip says the mode there.
+  const phoneMode =
+    snapshot.phase === "ready" && link?.state === "CONNECTED" ? (link.safetyMode === "ACTIVE_CONFIRMED" ? "Active" : "Read-only") : null;
   if (snapshot.phase === "ready") {
     if (link?.state === "CONNECTED") {
       tone = "bg-ok";
@@ -173,7 +177,16 @@ function DeviceChip() {
       <span aria-hidden className={cx("h-2.5 w-2.5 shrink-0 rounded-full", tone)} />
       <span className="flex min-w-0 flex-col leading-tight">
         <span className="truncate font-semibold">{text}</span>{" "}
-        {sub ? <span className="truncate text-[11px] text-muted">{sub}</span> : null}
+        {sub ? (
+          <span className="truncate text-[11px] text-muted">
+            {phoneMode ? (
+              <span className="sm:hidden">
+                <span className={phoneMode === "Active" ? "font-semibold text-warn" : "font-semibold text-ok"}>{phoneMode}</span> ·{" "}
+              </span>
+            ) : null}
+            {sub}
+          </span>
+        ) : null}
         <span className="sr-only">. Open Devices</span>
       </span>
       {mode === "browser-sim" ? <Badge tone="warn">DEMO</Badge> : null}
@@ -203,14 +216,11 @@ function LeaseChip() {
 function SafetyBadge() {
   const { link } = useEdge();
   if (!link || link.state !== "CONNECTED") return null;
-  return link.safetyMode === "ACTIVE_CONFIRMED" ? (
-    <Badge tone="warn" className="hidden sm:inline-flex">
-      Active (confirmed)
-    </Badge>
-  ) : (
-    <Badge tone="ok" className="hidden sm:inline-flex">
-      Silent (read-only)
-    </Badge>
+  // Wrapped: Badge sets its own display, which beats a "hidden" class on it.
+  return (
+    <span className="hidden sm:block">
+      {link.safetyMode === "ACTIVE_CONFIRMED" ? <Badge tone="warn">Active (confirmed)</Badge> : <Badge tone="ok">Silent (read-only)</Badge>}
+    </span>
   );
 }
 
@@ -321,10 +331,11 @@ function MobileNav() {
       >
         ☰
       </button>
-      {open ? (
+      {/* In the body: the header's backdrop blur would otherwise trap this full-screen layer inside the header. */}
+      {open ? createPortal(
         <div className="fixed inset-0 z-50 lg:hidden" role="dialog" aria-modal="true" aria-label="Menu">
           <div className="absolute inset-0 bg-black/60" onClick={() => setOpen(false)} />
-          <div ref={panel} className="absolute inset-y-0 left-0 w-72 border-r border-line bg-panel p-4">
+          <div ref={panel} className="absolute inset-y-0 left-0 w-72 overflow-y-auto border-r border-line bg-panel p-4">
             <div className="mb-4 flex items-center justify-between">
               <BrandLockup />
               <Button variant="ghost" size="sm" onClick={() => setOpen(false)} aria-label="Close menu">
@@ -333,7 +344,8 @@ function MobileNav() {
             </div>
             <NavLinks onNavigate={() => setOpen(false)} />
           </div>
-        </div>
+        </div>,
+        document.body,
       ) : null}
     </>
   );

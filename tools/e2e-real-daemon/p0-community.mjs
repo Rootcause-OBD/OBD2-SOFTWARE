@@ -58,6 +58,7 @@ try {
   await page.getByLabel(/Repair carried out/).fill('Replaced cracked intake boot, cleared codes, road tested.');
   await page.getByLabel(/Parts replaced/).fill('Intake air boot');
   await page.getByRole('button', { name: 'Close job' }).click();
+  await page.getByRole('button', { name: 'Yes, close it' }).click();
   await page.getByText(/Job closed/).waitFor({ timeout: 15000 });
   await shot(page, '10-closeout-done');
   await page.goto(jobUrl.replace('/jobs/', '/report/'));
