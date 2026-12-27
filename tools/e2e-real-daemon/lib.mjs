@@ -2,9 +2,12 @@ import { chromium } from 'playwright';
 export const BASE = process.env.E2E_WEB ?? 'http://127.0.0.1:3000';
 export const API = process.env.E2E_API ?? 'http://127.0.0.1:8000';
 export const SHOTS = process.env.E2E_SHOTS ?? new URL('./shots', import.meta.url).pathname;
-export const CHROME = process.env.E2E_CHROME; // e.g. /usr/bin/google-chrome; default: Playwright's bundled Chromium
+const CHROME = process.env.E2E_CHROME; // e.g. /usr/bin/google-chrome; default: Playwright's bundled Chromium
+// Full Chromium, not Playwright's default headless shell: the shell has no PDF
+// viewer, so opening a schematic there aborts instead of showing the file.
+export const launchBrowser = () => chromium.launch(CHROME ? { executablePath: CHROME } : { channel: 'chromium' });
 export async function launch() {
-  const browser = await chromium.launch(CHROME ? { executablePath: CHROME } : {});
+  const browser = await launchBrowser();
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const page = await ctx.newPage();
   const errors = [];
