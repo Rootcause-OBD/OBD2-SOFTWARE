@@ -461,8 +461,32 @@ ACTIONABLE_EVENTS = frozenset(
 )
 
 
+def _started_after_current(session: Session, tenant: Tenant, obj: dict[str, Any]) -> bool:
+    """True when this Stripe subscription was created after the tenant's current one.
+
+    The current one's creation time comes from its recorded webhook events.
+    """
+    recorded = StripeEvent.payload["data"]["object"]
+    row = (
+        session.query(recorded["created"].astext)
+        .filter(
+            StripeEvent.tenant_id == tenant.id,
+            StripeEvent.event_type.startswith("customer.subscription."),
+            recorded["id"].astext == tenant.stripe_subscription_id,
+            recorded["created"].astext.isnot(None),
+        )
+        .first()
+    )
+    current, new = _ts(row[0]) if row else None, _ts(obj.get("created"))
+    return current is not None and new is not None and new > current
+
+
 def _is_for_replaced_subscription(
-    tenant: Tenant, event_type: str, subscription_id: str | None
+    session: Session,
+    tenant: Tenant,
+    event_type: str,
+    subscription_id: str | None,
+    obj: dict[str, Any],
 ) -> bool:
     """True when the event is about a subscription other than the tenant's current one.
 
@@ -481,7 +505,17 @@ def _is_for_replaced_subscription(
         # deletion would then match. New subscriptions still take over through
         # "created" or Checkout, or here once the current one has ended.
         status = (tenant.stripe_subscription_status or "none").lower()
-        return status not in ENDED_SUBSCRIPTION_STATUSES
+        if status in ENDED_SUBSCRIPTION_STATUSES:
+            return False
+        # Webhooks can arrive out of order, so a new subscription's "created"
+        # may have been dropped as stale. Its next update repairs that.
+        takes_over = (
+            event_type == "customer.subscription.updated"
+            and obj.get("status") in {"active", "trialing"}
+            and not (obj.get("cancel_at_period_end") or obj.get("cancel_at"))
+            and _started_after_current(session, tenant, obj)
+        )
+        return not takes_over
     return False
 
 
@@ -575,7 +609,7 @@ def apply_stripe_event(session: Session, event: dict[str, Any]) -> dict[str, Any
             record_event(session, event_id, event_type, tenant.id, event)
             return {"status": "ignored", "event_id": event_id, "tenant_id": str(tenant.id)}
 
-    if _is_for_replaced_subscription(tenant, event_type, subscription_id):
+    if _is_for_replaced_subscription(session, tenant, event_type, subscription_id, obj):
         log.info("ignored %s for a subscription tenant %s replaced", event_type, tenant.id)
         record_event(session, event_id, event_type, tenant.id, event)
         return {"status": "ignored", "event_id": event_id, "tenant_id": str(tenant.id)}
