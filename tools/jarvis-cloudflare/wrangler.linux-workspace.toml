@@ -1,0 +1,30 @@
+# Private Workspace 001 terminal Worker (jarvis-linux-workspace).
+# Deploy only through .github/workflows/deploy-jarvis-linux-workspace.yml.
+#
+# The live Worker was first deployed without a committed config, so the
+# compatibility date and the JarvisLinux storage type below are assumptions.
+# scripts/check-live-config.py compares this file with Cloudflare before every
+# deploy and stops on any difference. Correct this file to match live; do not
+# skip the check. A wrong class or Container link could orphan the workspace.
+
+name = "jarvis-linux-workspace"
+main = "linux-workspace.mjs"
+compatibility_date = "2026-12-19"
+workers_dev = false
+preview_urls = false
+keep_vars = true
+
+# The Durable Object picks the image, instance size and snapshot at start.
+[[containers]]
+class_name = "JarvisTerminal"
+scheduling_policy = "durable_object"
+
+# Declarative Durable Object lifecycle. Existing namespaces stay in place.
+# Once deployed with exports, this Worker cannot go back to [[migrations]].
+[exports.JarvisTerminal]
+type = "durable-object"
+storage = "sqlite"
+
+[exports.JarvisLinux]
+type = "durable-object"
+storage = "sqlite"
