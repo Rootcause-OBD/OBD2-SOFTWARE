@@ -62,7 +62,7 @@ describe("billing actions", () => {
   });
 
   it("matches the API's list of ended subscription statuses", () => {
-    const src = readFileSync(resolve(__dirname, "../../../services/cloud-api/app/api/v1/billing.py"), "utf8");
+    const src = readFileSync(resolve(__dirname, "../../../services/cloud-api/app/services/billing.py"), "utf8");
     const m = src.match(/ENDED_SUBSCRIPTION_STATUSES = frozenset\(\{([^}]*)\}\)/);
     expect(m).not.toBeNull();
     const api = [...m![1].matchAll(/"([a-z_]+)"/g)].map((x) => x[1]).sort();
