@@ -422,16 +422,19 @@ async fn security_access_halts_end_to_end() {
         (refusal.code, refusal.retry_after),
         (RefusalCode::SafetyBlocked, None)
     );
-    match ch
-        .request(DiagRequest {
-            protocol: DiagProtocol::Uds,
-            payload: &[0x27, 0x01],
-            safety_token: None,
-        })
-        .await
-    {
-        Err(DiagError::Refused(r)) => assert!(r.message.contains("0x35"), "{r}"),
-        other => panic!("not halted: {other:?}"),
+    // Another protocol label does not get around the halt.
+    for protocol in [DiagProtocol::Uds, DiagProtocol::Kwp2000, DiagProtocol::Obd] {
+        match ch
+            .request(DiagRequest {
+                protocol,
+                payload: &[0x27, 0x01],
+                safety_token: None,
+            })
+            .await
+        {
+            Err(DiagError::Refused(r)) => assert!(r.message.contains("0x35"), "{protocol}: {r}"),
+            other => panic!("{protocol}: not halted: {other:?}"),
+        }
     }
     assert_eq!(
         sent.load(Ordering::SeqCst),
