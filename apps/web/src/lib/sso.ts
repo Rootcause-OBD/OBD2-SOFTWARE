@@ -33,10 +33,14 @@ export function useAuthConfig(): AuthConfig | null {
   return config;
 }
 
-/** Same-site path to come back to after sign-in; anything else becomes /home. */
-export function safeReturnTo(value: string | null | undefined): string {
-  if (!value || !value.startsWith("/") || value.startsWith("//") || value.includes("\\")) return "/home";
-  return value === "/" ? "/home" : value;
+/**
+ * Same-site path to come back to after sign-in; anything else becomes `fallback`.
+ * Browsers read "\\" as "/" and drop tabs and newlines, so "/\\evil" and
+ * "/<tab>/evil" are both "//evil", another site.
+ */
+export function safeReturnTo(value: string | null | undefined, fallback = "/home"): string {
+  if (!value || value === "/" || !value.startsWith("/") || value.startsWith("//")) return fallback;
+  return /[\\\u0000-\u001f]/.test(value) ? fallback : value;
 }
 
 /** Sends the browser to the provider. Resolves only if it couldn't (throws ApiError). */

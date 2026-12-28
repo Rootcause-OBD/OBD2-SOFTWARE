@@ -354,7 +354,12 @@ def test_unverified_new_email_and_tampered_code(client, idp):
 
 
 def test_return_to_is_same_site_only(client, idp):
-    for bad in ("https://evil.example.com", "//evil.example.com", "/\\evil"):
+    for bad in (
+        "https://evil.example.com",
+        "//evil.example.com",
+        "/\\evil",
+        "/\t/evil.example.com",
+    ):
         res, _ = _sign_in(client, idp, return_to=bad, email=_email())
         assert res.json()["return_to"] == "/"
 
@@ -373,6 +378,26 @@ def test_invite_through_sso_joins_the_workshop(client, idp):
     assert res.status_code == 200, res.text
     assert res.json()["tenant_id"] == owner["tenant_id"]
     assert [w["tenant_id"] for w in res.json()["workspaces"]] == [owner["tenant_id"]]
+
+
+def test_unverified_email_cannot_use_someone_elses_invite(client, idp):
+    owner = client.post(
+        "/api/v1/auth/signup", json={"email": _email(), "password": PASSWORD}
+    ).json()
+    h = {"Authorization": f"Bearer {owner['access_token']}"}
+    client.post("/api/v1/auth/dev-grant-plan", json={"tier": "WORKSHOP"}, headers=h)
+    invitee, sub = _email(), str(uuid.uuid4())
+    inv = client.post("/api/v1/team/invites", json={"email": invitee}, headers=h).json()
+    # An existing account whose provider now claims the invitee's address, unproven.
+    first, _ = _sign_in(client, idp, sub=sub, email=_email())
+    assert first.status_code == 200
+    claim = {"invite": inv["token"], "sub": sub, "email": invitee}
+    res, _ = _sign_in(client, idp, email_verified=False, **claim)
+    assert res.status_code == 403, res.text
+    # Verified, the same claim is accepted.
+    res, _ = _sign_in(client, idp, email_verified=True, **claim)
+    assert res.status_code == 200, res.text
+    assert res.json()["tenant_id"] == owner["tenant_id"]
 
 
 def test_password_sign_in_can_be_turned_off(client, idp, monkeypatch):
