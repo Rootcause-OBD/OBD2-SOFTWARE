@@ -90,8 +90,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   // must not bring an account back after sign-out or a switch of workshop.
   const loadSeq = useRef(0);
 
-  // Bumped by sign-out and by each move to another workshop, so a grant is used
-  // only if nobody signed out or picked again while it was on its way.
+  // Bumped by whatever settles which session this browser is on: sign-in, sign-out,
+  // another tab, or a newer pick of workshop. A workshop grant still on its way
+  // from before that is dropped.
   const moveSeq = useRef(0);
 
   const clear = useCallback(() => {
@@ -150,6 +151,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const next = readToken();
       if (!next) clear();
       else {
+        moveSeq.current += 1;
         setCurrentSession(next);
         setToken(next);
         void load(next);
@@ -184,20 +186,29 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     [load],
   );
 
-  const signIn = useCallback(
-    async (email: string, password: string) => {
-      const grant = await api<SessionGrant>("/api/v1/auth/login", { body: { email, password } });
+  /** A fresh sign-in always wins over a workshop grant still on its way. */
+  const begin = useCallback(
+    async (grant: SessionGrant) => {
+      moveSeq.current += 1;
       await adopt(grant);
     },
     [adopt],
   );
 
+  const signIn = useCallback(
+    async (email: string, password: string) => {
+      const grant = await api<SessionGrant>("/api/v1/auth/login", { body: { email, password } });
+      await begin(grant);
+    },
+    [begin],
+  );
+
   const signUp = useCallback(
     async (input: { email: string; password: string; display_name: string; workshop_name: string; invite_token?: string }) => {
       const grant = await api<SessionGrant>("/api/v1/auth/signup", { body: input });
-      await adopt(grant);
+      await begin(grant);
     },
-    [adopt],
+    [begin],
   );
 
   const switchWorkspace = useCallback(
@@ -229,10 +240,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       } catch {
         /* private mode */
       }
-      await adopt(grant);
+      await begin(grant);
       return grant;
     },
-    [adopt],
+    [begin],
   );
 
   const signOut = useCallback(() => {

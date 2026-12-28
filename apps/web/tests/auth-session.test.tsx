@@ -140,3 +140,32 @@ it.each([["in order", [0, 1]], ["out of order", [1, 0]]])(
     expect(localStorage.getItem(SESSION_KEY)).toBe(`${token}1`);
   },
 );
+
+it.each(["another tab", "a new sign-in"])("a late workshop grant can't replace the session from %s", async (from) => {
+  let grant: (r: Response) => void = () => {};
+  vi.stubGlobal("fetch", vi.fn((url: string) => {
+    if (String(url).endsWith("/switch-workspace")) return new Promise<Response>((resolve) => { grant = resolve; });
+    if (String(url).endsWith("/login")) return Promise.resolve(new Response(JSON.stringify({ access_token: `${token}new` })));
+    return Promise.resolve(meReply());
+  }));
+  let auth!: ReturnType<typeof useAuth>;
+  function Grab() {
+    auth = useAuth();
+    return null;
+  }
+  render(<AuthProvider><Grab /></AuthProvider>);
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  const switching = auth.switchWorkspace("t2");
+  await act(async () => {
+    if (from === "another tab") {
+      localStorage.setItem(SESSION_KEY, `${token}new`);
+      window.dispatchEvent(new StorageEvent("storage", { key: SESSION_KEY }));
+    } else await auth.signIn("pat@example.com", "x");
+  });
+  await act(async () => {
+    grant(new Response(JSON.stringify({ access_token: `${token}old` })));
+    await switching;
+  });
+  expect(localStorage.getItem(SESSION_KEY)).toBe(`${token}new`);
+  expect(auth.token).toBe(`${token}new`);
+});
