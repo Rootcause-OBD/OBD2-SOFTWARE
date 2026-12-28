@@ -639,7 +639,7 @@ def test_a_newer_subscription_takes_over_after_its_created_event_arrived_late(cl
 
 
 @pytest.mark.skipif(not _postgres_up(), reason="needs Postgres")
-def test_cancelling_the_current_subscription_downgrades_despite_an_older_one(client: TestClient):
+def test_cancelling_the_current_subscription_falls_back_to_a_live_duplicate(client: TestClient):
     ctx = _two_subscriptions(client, same_customer=True)
     res = _post_event(
         client,
@@ -655,9 +655,25 @@ def test_cancelling_the_current_subscription_downgrades_despite_an_older_one(cli
     )
     assert res.json()["status"] == "processed", res.text
     row = _billing_row(ctx.tenant_id)
-    assert row["tier"] == "COMMUNITY"
-    assert row["subscription"] is None
+    assert (row["tier"], row["subscription"], row["status"]) == ("PRO", ctx.old_sub, "active")
     assert row["lease_version"] == ctx.before["lease_version"] + 1
+
+    # Cancelling that one too leaves nothing paying.
+    res = _post_event(
+        client,
+        _subscription_event(
+            "customer.subscription.deleted",
+            tenant_id=ctx.tenant_id,
+            price_ids=[PRO_PRICE],
+            customer=ctx.customer,
+            subscription=ctx.old_sub,
+            status="canceled",
+            created=ctx.t0 + 6,
+        ),
+    )
+    assert res.json()["status"] == "processed", res.text
+    row = _billing_row(ctx.tenant_id)
+    assert (row["tier"], row["subscription"]) == ("COMMUNITY", None)
 
 
 @pytest.mark.skipif(not _postgres_up(), reason="needs Postgres")
@@ -1053,3 +1069,231 @@ def test_modern_signed_stripe_events_activate_and_cancel_workshop(client: TestCl
         "entitlements"
     ]
     assert (ent["tier"], ent["billing_status"]) == ("COMMUNITY", "canceled")
+
+
+# --- Events as Stripe really sends them: bare Checkout sessions, any order ---
+
+
+class _Stripe:
+    """One workshop's subscription, sending events at chosen times."""
+
+    def __init__(self, client: TestClient) -> None:
+        self.client = client
+        session = _dev_session(client)
+        self.token, self.tenant_id = session["access_token"], session["tenant_id"]
+        self.customer = f"cus_{uuid.uuid4().hex[:10]}"
+        self.sub = f"sub_{uuid.uuid4().hex[:10]}"
+        self.t0 = int(time.time())
+
+    def subscription(self, typ: str, at: int, price: str = WORKSHOP_PRICE, **kw) -> dict:
+        event = _subscription_event(
+            f"customer.subscription.{typ}",
+            tenant_id=self.tenant_id,
+            price_ids=[price],
+            customer=self.customer,
+            subscription=kw.pop("sub", self.sub),
+            created=self.t0 + at,
+            **kw,
+        )
+        return self._post(event)
+
+    def checkout(self, at: int, sub: str | None = None, paid: bool = True) -> dict:
+        """Stripe leaves line_items out of checkout.session.completed."""
+        event = _checkout_event(
+            tenant_id=self.tenant_id,
+            price_ids=[],
+            customer=self.customer,
+            subscription=sub or self.sub,
+            created=self.t0 + at,
+        )
+        del event["data"]["object"]["line_items"]
+        event["data"]["object"]["payment_status"] = "paid" if paid else "unpaid"
+        return self._post(event)
+
+    def invoice(self, typ: str, at: int, prices: tuple[str, ...] = (), **obj) -> dict:
+        return self._post(
+            {
+                "id": f"evt_{uuid.uuid4().hex}",
+                "type": f"invoice.{typ}",
+                "created": self.t0 + at,
+                "data": {
+                    "object": {
+                        "object": "invoice",
+                        "customer": self.customer,
+                        "subscription": self.sub,
+                        "lines": {"data": [{"price": {"id": p}} for p in prices]},
+                        **obj,
+                    }
+                },
+            }
+        )
+
+    def _post(self, event: dict) -> dict:
+        res = _post_event(self.client, event)
+        assert res.status_code == 200, res.text
+        return res.json()
+
+    def end_grace(self) -> None:
+        engine = create_engine(get_settings().migration_database_url)
+        try:
+            with engine.begin() as conn:
+                conn.execute(
+                    text("UPDATE tenants SET billing_grace_until = :g WHERE id = :id"),
+                    {"g": datetime.now(UTC) - timedelta(seconds=1), "id": self.tenant_id},
+                )
+        finally:
+            engine.dispose()
+
+    @property
+    def row(self) -> dict:
+        return _billing_row(self.tenant_id)
+
+    @property
+    def entitlements(self) -> dict:
+        me = self.client.get("/api/v1/auth/me", headers=_auth(self.token))
+        return me.json()["entitlements"]
+
+
+@pytest.fixture
+def shop(client: TestClient) -> _Stripe:
+    if not _postgres_up():
+        pytest.skip("needs Postgres")
+    return _Stripe(client)
+
+
+def test_paid_plan_starts_when_checkout_arrives_before_the_subscription(shop: _Stripe):
+    shop.checkout(at=2)
+    shop.invoice("paid", at=2)
+    assert shop.entitlements["tier"] == "COMMUNITY"  # Nothing names the plan yet.
+    shop.subscription("created", at=0)
+    ent = shop.entitlements
+    assert (ent["tier"], ent["billing_status"]) == ("WORKSHOP", "active")
+
+
+def test_upgrade_applies_when_its_invoice_arrives_first(shop: _Stripe):
+    shop.subscription("created", at=0, price=PRO_PRICE)
+    # An upgrade's invoice credits the old plan and charges the new one.
+    shop.invoice("paid", at=6, prices=(PRO_PRICE, WORKSHOP_PRICE))
+    shop.subscription("updated", at=5)
+    assert shop.entitlements["tier"] == "WORKSHOP"
+    # Older news about the same subscription still changes nothing.
+    assert shop.subscription("updated", at=3, price=PRO_PRICE)["status"] == "stale"
+    assert shop.entitlements["tier"] == "WORKSHOP"
+
+
+def test_deletion_applies_even_after_a_newer_invoice_event(shop: _Stripe):
+    shop.subscription("created", at=0)
+    shop.invoice("payment_failed", at=6)
+    shop.subscription("deleted", at=5, status="canceled")
+    assert (shop.row["tier"], shop.row["status"]) == ("COMMUNITY", "canceled")
+    # A late retry notice doesn't turn "cancelled" into "overdue", which has no way to resubscribe.
+    assert shop.invoice("payment_failed", at=7)["status"] == "ignored"
+    assert shop.row["status"] == "canceled"
+
+
+def test_unpaid_first_payment_unlocks_nothing_until_it_is_paid(
+    shop: _Stripe, monkeypatch: pytest.MonkeyPatch
+):
+    shop.subscription("created", at=0, status="incomplete")
+    shop.invoice("payment_failed", at=1)
+    ent = shop.entitlements
+    assert (ent["tier"], ent["billing_status"]) == ("COMMUNITY", "incomplete")
+    monkeypatch.setattr(
+        "stripe.checkout.Session.create", lambda **kw: pytest.fail("could be charged twice")
+    )
+    res = shop.client.post(
+        "/api/v1/billing/checkout-session",
+        json={"tier": "WORKSHOP", "interval": "month"},
+        headers=_auth(shop.token),
+    )
+    assert res.status_code == 409  # The first payment can still go through.
+    # Paid in the same second; "created" delivered again afterwards can't undo it.
+    shop.subscription("updated", at=2)
+    assert shop.subscription("created", at=2, status="incomplete")["status"] == "stale"
+    assert shop.entitlements["tier"] == "WORKSHOP"
+
+
+def test_checkout_that_finished_unpaid_unlocks_nothing_until_it_is_paid(shop: _Stripe):
+    shop.checkout(at=2, paid=False)
+    shop.subscription("created", at=0, status="incomplete")
+    assert (shop.row["tier"], shop.row["status"]) == ("COMMUNITY", "incomplete")
+    shop.invoice("payment_failed", at=3)
+    assert (shop.row["tier"], shop.row["status"]) == ("COMMUNITY", "incomplete")
+    shop.subscription("updated", at=4)
+    assert (shop.row["tier"], shop.row["status"]) == ("WORKSHOP", "active")
+
+
+def test_an_unpaid_second_checkout_does_not_replace_the_paid_plan(shop: _Stripe):
+    shop.subscription("created", at=0)
+    assert shop.checkout(at=5, sub="sub_x", paid=False)["status"] == "ignored"
+    assert (shop.row["tier"], shop.row["status"]) == ("WORKSHOP", "active")
+
+
+def test_an_unpaid_second_subscription_does_not_replace_the_paid_one(shop: _Stripe):
+    shop.subscription("created", at=0)
+    other = shop.subscription("created", at=5, price=PRO_PRICE, sub="sub_x", status="incomplete")
+    assert other["status"] == "ignored"
+    assert shop.entitlements["tier"] == "WORKSHOP"
+
+
+@pytest.mark.parametrize("subscription_first", [True, False])
+def test_overdue_grace_starts_in_any_order_and_retries_do_not_extend_it(
+    shop: _Stripe, subscription_first: bool
+):
+    shop.subscription("created", at=0)
+    steps = [
+        lambda: shop.subscription("updated", at=5, status="past_due"),
+        lambda: shop.invoice("payment_failed", at=5),
+    ]
+    for step in steps if subscription_first else reversed(steps):
+        step()
+        assert shop.entitlements["tier"] == "WORKSHOP"
+    grace = shop.row["grace"]
+    assert timedelta(days=6) < grace - datetime.now(UTC) <= timedelta(days=7)
+    shop.invoice("payment_failed", at=6)
+    assert shop.row["grace"] == grace
+
+    shop.end_grace()
+    ent = shop.entitlements
+    assert (ent["tier"], ent["billing_status"]) == ("COMMUNITY", "past_due")
+    assert ent["billing_grace_until"] is None
+    # Stripe's next retries don't hand the paid features back.
+    shop.invoice("payment_failed", at=7)
+    shop.subscription("updated", at=8, status="past_due")
+    assert shop.entitlements["tier"] == "COMMUNITY"
+    # Paying does.
+    shop.invoice("paid", at=9)
+    shop.subscription("updated", at=9)
+    assert shop.entitlements["tier"] == "WORKSHOP"
+
+
+def test_one_off_invoice_failure_does_not_suspend_the_plan(shop: _Stripe):
+    shop.subscription("created", at=0)
+    assert shop.invoice("payment_failed", at=5, subscription=None)["status"] == "ignored"
+    assert shop.entitlements["billing_status"] == "active"
+
+
+def test_trial_stays_a_trial_until_it_converts(shop: _Stripe):
+    end = shop.t0 + 14 * 86400
+    shop.subscription("created", at=0, status="trialing", trial_end=end)
+    shop.invoice("paid", at=1)  # The A$0 invoice a trial opens with.
+    shop.checkout(at=1)
+    ent = shop.entitlements
+    assert (ent["tier"], ent["billing_status"]) == ("WORKSHOP", "trialing")
+    assert ent["trial_ends_at"] and ent["trial_used"]
+    shop.subscription("updated", at=20, trial_end=end)
+    ent = shop.entitlements
+    assert (ent["billing_status"], ent["trial_ends_at"]) == ("active", None)
+
+
+def test_invoice_finds_its_workshop_from_the_subscription_metadata(shop: _Stripe):
+    """A duplicate Checkout has its own customer, which the workshop doesn't store."""
+    details = {"subscription": "sub_other", "metadata": {"tenant_id": shop.tenant_id}}
+    res = shop.invoice(
+        "paid",
+        at=0,
+        customer="cus_unseen",
+        subscription=None,
+        parent={"type": "subscription_details", "subscription_details": details},
+    )
+    assert res["status"] == "ignored"
