@@ -151,7 +151,10 @@ def diagnose_session(
                 if other
                 else None
             )
-            or f"Shared power/ground or bus dependency affecting {code} across {nodes[0]}."
+            or (
+                f"No known cause on file for {code} on this vehicle. "
+                "Start with the checks below; they are general, not a finding."
+            )
         )
         ranked.append(
             {

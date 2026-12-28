@@ -44,7 +44,7 @@ export function Sparkline({ points, now, windowMs = 30_000 }: { points: PidPoint
   const d = pathFor(visible, t0, now, lo, hi, w, h);
   return (
     <svg viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" className="h-7 w-full" aria-hidden>
-      {d ? <path d={d} fill="none" className="stroke-accent" strokeWidth={1.5} vectorEffect="non-scaling-stroke" /> : null}
+      {d ? <path d={d} fill="none" className="stroke-blue-ink" strokeWidth={1.5} vectorEffect="non-scaling-stroke" /> : null}
     </svg>
   );
 }
