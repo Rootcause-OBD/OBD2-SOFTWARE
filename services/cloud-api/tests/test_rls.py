@@ -6,7 +6,9 @@ reachable Postgres these tests are skipped with "needs Postgres", never passed.
 """
 
 import os
+import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -204,13 +206,25 @@ def test_app_role_is_unprivileged_and_rls_is_forced(db):
             c.execute(
                 text(
                     "SELECT relname, relforcerowsecurity AND relrowsecurity FROM pg_class "
-                    "WHERE relkind = 'r' AND relnamespace = 'public'::regnamespace "
-                    "AND relname NOT IN ('alembic_version', 'tier_retention', 'telemetry_samples', "
+                    "WHERE relkind IN ('r', 'p') AND NOT relispartition "
+                    "AND relnamespace = 'public'::regnamespace "
+                    "AND relname NOT IN ('alembic_version', 'tier_retention', "
                     "'procedure_sources', 'procedure_records')"
                 )
             ).all()
         )
         assert forced and all(forced.values()), forced
+        assert "telemetry" in forced
+        # The owner has no BYPASSRLS on RDS, so forced RLS needs a policy for it.
+        owner_policies = set(
+            c.execute(
+                text(
+                    "SELECT polrelid::regclass::text FROM pg_policy "
+                    "WHERE polname = 'owner_all' AND polroles = ARRAY[current_user::regrole::oid]"
+                )
+            ).scalars()
+        )
+        assert owner_policies == set(forced)
         # Licensed procedures are shared reference data: the app may only read them.
         for table in ("procedure_sources", "procedure_records"):
             privs = c.execute(
@@ -229,16 +243,30 @@ def test_app_role_is_unprivileged_and_rls_is_forced(db):
             .all()
         )
         assert "diag_app" not in owners
-    # The compressed hypertable is reachable only through the filtered view.
-    with pytest.raises(DBAPIError, match="permission denied"):
-        with app.connect() as c:
-            c.execute(text("SELECT count(*) FROM telemetry_samples"))
+        partitions = dict(
+            c.execute(
+                text(
+                    "SELECT relname, relrowsecurity FROM pg_class "
+                    "WHERE relispartition AND relkind = 'r'"
+                )
+            ).all()
+        )
+    # Readings are reachable only through the parent table and its policy.
+    assert len(partitions) >= 5 and all(partitions.values()), partitions
+    for partition in partitions:
+        with pytest.raises(DBAPIError, match="permission denied"):
+            with app.connect() as c:
+                c.execute(text(f"SELECT count(*) FROM {partition}"))
+    for maintenance in ("ensure_telemetry_partitions()", "prune_telemetry_by_tier()"):
+        with pytest.raises(DBAPIError, match="permission denied"):
+            with app.connect() as c:
+                c.execute(text(f"SELECT {maintenance}"))
 
 
-def test_telemetry_view_rejects_other_tenants_rows(db):
+def test_telemetry_rejects_other_tenants_rows(db):
     _, app = db
     a, b = new_tenant(app, "Tel A"), new_tenant(app, "Tel B")
-    with pytest.raises(DBAPIError, match="check option"):
+    with pytest.raises(DBAPIError, match="row-level security"):
         with tenant_session(b, app) as s:
             s.add(
                 TelemetrySample(
@@ -310,37 +338,32 @@ def test_resolved_cases_vector_search(db):
             s.execute(text("DELETE FROM resolved_cases"))
 
 
-def test_telemetry_compression_policy_and_retention_by_tier(db):
-    """A-ENG-9: compression after 7 days; retention by the tenant's tier."""
+def _sample(tid: uuid.UUID, at: datetime, value: float) -> TelemetrySample:
+    return TelemetrySample(
+        time=at, tenant_id=tid, session_id=uuid.uuid4(), pid=12, name="Engine speed", value=value
+    )
+
+
+def _partition_of(c, tid: uuid.UUID) -> list[str]:
+    return sorted(
+        c.execute(
+            text("SELECT tableoid::regclass::text FROM telemetry WHERE tenant_id = :t"), {"t": tid}
+        ).scalars()
+    )
+
+
+def test_telemetry_retention_by_tier(db):
+    """A-ENG-9: retention by the tenant's tier."""
     owner, app = db
     free, pro = new_tenant(app, "Free"), new_tenant(app, "Pro")
     with owner.begin() as c:
         c.execute(text("UPDATE tenants SET subscription_tier = 'PRO' WHERE id = :t"), {"t": pro})
     now = datetime.now(UTC)
-    sid = uuid.uuid4()
     for tid in (free, pro):
         with tenant_session(tid, app) as s:
-            for age in (40, 10):
-                s.add(
-                    TelemetrySample(
-                        time=now - timedelta(days=age),
-                        tenant_id=tid,
-                        session_id=sid,
-                        pid=12,
-                        name="Engine speed",
-                        value=float(age),
-                    )
-                )
-    with owner.connect() as c:
-        policy = c.execute(
-            text(
-                "SELECT config->>'compress_after' FROM timescaledb_information.jobs "
-                "WHERE proc_name = 'policy_compression' AND hypertable_name = 'telemetry_samples'"
-            )
-        ).scalar_one()
-        assert policy == "7 days"
+            s.add_all(_sample(tid, now - timedelta(days=age), float(age)) for age in (40, 10))
     with owner.begin() as c:
-        c.execute(text("CALL prune_telemetry_by_tier()"))
+        assert c.execute(text("SELECT deleted FROM prune_telemetry_by_tier()")).scalar_one() == 1
     with tenant_session(free, app) as s:
         assert sorted(r.value for r in s.query(TelemetrySample)) == [10.0], (
             "COMMUNITY keeps 30 days"
@@ -349,6 +372,116 @@ def test_telemetry_compression_policy_and_retention_by_tier(db):
         assert sorted(r.value for r in s.query(TelemetrySample)) == [10.0, 40.0], (
             "PRO keeps 365 days"
         )
+
+
+def test_telemetry_partitions_are_created_filled_and_dropped(db):
+    owner, app = db
+    tid = new_tenant(app, "Partitions")
+    now = datetime.now(UTC)
+    far, old = datetime(now.year + 5, 6, 15, tzinfo=UTC), datetime(2020, 2, 29, 23, tzinfo=UTC)
+    # Whatever time a client sends is stored, partition or not.
+    with tenant_session(tid, app) as s:
+        s.add_all([_sample(tid, now, 1.0), _sample(tid, far, 2.0), _sample(tid, old, 3.0)])
+    this_month = f"telemetry_y{now:%Y}m{now:%m}"
+    with owner.connect() as c:
+        assert _partition_of(c, tid) == ["telemetry_default", "telemetry_default", this_month]
+    ensure = text("SELECT ensure_telemetry_partition(:t)")
+    with owner.begin() as c:
+        assert c.execute(ensure, {"t": far}).scalar_one() is True
+        assert c.execute(ensure, {"t": old}).scalar_one() is True
+        assert c.execute(ensure, {"t": far}).scalar_one() is False
+        # Rows already waiting in the default partition moved across.
+        assert _partition_of(c, tid) == [
+            "telemetry_y2020m02",
+            this_month,
+            f"telemetry_y{far:%Y}m06",
+        ]
+        assert c.execute(text("SELECT ensure_telemetry_partitions()")).scalar_one() == 0
+    with owner.begin() as c:
+        dropped = c.execute(text("SELECT dropped FROM prune_telemetry_by_tier()")).scalar_one()
+        assert dropped == 1  # 2020: older than any plan keeps
+        assert _partition_of(c, tid) == [this_month, f"telemetry_y{far:%Y}m06"]
+
+
+def test_two_runs_creating_the_same_partition_do_not_clash(db):
+    """The daily job and an admin's retention run can overlap."""
+    owner, _ = db
+    ensure = text("SELECT ensure_telemetry_partition('2031-03-10T00:00:00Z')")
+
+    def second_run() -> bool:
+        with owner.begin() as c:
+            return c.execute(ensure).scalar_one()
+
+    with ThreadPoolExecutor(1) as pool:
+        with owner.begin() as first:
+            assert first.execute(ensure).scalar_one() is True
+            second = pool.submit(second_run)
+            waiting = text(
+                "SELECT count(*) FROM pg_locks WHERE NOT granted "
+                "AND relation = 'telemetry'::regclass"
+            )
+            deadline = time.monotonic() + 5
+            while not first.execute(waiting).scalar_one():
+                assert time.monotonic() < deadline, "the second run never waited"
+                time.sleep(0.02)
+        assert second.result(timeout=10) is False
+
+
+def test_an_owner_without_superuser_or_bypassrls_can_run_everything():
+    """Amazon RDS gives its master user neither, so migrations, cross-tenant
+    lookups and the daily clean-up must all work without them."""
+    superuser_url = make_url(get_settings().migration_database_url)
+    admin = create_engine(superuser_url, isolation_level="AUTOCOMMIT")
+    try:
+        with admin.connect() as c:
+            is_superuser = c.execute(
+                text("SELECT rolsuper FROM pg_roles WHERE rolname = current_user")
+            ).scalar_one()
+    except OperationalError:
+        pytest.skip("needs Postgres (run `just infra-up`); see docs/dev/no-docker.md")
+    if not is_superuser:
+        pytest.skip("needs a superuser to create the restricted role")
+    name = f"diag_rds_{uuid.uuid4().hex[:10]}"
+    with admin.connect() as c:
+        c.execute(
+            text(
+                f"CREATE ROLE {name} LOGIN PASSWORD '{name}' "
+                "NOSUPERUSER NOBYPASSRLS CREATEROLE CREATEDB"
+            )
+        )
+        c.execute(text(f"CREATE DATABASE {name} OWNER {name}"))
+    in_db = create_engine(superuser_url.set(database=name))
+    with in_db.begin() as c:  # RDS lets its master user create this one; stock Postgres doesn't.
+        c.execute(text("CREATE EXTENSION vector"))
+    in_db.dispose()
+    url = superuser_url.set(username=name, password=name, database=name)
+    cfg = Config(os.path.join(os.path.dirname(__file__), "..", "alembic.ini"))
+    cfg.attributes["url"] = url.render_as_string(hide_password=False)
+    owner = create_engine(url)
+    app = create_engine(url.set(username="diag_app", password=APP_PASSWORD))
+    try:
+        command.upgrade(cfg, "head")
+        a, b = new_tenant(app, "RDS A"), new_tenant(app, "RDS B")
+        old = datetime.now(UTC) - timedelta(days=40)
+        for tid in (a, b):
+            add_vehicle(app, tid, "WBAVB11060PT00001")
+            with tenant_session(tid, app) as s:
+                s.add(_sample(tid, old, 1.0))
+        assert count(app, a, Vehicle) == 1, "the owner's policy must not widen the app's"
+        assert count(app, None, Vehicle) == 0
+        with owner.begin() as c:
+            assert c.execute(text("SELECT count(*) FROM vehicles")).scalar_one() == 2
+            pruned = c.execute(text("SELECT deleted FROM prune_telemetry_by_tier()"))
+            assert pruned.scalar_one() == 2
+        app.dispose()
+        command.downgrade(cfg, "base")
+    finally:
+        app.dispose()
+        owner.dispose()
+        with admin.connect() as c:
+            c.execute(text(f"DROP DATABASE {name} WITH (FORCE)"))
+            c.execute(text(f"DROP ROLE {name}"))
+        admin.dispose()
 
 
 def test_audit_log_one_row_per_attempt(db):

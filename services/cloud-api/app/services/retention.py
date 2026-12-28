@@ -1,6 +1,7 @@
-"""Retention for accreditation and key-programming records (docs/compliance/aasra.md).
+"""Retention for accreditation and key-programming records (docs/compliance/aasra.md),
+and for live readings.
 
-Two rules, run daily (``python -m app.cli compliance-daily``):
+Three rules, run daily (``python -m app.cli compliance-daily``):
 
 - Accreditation evidence files (AASRA account screenshots, licences) are
   deleted ``ACCREDITATION_EVIDENCE_RETENTION_DAYS`` (default 90) after their
@@ -13,6 +14,8 @@ Two rules, run daily (``python -m app.cli compliance-daily``):
   then deleted: immo audit rows past ``retain_until``, finished immo sessions,
   owner declarations past ``retain_until``, and finished accreditation requests
   (with their events and evidence rows) whose last event is that old.
+- Live readings are kept for the plan's ``tier_retention`` days. The same step
+  creates the coming months' partitions (migration 018).
 
 Runs on the owner connection because it spans every workshop.
 """
@@ -148,9 +151,24 @@ def purge_records(now: datetime | None = None) -> dict:
     return out
 
 
+def maintain_telemetry() -> dict:
+    """Create the coming months' partitions, then apply each plan's retention."""
+    with owner_engine().begin() as conn:
+        created = conn.execute(text("SELECT ensure_telemetry_partitions()")).scalar_one()
+    with owner_engine().begin() as conn:
+        dropped, deleted = conn.execute(text("SELECT * FROM prune_telemetry_by_tier()")).one()
+    inc("retention_telemetry_rows_deleted", deleted)
+    return {
+        "telemetry_partitions_created": created,
+        "telemetry_partitions_dropped": dropped,
+        "telemetry_rows_deleted": deleted,
+    }
+
+
 def run(now: datetime | None = None) -> dict:
     now = now or _now()
     result = purge_evidence(now)
     result.update(purge_records(now))
+    result.update(maintain_telemetry())
     log.info("retention run: %s", result)
     return result
