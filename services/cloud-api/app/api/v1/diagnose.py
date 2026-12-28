@@ -5,11 +5,11 @@ from __future__ import annotations
 import logging
 import time
 from datetime import UTC, datetime
-from typing import Any
+from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query, status
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field
 
 from app.api.deps import RequirePrincipal
 from app.api.v1.sessions import find_similar_cases
@@ -24,8 +24,10 @@ from app.services.ai_diagnostic_agent import (
     llm_followup,
     normalize_diagnostic_codes,
 )
+from app.services.anonymizer import scrub_text
 from app.services.billing import charge_ai_quota, refund_ai_quota
 from app.services.llm import LlmError, configured_llm
+from app.services.permissions import Permission, require_own_or
 from app.services.procedures import Vehicle
 from app.services.service_procedures import service_functions_for
 from app.services.vehicle_registry import (
@@ -41,19 +43,23 @@ router = APIRouter(prefix="/api/v1", tags=["diagnose"])
 log = logging.getLogger(__name__)
 
 
+# Codes are free text too, and go into the model's evidence and onto the job.
+Code = Annotated[str, AfterValidator(scrub_text)]
+
+
 class DiagnoseRequest(BaseModel):
     """Only what the technician knows. Circuit nodes and resolved cases are always
     looked up here, never taken from the client, so the model can only cite real
     evidence (A-CEO-1, A-DES-4)."""
 
-    dtcs: list[str]
+    dtcs: list[Code]
     vehicle_profile: str = "generic_obd2_uds"
 
 
 class FollowupRequest(BaseModel):
     question: str = Field(min_length=2, max_length=2000)
     vehicle_profile: str = "generic_obd2_uds"
-    dtcs: list[str] = []
+    dtcs: list[Code] = []
 
 
 class DecodeVinRequest(BaseModel):
@@ -73,10 +79,12 @@ def get_vehicles() -> dict[str, Any]:
     platforms = list_vehicle_platforms()
     return {
         "obd2_protocol_coverage": (
-            "Universal OBD-II/EOBD (CAN 11/29-bit, KWP2000, ISO 9141-2, J1850 PWM/VPW) "
-            "— 80+ global makes"
+            "Generic OBD-II/EOBD (CAN 11/29-bit, KWP2000, ISO 9141-2, J1850 PWM/VPW). "
+            "Actual functions depend on the vehicle, responding modules and adapter."
         ),
         "oem_platform_count": len(platforms),
+        "platform_data_status": "reference_only",
+        "platform_note": "Profiles are reference entries, not verified vehicle coverage.",
         "platforms": platforms,
         "service_functions": SERVICE_FUNCTIONS_CATALOG,
     }
@@ -177,6 +185,10 @@ def run_with_quota(principal, rules: dict[str, Any], call_llm) -> dict[str, Any]
                 charged = False
                 reason = "llm_error"
                 result = rules
+            except Exception:
+                # Not an answer either: the workshop doesn't pay for our error.
+                refund_ai_quota(principal.tenant_id)
+                raise
     if charged:
         inc("ai_llm_answers")
     else:
@@ -219,6 +231,7 @@ def run_diagnosis(
         count("obd2_diagnose_total", engine="rules", fallback_reason="insufficient_evidence")
         observe("obd2_diagnose_duration_seconds", time.perf_counter() - started, kind="diagnosis")
         return result
+    _require_may_diagnose(principal, session_id)
     engine_family = str(get_vehicle_platform(req.vehicle_profile).get("engine") or "")
     cases = find_similar_cases(principal.tenant_id, req.dtcs, engine_family)
     rules = diagnose_session(
@@ -235,6 +248,19 @@ def run_diagnosis(
     _attach_diagnosis(principal, session_id, req, result)
     observe("obd2_diagnose_duration_seconds", time.perf_counter() - started, kind="diagnosis")
     return result
+
+
+def _require_may_diagnose(principal, session_id: str) -> None:
+    """A diagnosis is saved on the job and its report, so it needs the same right as
+    editing the job. Checked before any quota is used."""
+    try:
+        job_id = UUID(session_id)
+    except ValueError:
+        return  # Not a job: nothing will be saved.
+    with tenant_session(principal.tenant_id) as store:
+        row = store.get(DiagnosticSession, job_id)
+        if row is not None and row.tenant_id == principal.tenant_id:
+            require_own_or(principal, row.user_id, Permission.MANAGE_ALL_JOBS)
 
 
 def _attach_diagnosis(principal, session_id: str, req: DiagnoseRequest, result: dict) -> None:
@@ -267,14 +293,16 @@ def ask_copilot(
     session_id: str, req: FollowupRequest, principal: RequirePrincipal
 ) -> dict[str, Any]:
     inc("ai_copilot_followups")
+    # Free text: take identifiers out before it can reach the model.
+    question = scrub_text(req.question)
     rules = answer_technician_followup(
         session_id=session_id,
-        question=req.question,
+        question=question,
         vehicle_profile=req.vehicle_profile,
         dtcs=req.dtcs,
     )
     return run_with_quota(
         principal,
         rules,
-        lambda provider: llm_followup(provider, rules, req.question, req.vehicle_profile, req.dtcs),
+        lambda provider: llm_followup(provider, rules, question, req.vehicle_profile, req.dtcs),
     )

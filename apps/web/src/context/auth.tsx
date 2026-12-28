@@ -2,9 +2,10 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, api, type Me, type OidcGrant, type SessionGrant } from "@/lib/api";
+import { SESSION_KEY, forgetWork, isCurrentSession, setCurrentSession } from "@/lib/browser-data";
 import { SSO_FLAG, loadAuthConfig } from "@/lib/sso";
 
-export const SESSION_KEY = "rootcause.session";
+export { SESSION_KEY };
 
 export type AuthStatus = "loading" | "signed_out" | "signed_in";
 
@@ -29,16 +30,27 @@ interface AuthValue {
 
 const AuthContext = createContext<AuthValue | null>(null);
 
-/** Expiry from the JWT payload (seconds), without trusting anything else in it. */
-export function tokenExpiry(token: string): number | null {
+/** The JWT payload, unverified: only for what this browser shows, never for access. */
+function tokenClaims(token: string): { exp?: unknown; tenant_id?: unknown } {
   try {
     const part = token.split(".")[1];
     const json = atob(part.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(part.length / 4) * 4, "="));
-    const exp = (JSON.parse(json) as { exp?: unknown }).exp;
-    return typeof exp === "number" ? exp : null;
+    return (JSON.parse(json) as { exp?: unknown; tenant_id?: unknown } | null) ?? {};
   } catch {
-    return null;
+    return {};
   }
+}
+
+/** Expiry in seconds. */
+export function tokenExpiry(token: string): number | null {
+  const { exp } = tokenClaims(token);
+  return typeof exp === "number" ? exp : null;
+}
+
+/** The workshop the session is for; known even while /auth/me can't be reached. */
+export function tokenWorkshop(token: string): string | null {
+  const { tenant_id: id } = tokenClaims(token);
+  return typeof id === "string" ? id : null;
 }
 
 function readToken(): string | null {
@@ -57,6 +69,7 @@ function readToken(): string | null {
 }
 
 function writeToken(token: string | null) {
+  setCurrentSession(token);
   try {
     if (token) window.localStorage.setItem(SESSION_KEY, token);
     else window.localStorage.removeItem(SESSION_KEY);
@@ -73,8 +86,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [error, setError] = useState<string | null>(null);
   const retryRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  // Bumped by every load and sign-out: a slower, older /me reply (or its retry)
+  // must not bring an account back after sign-out or a switch of workshop.
+  const loadSeq = useRef(0);
+
+  // Bumped by whatever settles which session this browser is on: sign-in, sign-out,
+  // another tab, or a newer pick of workshop. A workshop grant still on its way
+  // from before that is dropped.
+  const moveSeq = useRef(0);
+
   const clear = useCallback(() => {
+    loadSeq.current += 1;
+    moveSeq.current += 1;
+    if (retryRef.current) clearTimeout(retryRef.current);
     writeToken(null);
+    forgetWork();
     setToken(null);
     setMe(null);
     setOffline(false);
@@ -83,14 +109,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const load = useCallback(
     async (t: string) => {
+      // A page still finishing a request can ask to refresh a session that has ended.
+      if (!isCurrentSession(t)) return;
       if (retryRef.current) clearTimeout(retryRef.current);
+      const seq = ++loadSeq.current;
       try {
         const data = await api<Me>("/api/v1/auth/me", { token: t });
+        if (seq !== loadSeq.current) return;
         setMe(data);
         setOffline(false);
         setError(null);
         setStatus("signed_in");
       } catch (e) {
+        if (seq !== loadSeq.current) return;
         if (e instanceof ApiError && (e.status === 401 || e.status === 403)) {
           clear();
           setError("Your session has ended. Sign in again.");
@@ -108,17 +139,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     const t = readToken();
-    if (!t) {
-      setStatus("signed_out");
-      return;
-    }
-    setToken(t);
-    void load(t);
+    if (t) {
+      setCurrentSession(t);
+      setToken(t);
+      void load(t);
+    } else setStatus("signed_out");
+    // Also when starting signed out: a tab that signs in later must still hear
+    // another tab signing out.
     const onStorage = (ev: StorageEvent) => {
       if (ev.key !== SESSION_KEY) return;
       const next = readToken();
       if (!next) clear();
       else {
+        moveSeq.current += 1;
+        setCurrentSession(next);
         setToken(next);
         void load(next);
       }
@@ -152,37 +186,48 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     [load],
   );
 
-  const signIn = useCallback(
-    async (email: string, password: string) => {
-      const grant = await api<SessionGrant>("/api/v1/auth/login", { body: { email, password } });
+  /** A fresh sign-in always wins over a workshop grant still on its way. */
+  const begin = useCallback(
+    async (grant: SessionGrant) => {
+      moveSeq.current += 1;
       await adopt(grant);
     },
     [adopt],
+  );
+
+  const signIn = useCallback(
+    async (email: string, password: string) => {
+      const grant = await api<SessionGrant>("/api/v1/auth/login", { body: { email, password } });
+      await begin(grant);
+    },
+    [begin],
   );
 
   const signUp = useCallback(
     async (input: { email: string; password: string; display_name: string; workshop_name: string; invite_token?: string }) => {
       const grant = await api<SessionGrant>("/api/v1/auth/signup", { body: input });
-      await adopt(grant);
+      await begin(grant);
     },
-    [adopt],
+    [begin],
   );
 
   const switchWorkspace = useCallback(
     async (tenantId: string) => {
+      const seq = ++moveSeq.current;
       const grant = await api<SessionGrant>("/api/v1/auth/switch-workspace", {
         body: { tenant_id: tenantId },
         token,
       });
-      await adopt(grant);
+      if (seq === moveSeq.current) await adopt(grant);
     },
     [adopt, token],
   );
 
   const acceptInvite = useCallback(
     async (inviteToken: string) => {
+      const seq = ++moveSeq.current;
       const grant = await api<SessionGrant>("/api/v1/team/invites/accept", { body: { token: inviteToken }, token });
-      await adopt(grant);
+      if (seq === moveSeq.current) await adopt(grant);
     },
     [adopt, token],
   );
@@ -195,10 +240,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       } catch {
         /* private mode */
       }
-      await adopt(grant);
+      await begin(grant);
       return grant;
     },
-    [adopt],
+    [begin],
   );
 
   const signOut = useCallback(() => {

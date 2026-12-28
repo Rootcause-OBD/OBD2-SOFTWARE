@@ -71,6 +71,8 @@ try:
         # Sign-in. Password accounts are for dev and self-hosted installs; production
         # uses OIDC (AWS Cognito in ap-southeast-2). See docs/dev/sign-in-oidc.md.
         auth_password_enabled: bool = True
+        # Wrong passwords allowed per client address in 15 minutes; 0 turns the limit off.
+        auth_ip_max_failures: int = 30
         oidc_issuer: str = ""
         oidc_client_id: str = ""
         oidc_client_secret: str = ""
@@ -198,6 +200,8 @@ except ImportError:
         # Sign-in. Password accounts are for dev and self-hosted installs; production
         # uses OIDC (AWS Cognito in ap-southeast-2). See docs/dev/sign-in-oidc.md.
         auth_password_enabled: bool = True
+        # Wrong passwords allowed per client address in 15 minutes; 0 turns the limit off.
+        auth_ip_max_failures: int = 30
         oidc_issuer: str = ""
         oidc_client_id: str = ""
         oidc_client_secret: str = ""

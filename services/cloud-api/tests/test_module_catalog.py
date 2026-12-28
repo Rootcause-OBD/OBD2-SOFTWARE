@@ -153,3 +153,10 @@ def test_legacy_profile_still_resolves():
     assert get_vehicle_platform("mazda_bt50_cx5") is VEHICLE_PLATFORMS["mazda_cx5_mazda3"]
     assert get_vehicle_platform("nope") is GENERIC_PLATFORM
     assert decode_vin_platform("ZZZ12345678901234")["family"] == "generic"
+
+
+def test_a_manufacturer_code_is_not_a_profile_outside_all_its_year_ranges():
+    data = decode_vin_platform("MNAUMFF509W123456")  # 2009, before the covered Ranger ranges
+    assert data["matched"] is False
+    assert data["profile"] == "generic_obd2_uds"
+    assert data["match_status"] == "generic_only"
