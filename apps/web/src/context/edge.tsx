@@ -399,6 +399,11 @@ export function EdgeProvider({ children }: { children: React.ReactNode }) {
       } catch (e) {
         if (attempt !== linkIntent.current) return;
         setLink(null);
+        if (e instanceof EdgeRequestError && e.code === "CLIENT_TIMEOUT") {
+          // The daemon may still finish this connect. It answers in order, so this
+          // releases the adapter then; if the connect fails, there's nothing to release.
+          client.request({ type: "DisconnectRequest", adapter_id: adapterId }).catch(() => undefined);
+        }
         const err =
           e instanceof EdgeRequestError ? e : new EdgeRequestError("ADAPTER_ERROR", String(e), "Try again.");
         setLinkError(err);
