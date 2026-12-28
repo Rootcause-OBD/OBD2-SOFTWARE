@@ -3,7 +3,8 @@
 grant-platform-admin EMAIL     let an existing user review accreditation and import procedures
 revoke-platform-admin EMAIL
 accreditation-reminders        send "lapses soon" emails and lapse expired approvals (run daily)
-compliance-retention           delete old evidence files and records past retention (run daily)
+compliance-retention           delete old evidence files, records and live readings past retention;
+                               create the coming telemetry partitions (run daily)
 compliance-daily               both of the above, in that order: schedule this once a day
 import-procedures FILE         import a licensed procedure JSON file (docs/dev/oem-procedures.md)
 sync-procedures                pull the licensed provider feed (PROCEDURE_PROVIDER_FEED_URL)

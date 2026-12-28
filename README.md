@@ -52,7 +52,7 @@ Settings: `EDGE_ALLOWED_ORIGINS` (default `http://localhost:3000`), `EDGE_PORT`,
 
 | Service | Address | Dev credentials |
 | --- | --- | --- |
-| Postgres 16 + TimescaleDB + pgvector | `localhost:5432` | `diag` / `diag` |
+| Postgres 16 + pgvector | `localhost:5432` | `diag` / `diag` |
 | Neo4j 5 + APOC | `bolt://localhost:7687`, browser `localhost:7474` | `neo4j` / `diag-dev-password` |
 | Redis 7 | `localhost:6379` | none |
 | S3 (SeaweedFS stand-in) | `http://localhost:8333`, bucket `automotive-traces-au` | `diagdev` / `diagdevsecret` |
