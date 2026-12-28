@@ -29,6 +29,9 @@ use super::{
 /// Long enough for `ATZ` and for a K-line bus init (~3 s for 5-baud).
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// The chip's own protocol search tries every bus in turn, slow K-line inits included.
+const SEARCH_TIMEOUT: Duration = Duration::from_secs(15);
+
 /// Protocols the chip can be set to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StnProtocol {
@@ -77,7 +80,8 @@ impl StnProtocol {
         }
     }
 
-    fn can_bitrate(self) -> Option<(u32, bool)> {
+    /// Bit rate and whether ids are 29-bit, for the CAN protocols.
+    pub fn can_bitrate(self) -> Option<(u32, bool)> {
         match self {
             Self::Can11_500 => Some((500_000, false)),
             Self::Can29_500 => Some((500_000, true)),
@@ -242,14 +246,18 @@ impl<L: SerialLink> StnElmAdapter<L> {
     /// Sends one command and returns the response lines before the `>` prompt,
     /// without the echo, blank lines and progress messages.
     async fn command(&mut self, cmd: &str) -> Result<Vec<String>> {
+        self.command_within(cmd, COMMAND_TIMEOUT).await
+    }
+
+    async fn command_within(&mut self, cmd: &str, timeout: Duration) -> Result<Vec<String>> {
         self.link.write_all(format!("{cmd}\r").as_bytes()).await?;
-        let deadline = Instant::now() + COMMAND_TIMEOUT;
+        let deadline = Instant::now() + timeout;
         let mut raw = Vec::new();
         let mut chunk = [0u8; 256];
         while !raw.contains(&b'>') {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                return Err(HalError::Timeout(COMMAND_TIMEOUT));
+                return Err(HalError::Timeout(timeout));
             }
             let n = self.link.read(&mut chunk, left).await?;
             raw.extend_from_slice(&chunk[..n]);
@@ -330,6 +338,49 @@ impl<L: SerialLink> StnElmAdapter<L> {
         tracing::info!(?info, protocol = ?self.protocol, "STN/ELM adapter ready");
         self.device = Some(info.clone());
         Ok(info)
+    }
+
+    /// `Auto`: lets the chip find the vehicle's bus, then fixes that protocol, so
+    /// `open` runs on a known CAN speed and id width. The search is the chip's
+    /// own, started by the read-only OBD request 01 00 (supported PIDs).
+    pub async fn detect(&mut self) -> Result<StnProtocol> {
+        if self.protocol != StnProtocol::Auto {
+            return Ok(self.protocol);
+        }
+        self.init().await?;
+        let no_vehicle = || {
+            HalError::Protocol(
+                "no reply from the vehicle: switch the ignition on, or choose the bus speed".into(),
+            )
+        };
+        let answered = match self.command_within("0100", SEARCH_TIMEOUT).await {
+            Ok(lines) => lines.iter().any(|l| l != "NO DATA"),
+            Err(HalError::Protocol(why)) => {
+                tracing::info!(why, "automatic protocol search failed");
+                false
+            }
+            Err(e) => return Err(e),
+        };
+        if !answered {
+            return Err(no_vehicle());
+        }
+        // "A7": A for automatic, then the ATSP digit.
+        let lines = self.command("ATDPN").await?;
+        let code = lines.first().and_then(|l| l.chars().last());
+        let found = match code {
+            Some('6') => StnProtocol::Can11_500,
+            Some('7') => StnProtocol::Can29_500,
+            Some('8') => StnProtocol::Can11_250,
+            Some('9') => StnProtocol::Can29_250,
+            Some('1'..='5') => return Err(HalError::Unsupported(
+                "this vehicle uses K-line or J1850, which isn't available over this connection yet"
+                    .into(),
+            )),
+            _ => return Err(no_vehicle()),
+        };
+        tracing::info!(protocol = ?found, "vehicle bus found");
+        self.protocol = found;
+        Ok(found)
     }
 
     /// K-line or J1850 request with an explicit header (e.g. `[0x80, 0x12, 0xF1]`
@@ -622,5 +673,57 @@ mod tests {
             matches!(ms.init().await, Err(HalError::Unsupported(_))),
             "plain ELM327 must not be given STP 53"
         );
+    }
+
+    const ELM_SETUP: &str = "> ATZ\\r\n< ATZ\\r\\r\\rELM327 v1.5\\r\\r>\n> ATE0\\r\n< ATE0\\rOK\\r\\r>\n> ATL0\\r\n< OK\\r\\r>\n> ATS1\\r\n< OK\\r\\r>\n> ATH1\\r\n< OK\\r\\r>\n> STI\\r\n< ?\\r\\r>\n";
+
+    /// A 29-bit-only vehicle on Automatic: the chip's search finds protocol 7,
+    /// then the adapter opens on it and speaks 29-bit ids.
+    #[tokio::test]
+    async fn automatic_finds_a_29_bit_vehicle() {
+        let script = format!(
+            "{ELM_SETUP}> ATSP0\\r\n< OK\\r\\r>\n> 0100\\r\n\
+             < SEARCHING...\\r18 DA F1 10 06 41 00 BE 3E B8 11\\r\\r>\n> ATDPN\\r\n< A7\\r\\r>\n\
+             {ELM_SETUP}> ATSP7\\r\n< OK\\r\\r>\n> ATCAF0\\r\n< OK\\r\\r>\n\
+             > ATCP18\\r\n< OK\\r\\r>\n> ATSHDB33F1\\r\n< OK\\r\\r>\n\
+             > 02010D0000000000\\r\n< 18 DA F1 10 03 41 0D 00 00 00 00 00\\r\\r>\n"
+        );
+        let mut a = StnElmAdapter::new(
+            ReplaySerial::from_script(&script).unwrap(),
+            StnProtocol::Auto,
+        );
+        assert_eq!(a.detect().await.unwrap(), StnProtocol::Can29_500);
+        a.open(500_000).await.unwrap();
+        let ask = CanFrame::new(0x18DB_33F1, true, &[0x02, 0x01, 0x0D, 0, 0, 0, 0, 0]).unwrap();
+        a.send_frame(&ask).await.unwrap();
+        let reply = a.recv_frame(T).await.unwrap();
+        assert_eq!((reply.id(), reply.is_extended()), (0x18DA_F110, true));
+        assert!(a.link().is_finished(), "unused: {:?}", a.link().remaining());
+    }
+
+    #[tokio::test]
+    async fn automatic_reports_no_vehicle_and_non_can_vehicles() {
+        for (reply, dpn, unsupported) in [
+            ("SEARCHING...\\rUNABLE TO CONNECT", None, false),
+            ("NO DATA", None, false),
+            (
+                "SEARCHING...\\r48 6B 10 41 00 BE 3E B8 11 FA",
+                Some("A3"),
+                true,
+            ),
+        ] {
+            let mut script =
+                format!("{ELM_SETUP}> ATSP0\\r\n< OK\\r\\r>\n> 0100\\r\n< {reply}\\r\\r>\n");
+            if let Some(d) = dpn {
+                script.push_str(&format!("> ATDPN\\r\n< {d}\\r\\r>\n"));
+            }
+            let mut a = StnElmAdapter::new(
+                ReplaySerial::from_script(&script).unwrap(),
+                StnProtocol::Auto,
+            );
+            let e = a.detect().await.unwrap_err();
+            assert_eq!(matches!(e, HalError::Unsupported(_)), unsupported, "{e}");
+            assert!(a.link().is_finished(), "unused: {:?}", a.link().remaining());
+        }
     }
 }

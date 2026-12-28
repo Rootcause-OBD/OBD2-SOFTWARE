@@ -19,7 +19,7 @@ use std::{
 use async_trait::async_trait;
 use tokio::{sync::Notify, time::Instant};
 
-use super::{passes, CanFilter, CanFrame, HalError, Result, VehicleBusAdapter};
+use super::{passes, CanFilter, CanFrame, HalError, Result, VehicleBusAdapter, CAN_SFF_MAX};
 use crate::sim::{
     ecu::EcuSim,
     isotp_peer::IsoTpPeer,
@@ -133,11 +133,19 @@ impl BusInner {
             for link_idx in 0..node.links.len() {
                 let addr = node.links[link_idx].addr;
                 let pdu: &[u8] = match addr {
-                    CanAddr::Normal { req, .. } if !frame.is_extended() && frame.id() == req => {
+                    CanAddr::Normal { req, .. }
+                        if frame.is_extended() == (req > CAN_SFF_MAX) && frame.id() == req =>
+                    {
                         frame.data()
                     }
-                    CanAddr::Functional { .. }
-                        if !frame.is_extended() && frame.id() == profiles::OBD_FUNCTIONAL_ID =>
+                    CanAddr::Functional { resp }
+                        if frame.is_extended() == (resp > CAN_SFF_MAX)
+                            && frame.id()
+                                == if resp > CAN_SFF_MAX {
+                                    profiles::OBD_FUNCTIONAL_ID_29
+                                } else {
+                                    profiles::OBD_FUNCTIONAL_ID
+                                } =>
                     {
                         // Functional requests are Single Frames only (ISO 15765-4).
                         match frame.data().first() {
@@ -160,7 +168,7 @@ impl BusInner {
                 for out in transport {
                     scheduled.push((
                         now_us + TRANSPORT_LATENCY_US + out.at_us,
-                        CanFrame::std(resp_id, &out.payload),
+                        reply_frame(resp_id, &out.payload),
                     ));
                 }
                 let Some(request) = request else { continue };
@@ -174,7 +182,7 @@ impl BusInner {
                     let first = node.peers[peer_idx].1.send(&reply.data);
                     scheduled.push((
                         now_us + reply.delay_ms * 1_000,
-                        CanFrame::std(resp_id, &first.payload),
+                        reply_frame(resp_id, &first.payload),
                     ));
                 }
             }
@@ -183,6 +191,11 @@ impl BusInner {
             self.deliver(due, &frame, None);
         }
     }
+}
+
+/// An ECU's reply, 29-bit when its id needs it.
+fn reply_frame(id: u32, payload: &[u8]) -> CanFrame {
+    CanFrame::new(id, id > CAN_SFF_MAX, payload).expect("simulated ids and payloads are valid")
 }
 
 impl VirtualBus {
