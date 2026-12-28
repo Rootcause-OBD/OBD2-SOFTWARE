@@ -1,5 +1,5 @@
 import { router } from "expo-router";
-import { ActivityIndicator, View } from "react-native";
+import { ActivityIndicator, Alert, Linking, View } from "react-native";
 import { TIER_NAME } from "../../src/plan/access";
 import { useApp } from "../../src/state";
 import { Badge, Banner, Body, Button, Card, color, Row, Screen } from "../../src/ui/kit";
@@ -38,7 +38,7 @@ export default function Home() {
             <Badge tone="ok" label="Connected" />
             <Row label="Dongle" value={link.label} />
             <Row label="Battery" value={link.info.voltage ?? "Unknown"} />
-            <Body muted>Read-only: this app never changes anything in the car.</Body>
+            <Body muted>Direct dongle mode uses generic, read-only OBD-II. No named vehicle profile is required.</Body>
           </>
         ) : (
           <Body muted>Plug the dongle into the car's OBD port, switch the ignition on, then connect.</Body>
@@ -47,6 +47,12 @@ export default function Home() {
       </Card>
       <Button label="Scan the car" disabled={!link} onPress={() => router.push("/dongle/scan")} />
       <Button label="Live data" kind="ghost" disabled={!link} onPress={() => router.push("/dongle/live")} />
+      <Card title="Australian vehicle recalls">
+        <Body muted>Look up official notices. RootCause does not check whether this VIN is affected.</Body>
+        <Button kind="ghost" label="Open the official recall register" onPress={() => void Linking
+          .openURL("https://www.vehiclerecalls.gov.au/recalls/browse-all-recalls")
+          .catch(() => Alert.alert("Couldn’t open the recall register. Try vehiclerecalls.gov.au in your browser."))} />
+      </Card>
     </Screen>
   );
 }

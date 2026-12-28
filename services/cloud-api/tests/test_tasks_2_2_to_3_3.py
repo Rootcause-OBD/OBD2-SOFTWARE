@@ -108,6 +108,7 @@ class TestCloudServices(unittest.TestCase):
                     "verified_fix": "sensor",
                 },
             ],
+            vehicle_profile="ford_ranger_px3",
         )
         self.assertEqual(
             supported["ranked_causes"][0]["cited_case_ids"],
