@@ -13,7 +13,7 @@ import { hexId, udsStatusWords } from "@obd2/core/diag";
 import { describeDtc } from "@obd2/core/dtc-library";
 import { formatTime } from "@/lib/format";
 import { buildPlan, discover } from "@/lib/module-discovery";
-import { mergeJobDtcs, scanModule, type ModuleResult, type ScanTarget } from "@/lib/scan";
+import { clearConfirmed, mergeJobDtcs, nothingAnswered, scanModule, type ModuleResult, type ScanTarget } from "@/lib/scan";
 import type { JobDtc } from "@/lib/api";
 
 const STATUS_TONE: Record<string, Tone> = {
@@ -90,15 +90,14 @@ export function DtcCard() {
       for (let i = 0; i < list.length; i += 1) {
         if (stop.signal.aborted && !given) break;
         setScanning({ phase: "read", done: i, total: list.length, current: list[i].module, found: list.length });
-        results.push(await scanModule((r) => edge.diag(r), list[i]));
+        results.push(await scanModule((r) => edge.diag(r), list[i], edge.link?.protocol));
       }
       results.push(...elsewhere);
       stopRef.current = null;
       setScanning(null);
       setScanNotes(given ? scanNotes : notes);
       setScan({ at: Date.now(), results });
-      const reachable = results.filter((r) => r.outcome !== "other_network");
-      if (reachable.every((r) => r.outcome === "no_response" || r.outcome === "error")) {
+      if (nothingAnswered(results)) {
         setScanError("No module answered. Check the ignition is on and the adapter is seated, then scan again.");
       }
       const dtcs: JobDtc[] = results.flatMap((r) =>
@@ -165,12 +164,13 @@ export function DtcCard() {
     setClearOpen(false);
     // Verify by reading the codes back from the modules found by the last scan.
     const after = await runScan((scan?.results ?? []).filter((r) => r.outcome !== "other_network").map((r) => r.target));
-    const remaining = after.flatMap((r) => r.dtcs).filter((d) => d.status !== "history");
-    setCleared(failed.length === 0 && remaining.length === 0);
+    // Only the modules that were cleared count: another one staying silent says nothing about them.
+    const wasCleared = new Set(clearSteps.map((s) => `${s.tx}:${s.rx}`));
+    setCleared(failed.length === 0 && clearConfirmed(after.filter((r) => wasCleared.has(`${r.target.tx}:${r.target.rx}`))));
   };
 
   const storedDtcs = job?.dtcs ?? [];
-  const answeredCount = (scan?.results ?? []).filter((r) => r.outcome === "codes" || r.outcome === "clear" || r.outcome === "refused").length;
+  const answeredCount = (scan?.results ?? []).filter((r) => r.outcome === "codes" || r.outcome === "clear" || r.outcome === "refused" || r.partial).length;
   const showResults = scan?.results ?? null;
 
   return (
@@ -181,7 +181,7 @@ export function DtcCard() {
           ? `Scanned ${formatTime(scan.at)} · ${answeredCount} module${answeredCount === 1 ? "" : "s"} answered`
           : storedDtcs.length
             ? "Saved on this job"
-            : "Scan every module for stored, pending and permanent codes."
+            : "Scan reachable modules for the fault-code types they report."
       }
       actions={
         open ? (
@@ -279,7 +279,7 @@ export function DtcCard() {
                       {r.target.discovered ? <span className="ml-1 font-sans">· found by address search</span> : null}
                     </p>
                   )}
-                  {r.outcome !== "codes" && r.outcome !== "clear" ? <p className="mt-1 text-xs text-muted">{r.message}</p> : null}
+                  {r.partial || (r.outcome !== "codes" && r.outcome !== "clear") ? <p className="mt-1 text-xs text-muted">{r.message}</p> : null}
                 </li>
               );
             })}
@@ -332,11 +332,11 @@ export function DtcCard() {
             </table>
           </div>
         ) : !scanning ? (
-          <EmptyState title={scan ? "No codes stored" : "No codes recorded yet"}>
+          <EmptyState title={scan ? "No codes shown" : "No codes recorded yet"}>
             {scan
-              ? "Every module that answered reported no stored, pending or permanent codes."
+              ? "No codes returned from completed reads. Check the module results above for any incomplete or unsupported reads."
               : connected
-                ? "Run a scan to read every module."
+                ? "Run a scan to check the modules this adapter can reach."
                 : open
                   ? "Connect the vehicle, then scan."
                   : "This job was closed without any codes recorded."}

@@ -201,7 +201,7 @@ export default function KeyProgrammingPage() {
       remember(started.session_id);
       // The daemon binds an immobilizer lease when the vehicle connects, so:
       // disconnect, install the lease, reconnect in Active mode.
-      const protocol = edge.link?.protocol;
+      const protocol = edge.link?.requestedProtocol;
       await edge.disconnectAdapter();
       await edge.installLease("IMMO", started.lease.token);
       await edge.connectAdapter(adapterId, { protocol, safetyMode: "ACTIVE_CONFIRMED" });

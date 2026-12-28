@@ -38,7 +38,7 @@ export const FEATURE_INFO: Record<LeaseFeature, { label: string; plan: string; w
   IMMO_PROGRAM: {
     label: "Key programming",
     plan: "Workshop + IMMO add-on",
-    what: "Immobilizer key learning for technicians with their own current AASRA VSP accreditation, with recorded owner authorisation.",
+    what: "Simulator only; real-vehicle key programming is not available. The workflow needs the technician's own current AASRA VSP accreditation and recorded owner authorisation.",
   },
 };
 

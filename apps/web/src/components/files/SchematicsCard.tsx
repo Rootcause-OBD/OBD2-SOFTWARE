@@ -126,6 +126,9 @@ export function SchematicsCard({
       className={className}
     >
       <div className="space-y-4">
+        <p className="text-sm text-muted">
+          This library holds files your workshop uploads. It does not include factory diagrams, and Copilot does not read these uploads yet.
+        </p>
         {limit > 0 ? (
           <div className="space-y-1">
             <Meter label="Schematic pages this month" used={used} limit={limit} />

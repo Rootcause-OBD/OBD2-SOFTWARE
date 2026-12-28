@@ -21,7 +21,7 @@ from typing import Any
 
 from app.services.embeddings import EMBEDDING_MODEL, embed_canonical_text
 from app.services.llm import LlmError, LlmProvider
-from app.services.vehicle_registry import get_vehicle_platform
+from app.services.vehicle_registry import GENERIC_PROFILE, get_vehicle_platform
 
 ENGINE_RULES = "rules"
 ENGINE_LLM = "llm"
@@ -106,7 +106,7 @@ def diagnose_session(
     dtcs: list[str],
     shared_graph_nodes: list[str] | None = None,
     matched_cases: list[dict[str, Any]] | None = None,
-    vehicle_profile: str = "ford_ranger_px3",
+    vehicle_profile: str = GENERIC_PROFILE,
 ) -> dict[str, Any]:
     """The rules engine: a ranked diagnosis citing only known graph nodes and real case IDs."""
     platform = get_vehicle_platform(vehicle_profile)
@@ -190,7 +190,7 @@ def diagnose_session(
 def answer_technician_followup(
     session_id: str,
     question: str,
-    vehicle_profile: str = "ford_ranger_px3",
+    vehicle_profile: str = GENERIC_PROFILE,
     dtcs: list[str] | None = None,
 ) -> dict[str, Any]:
     """The rules engine's make/model-aware answer to a technician's follow-up question."""

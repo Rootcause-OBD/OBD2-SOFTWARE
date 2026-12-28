@@ -32,6 +32,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from typing import Any, Protocol
@@ -101,6 +102,15 @@ class ProcedureIn(BaseModel):
         if v not in FUNCTION_IDS:
             raise ValueError(f"unknown service function {v!r}")
         return v
+
+    @field_validator("engine")
+    @classmethod
+    def _engine_not_blank(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not value.strip():
+            raise ValueError("engine must be nonblank or omitted")
+        return value.strip()
 
     @model_validator(mode="after")
     def _safe(self) -> ProcedureIn:
@@ -436,6 +446,26 @@ class SimulatorProvider:
         }
 
 
+def _unambiguous_procedures(
+    rows: Iterable[tuple[ProcedureRecord, ProcedureSource]], today: date
+) -> dict[str, tuple[ProcedureRecord, ProcedureSource]]:
+    """Without a verified engine on the job, never select engine-specific data.
+
+    If a function has engine-specific rows, a generic row is not a safe fallback.
+    Different OEM commands for the same slot are also not safe to choose by recency.
+    """
+    grouped: dict[str, list[tuple[ProcedureRecord, ProcedureSource]]] = {}
+    for record, source in rows:
+        if source.licensed_until is None or source.licensed_until >= today:
+            grouped.setdefault(record.function_id, []).append((record, source))
+    return {
+        function_id: candidates[0]
+        for function_id, candidates in grouped.items()
+        if all(rec.engine is None for rec, _ in candidates)
+        and all(rec.procedure == candidates[0][0].procedure for rec, _ in candidates)
+    }
+
+
 class LicensedCatalogueProvider:
     key = "licensed"
 
@@ -457,12 +487,8 @@ class LicensedCatalogueProvider:
                 .order_by(ProcedureRecord.imported_at.desc())
             ).all()
             out: dict[str, Match] = {}
-            for rec, src in rows:
-                if src.licensed_until is not None and src.licensed_until < today:
-                    continue
-                if rec.function_id in out:
-                    continue
-                out[rec.function_id] = Match(
+            for function_id, (rec, src) in _unambiguous_procedures(rows, today).items():
+                out[function_id] = Match(
                     procedure=dict(rec.procedure),
                     availability="licensed",
                     source={
@@ -488,7 +514,13 @@ def active_catalogue_size() -> int:
             session.scalar(
                 select(func.count())
                 .select_from(ProcedureRecord)
-                .where(ProcedureRecord.status == "ACTIVE")
+                .join(ProcedureSource, ProcedureSource.id == ProcedureRecord.source_id)
+                .where(
+                    ProcedureRecord.status == "ACTIVE",
+                    ProcedureRecord.engine.is_(None),
+                    (ProcedureSource.licensed_until.is_(None))
+                    | (ProcedureSource.licensed_until >= date.today()),
+                )
             )
             or 0
         )

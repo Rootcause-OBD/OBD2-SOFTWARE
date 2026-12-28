@@ -47,7 +47,7 @@ export function ActiveModeNotice({ what }: { what: string }) {
             setBusy(true);
             setError(null);
             const id = link.adapterId;
-            const protocol = link.protocol;
+            const protocol = link.requestedProtocol;
             try {
               await disconnectAdapter();
               await connectAdapter(id, { protocol, safetyMode: "ACTIVE_CONFIRMED" });

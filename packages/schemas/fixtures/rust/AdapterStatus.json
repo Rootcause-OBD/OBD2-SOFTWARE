@@ -1,6 +1,7 @@
 {
   "adapter_id": "virtual-e90",
   "battery_v": 12.6,
+  "protocol": "ISO15765_29_500",
   "request_id": null,
   "state": "CONNECTED",
   "type": "AdapterStatus"
