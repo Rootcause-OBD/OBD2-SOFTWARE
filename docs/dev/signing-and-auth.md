@@ -50,6 +50,18 @@ though the API process cwd is `services/cloud-api`.
 `POST /api/v1/auth/dev-grant-plan` (also dev-only) sets the tenant's plan and
 optional IMMO add-on for local demos.
 
+## Sign-in limits
+
+Five wrong passwords lock an account for 15 minutes. Separately, one client
+address (an IPv6 /64) gets `AUTH_IP_MAX_FAILURES` wrong passwords (default 30,
+0 turns it off) in 15 minutes across all accounts, then a 429.
+
+Behind a load balancer, set uvicorn's `FORWARDED_ALLOW_IPS` to the balancer's
+addresses. Without it every request appears to come from the balancer, whose
+private address is deliberately not limited, so **the per-address limit does
+nothing**. Never set it to `*` if clients can reach the API directly: they could
+then send any address they like.
+
 ## Plans and Stripe
 
 Tiers (AUD, annual is 10-for-12): Community $0 (1 seat, 5 AI diagnoses, no
