@@ -10,6 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, PlainTextResponse
 from sqlalchemy.exc import OperationalError
 
+from app.api.body_limit import BodyLimitMiddleware
 from app.api.gzip_body import GzipRequestMiddleware
 from app.api.v1 import (
     accreditation,
@@ -31,12 +32,14 @@ from app.observability.logging import (
     RequestIdMiddleware,
     configure_json_logging,
     current_request_id,
+    drop_query_strings_from_access_log,
 )
 from app.observability.metrics import inc, render_prometheus
 
 settings = get_settings()  # fails fast on ap-southeast-2 residency violation
 if os.environ.get("LOG_FORMAT", "json").lower() == "json":
     configure_json_logging()
+drop_query_strings_from_access_log()
 
 app = FastAPI(title="obd2-diag cloud API", version="0.2.0")
 
@@ -51,6 +54,8 @@ allowed_origins = [
 # Edge sync batches may arrive gzip-compressed (Task 2.2). Added before CORS so
 # it runs inside it: browsers can read its refusals.
 app.add_middleware(GzipRequestMiddleware, paths={"/api/v1/sessions/sync"})
+# Also inside CORS. Routes read the body before they check who is calling.
+app.add_middleware(BodyLimitMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=allowed_origins,

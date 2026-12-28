@@ -16,6 +16,11 @@ main = "worker.mjs"
 compatibility_date = "2026-11-29"
 workers_dev = true
 preview_urls = false
+# Keep plain-text variables that were set in the dashboard. Without this, Wrangler
+# deletes every variable that is not listed here (for example JARVIS_WORKSTATION).
+# Other bindings are not covered: scripts/check-live-config.py stops the deploy
+# workflow when the live Worker has one this file does not declare.
+keep_vars = true
 
 [ai]
 binding = "AI"

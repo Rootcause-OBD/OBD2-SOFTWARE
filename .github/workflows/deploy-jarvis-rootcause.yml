@@ -1,7 +1,8 @@
 name: Deploy jarvis-rootcause Worker
 
 # Manual-only (workflow_dispatch): a production deploy is always a deliberate
-# click, never automatic on push/merge. You must type "deploy" to confirm.
+# click, never automatic on push/merge. Type "check" to only compare the live
+# Worker with the committed config, or "deploy" to compare and then deploy.
 #
 # Deploys tools/jarvis-cloudflare (entry worker.mjs) to the live
 # jarvis-rootcause Worker using the committed wrangler.toml. Worker secrets are
@@ -18,7 +19,7 @@ on:
   workflow_dispatch:
     inputs:
       confirm:
-        description: 'Type "deploy" to confirm deploying main to the live jarvis-rootcause Worker'
+        description: 'Type "check" to compare live settings only, or "deploy" to deploy main to the live jarvis-rootcause Worker'
         required: true
         default: ''
 
@@ -27,8 +28,8 @@ permissions:
 
 jobs:
   deploy:
-    if: ${{ github.ref == 'refs/heads/main' && github.event.inputs.confirm == 'deploy' }}
-    runs-on: ubuntu-latest
+    if: ${{ github.ref == 'refs/heads/main' && (inputs.confirm == 'check' || inputs.confirm == 'deploy') }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - name: Check out the branch being deployed
@@ -47,7 +48,14 @@ jobs:
       - name: Fail if packed assets drifted from source
         run: git diff --exit-code -- tools/jarvis-cloudflare/assets.mjs
 
+      - name: Compare live settings with the committed config
+        run: python3 tools/jarvis-cloudflare/scripts/check-live-config.py tools/jarvis-cloudflare/wrangler.toml
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
       - name: Deploy with Wrangler
+        if: ${{ inputs.confirm == 'deploy' }}
         uses: cloudflare/wrangler-action@9acf94ace14e7dc412b076f2c5c20b8ce93c79cd # v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -56,4 +64,5 @@ jobs:
           command: deploy
 
       - name: Confirm live public assets match this tree
+        if: ${{ inputs.confirm == 'deploy' }}
         run: bash tools/jarvis-cloudflare/scripts/check-live-assets.sh
