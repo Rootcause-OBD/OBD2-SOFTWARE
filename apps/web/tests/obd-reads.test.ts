@@ -26,6 +26,17 @@ describe("obd-reads", () => {
     }
   });
 
+  it("asks the engine on its own id, 11-bit and 29-bit", async () => {
+    const seen: number[] = [];
+    const spy: DiagFn = async (req) => {
+      seen.push(req.tx);
+      return diag({})(req);
+    };
+    await readEngineVin(spy, "ISO15765_11_500");
+    await readEngineVin(spy, "ISO15765_29_500");
+    expect(seen).toEqual([0x7e0, 0x18da10f1]);
+  });
+
   it("parses a VIN from 0902", async () => {
     const ascii = [..."1HGCM82633A004352"].map((c) => c.charCodeAt(0).toString(16).padStart(2, "0")).join("");
     const r = await readEngineVin(diag({ "0902": { hex: `490201${ascii}` } }));

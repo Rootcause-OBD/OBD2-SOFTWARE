@@ -41,15 +41,15 @@ describe("parseKwpDtcs", () => {
 
 describe("scanModule", () => {
   const engine = { module: "PCM", tx: 0x7e0, rx: 0x7e8, protocol: "UDS" as const, obd: true };
-  it("sends OBD modes on 0x7DF, UDS on the module id", async () => {
+  it("sends OBD and UDS requests to the module's own id, so long replies get flow control", async () => {
     const seen: { tx: number; protocol: string; payloadHex: string }[] = [];
     const diag: DiagFn = async (req) => {
       seen.push({ tx: req.tx, protocol: req.protocol, payloadHex: req.payloadHex });
       return ok("4300");
     };
     await scanModule(diag, engine);
-    expect(seen.filter((s) => s.protocol === "OBD").every((s) => s.tx === 0x7df)).toBe(true);
-    expect(seen.filter((s) => s.protocol === "UDS").every((s) => s.tx === 0x7e0)).toBe(true);
+    expect(new Set(seen.map((s) => s.protocol))).toEqual(new Set(["OBD", "UDS"]));
+    expect(seen.every((s) => s.tx === 0x7e0)).toBe(true);
   });
   it("merges OBD and UDS results per code", async () => {
     const diag: DiagFn = async ({ payloadHex }) =>

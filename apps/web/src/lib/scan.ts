@@ -127,13 +127,11 @@ export function parseKwpDtcs(responseHex: string): ReadDtc[] {
 
 async function ask(diag: DiagFn, t: ScanTarget, protocol: DiagProtocol, payloadHex: string) {
   try {
-    // 11-bit OBD goes to the functional id (J1850 and K-line adapters accept only that); 29-bit keeps the engine's own.
-    const functional = protocol === "OBD" && t.tx <= 0x7ff;
-    const tx = functional ? 0x7df : t.tx;
-    const rx = functional ? 0x7e8 : t.rx;
     const res = await diag({
-      tx,
-      rx,
+      // Never the functional 0x7DF: a list longer than one CAN frame needs flow
+      // control, which ECUs accept only on their own id.
+      tx: t.tx,
+      rx: t.rx,
       protocol,
       payloadHex,
       timeoutMs: protocol === "OBD" ? 25_000 : 8_000,

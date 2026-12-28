@@ -16,7 +16,7 @@ try {
   await page.goto(BASE + '/join?token=not-a-real-token-xxxxxxxxxxxx'); await audit('join-invalid');
   await signup(page, 'a11y');
   await apiCall(page, '/api/v1/auth/dev-grant-plan', { tier: 'WORKSHOP' });
-  await page.goto(BASE + '/home'); await page.getByText('Workshop plan').first().waitFor({ timeout: 20000 });
+  await page.goto(BASE + '/home'); await page.getByText('Workshop plan').filter({ visible: true }).first().waitFor({ timeout: 20000 });
   await audit('home');
   await connectAdapter(page, 'virtual-ford-falcon-ba', { active: true });
   await audit('devices');
@@ -24,9 +24,9 @@ try {
   await page.waitForFunction(() => [...document.querySelectorAll('input')].some((i) => i.value === '6FPAAAJGSW8B12345'), null, { timeout: 15000 });
   await audit('jobs-new');
   await page.getByRole('button', { name: 'Start job and scan' }).click();
-  await page.waitForURL(/\/jobs\/[0-9a-f-]+\?scan=1/, { timeout: 20000 });
+  await page.waitForURL(/\/jobs\/[0-9a-f-]+\/scan\?scan=1/, { timeout: 20000 });
   await page.getByText('P0171').first().waitFor({ timeout: 30000 });
-  const jobPath = new URL(page.url()).pathname;
+  const jobPath = new URL(page.url()).pathname.replace(/\/scan$/, '');
   await audit('job-overview');
   await page.getByRole('button', { name: 'Clear codes' }).click();
   await page.getByRole('alertdialog').waitFor(); await audit('safety-modal');

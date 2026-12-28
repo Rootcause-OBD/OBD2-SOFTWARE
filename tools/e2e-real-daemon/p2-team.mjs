@@ -11,7 +11,7 @@ try {
   log('community capped');
   await apiCall(page, '/api/v1/auth/dev-grant-plan', { tier: 'FLEET' });
   await page.goto(BASE + '/workshop');
-  await page.getByText('Fleet plan').first().waitFor({ timeout: 20000 });
+  await page.getByText('Fleet plan').filter({ visible: true }).first().waitFor({ timeout: 20000 });
   await page.getByLabel('New site').fill('North yard');
   await page.getByRole('button', { name: 'Add site' }).click();
   await page.locator('section[aria-labelledby="team-sites"]').getByText('North yard', { exact: true }).waitFor();

@@ -21,14 +21,14 @@ try {
   await page.getByLabel('Customer complaint').fill('Rough idle, check engine light on');
   await shot(page, '03-new-job-vin-read');
   await page.getByRole('button', { name: 'Start job and scan' }).click();
-  await page.waitForURL(/\/jobs\/[0-9a-f-]+\?scan=1/, { timeout: 20000 });
+  await page.waitForURL(/\/jobs\/[0-9a-f-]+\/scan\?scan=1/, { timeout: 20000 });
   await page.getByText('P0171').first().waitFor({ timeout: 30000 });
   await page.getByText('C1145').first().waitFor({ timeout: 30000 });
   await page.waitForTimeout(1500);
   await shot(page, '04-job-overview-scanned');
   const clearDisabled = await page.getByRole('button', { name: 'Clear codes' }).isDisabled();
   log('scan done; Clear codes disabled on Community =', clearDisabled);
-  const jobUrl = page.url().split('?')[0]; const jobPath = new URL(jobUrl).pathname;
+  const jobUrl = page.url().split('/scan')[0]; const jobPath = new URL(jobUrl).pathname;
   await nav(page, jobPath + '/copilot');
   await page.getByRole('button', { name: 'Diagnose' }).click();
   await page.getByText(/confidence/).first().waitFor({ timeout: 20000 });

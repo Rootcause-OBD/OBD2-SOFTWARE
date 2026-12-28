@@ -12,20 +12,16 @@ export type ObdOutcome<T> =
   | { status: "not_supported" }
   | { status: "failed"; reason: string };
 
-/** Functional OBD (ISO 15765-4 0x7DF). J1850/K-line ELM has no 0x7E0 header. */
-export const ENGINE_TX = 0x7df;
-export const ENGINE_RX = 0x7e8;
-
 function hexClean(hex: string): string {
   return hex.replace(/[^0-9a-fA-F]/g, "");
 }
 
 async function obdBytes(diag: DiagFn, payloadHex: string, bus: Bus, timeoutMs = 25_000): Promise<ObdOutcome<number[]>> {
-  const engine = emissionsAddress(bus);
-  const address = engine.tx > 0x7ff ? engine : { tx: ENGINE_TX, rx: ENGINE_RX };
   try {
     const res = await diag({
-      ...address,
+      // The engine's own id, not the functional 0x7DF: a reply longer than one CAN
+      // frame (a VIN) needs flow control, which ECUs accept only on their own id.
+      ...emissionsAddress(bus),
       protocol: "OBD",
       payloadHex,
       timeoutMs,
