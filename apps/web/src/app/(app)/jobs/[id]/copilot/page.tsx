@@ -183,7 +183,7 @@ export default function CopilotPage() {
                       <ol className="mt-2 list-decimal space-y-1 pl-5 text-sm text-muted">
                         {c.guided_steps.map((s, j) => (
                           <li key={j}>
-                            <span className="font-semibold text-text">{s.step}</span>: {s.action}
+                            <span className="font-semibold text-text">{s.step.replace(/^\d+\.\s*/, "")}</span>: {s.action}
                             {s.safety_tier ? <Badge tone={safetyTierLabel(s.safety_tier).tone}>{safetyTierLabel(s.safety_tier).label}</Badge> : null}
                           </li>
                         ))}

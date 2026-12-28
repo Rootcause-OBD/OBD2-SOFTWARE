@@ -25,10 +25,11 @@ export default async function RootLayout({ children }: Readonly<{ children: Reac
   const nonce = (await headers()).get("x-nonce") ?? undefined;
   return (
     <html lang="en-AU" suppressHydrationWarning>
-      <head>
-        <script nonce={nonce} suppressHydrationWarning dangerouslySetInnerHTML={{ __html: THEME_BOOT_SCRIPT }} />
-      </head>
+      {/* No <head> element here: if React pauses inside one while hydrating, it can resume
+          <body> at the wrong node and redraw the page (error #418). First in <body>, the
+          theme script still runs before anything is painted. */}
       <body className="antialiased">
+        <script nonce={nonce} suppressHydrationWarning dangerouslySetInnerHTML={{ __html: THEME_BOOT_SCRIPT }} />
         <AuthProvider>{children}</AuthProvider>
       </body>
     </html>

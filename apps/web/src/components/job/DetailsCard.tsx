@@ -1,34 +1,58 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Banner, Button, Card, Field, TextArea } from "@/components/ui";
 import { useJob } from "@/context/job";
+import type { Job } from "@/lib/api";
+
+type DetailsForm = Record<
+  "vehicle_label" | "odometer" | "customer_ref" | "complaint" | "vehicle_make" | "vehicle_model" | "model_year",
+  string
+>;
+
+const EMPTY: DetailsForm = {
+  vehicle_label: "",
+  odometer: "",
+  customer_ref: "",
+  complaint: "",
+  vehicle_make: "",
+  vehicle_model: "",
+  model_year: "",
+};
+
+function fromJob(job: Job): DetailsForm {
+  return {
+    vehicle_label: job.vehicle_label ?? "",
+    odometer: job.odometer_km?.toString() ?? "",
+    customer_ref: job.customer_ref ?? "",
+    complaint: job.complaint ?? "",
+    vehicle_make: job.vehicle_make ?? "",
+    vehicle_model: job.vehicle_model ?? "",
+    model_year: job.model_year?.toString() ?? "",
+  };
+}
+
+/** `next`, except for the fields where `form` no longer holds `base` (typed since). */
+function keepEdits(form: DetailsForm, base: DetailsForm, next: DetailsForm): DetailsForm {
+  const out = { ...next };
+  for (const k of Object.keys(out) as (keyof DetailsForm)[]) if (form[k] !== base[k]) out[k] = form[k];
+  return out;
+}
 
 export function DetailsCard() {
   const { job, update } = useJob();
-  const [form, setForm] = useState({
-    vehicle_label: "",
-    odometer: "",
-    customer_ref: "",
-    complaint: "",
-    vehicle_make: "",
-    vehicle_model: "",
-    model_year: "",
-  });
+  const [form, setForm] = useState<DetailsForm>(EMPTY);
+  const saved = useRef<DetailsForm>(EMPTY);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ tone: "ok" | "danger"; text: string } | null>(null);
 
+  // The job also changes when a scan or diagnosis saves to it: keep what's being typed.
   useEffect(() => {
     if (!job) return;
-    setForm({
-      vehicle_label: job.vehicle_label ?? "",
-      odometer: job.odometer_km?.toString() ?? "",
-      customer_ref: job.customer_ref ?? "",
-      complaint: job.complaint ?? "",
-      vehicle_make: job.vehicle_make ?? "",
-      vehicle_model: job.vehicle_model ?? "",
-      model_year: job.model_year?.toString() ?? "",
-    });
+    const base = saved.current;
+    const next = fromJob(job);
+    saved.current = next;
+    setForm((f) => keepEdits(f, base, next));
   }, [job]);
 
   if (!job) return null;
@@ -37,14 +61,8 @@ export function DetailsCard() {
   const thisYear = new Date().getFullYear();
   const year = form.model_year ? Number(form.model_year) : null;
   const yearOk = year === null || (year >= 1980 && year <= thisYear + 1);
-  const dirty =
-    form.vehicle_label !== (job.vehicle_label ?? "") ||
-    form.odometer !== (job.odometer_km?.toString() ?? "") ||
-    form.customer_ref !== (job.customer_ref ?? "") ||
-    form.complaint !== (job.complaint ?? "") ||
-    form.vehicle_make !== (job.vehicle_make ?? "") ||
-    form.vehicle_model !== (job.vehicle_model ?? "") ||
-    form.model_year !== (job.model_year?.toString() ?? "");
+  const stored = fromJob(job);
+  const dirty = (Object.keys(stored) as (keyof DetailsForm)[]).some((k) => form[k] !== stored[k]);
 
   return (
     <Card title="Vehicle & customer">
@@ -55,7 +73,8 @@ export function DetailsCard() {
           setBusy(true);
           setMsg(null);
           try {
-            await update({
+            const sent = form;
+            const updated = await update({
               vehicle_label: form.vehicle_label.trim() || null,
               odometer_km: form.odometer ? Number(form.odometer) : null,
               customer_ref: form.customer_ref.trim() || null,
@@ -64,6 +83,8 @@ export function DetailsCard() {
               vehicle_model: form.vehicle_model.trim() || null,
               model_year: year,
             });
+            // Show the values as stored (trimmed), so the form stops counting as changed.
+            setForm((f) => keepEdits(f, sent, fromJob(updated)));
             setMsg({ tone: "ok", text: "Saved." });
           } catch (err) {
             setMsg({ tone: "danger", text: err instanceof Error ? err.message : "Couldn't save." });

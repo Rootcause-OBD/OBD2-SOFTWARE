@@ -472,6 +472,50 @@ async fn can_re_pro_is_required_for_raw_can_frames() {
     );
 }
 
+/// Keeping the socket open past the lease's end doesn't keep the paid features.
+#[tokio::test]
+async fn lease_that_ends_mid_session_stops_unlocking_new_connections() {
+    let now = unix_now();
+    let d = start(|cfg, cloud| {
+        cfg.lease_token = Some(jws::sign(
+            &json!({
+                "aud": "edge-daemon",
+                "tenant_id": "t-1",
+                "tier": "PRO",
+                "features": ["UDS_ACTIVE"],
+                "nbf": now - 3_600,
+                // Three seconds of the clock-skew allowance left.
+                "exp": now - edge_daemon::auth::lease::SKEW_SECS + 3
+            }),
+            "cloud-test",
+            cloud,
+        ));
+    })
+    .await;
+    let mut ws = paired(&d).await;
+    let connect = |id: &str| {
+        json!({"type": "ConnectRequest", "request_id": id, "adapter_id": "virtual-generic-uds",
+               "protocol": "AUTO", "baud_rate": null, "safety_mode": "ACTIVE_CONFIRMED"})
+    };
+    send(&mut ws, &connect("c1")).await;
+    assert_eq!(reply(&mut ws, "c1").await["state"], "CONNECTED");
+    send(
+        &mut ws,
+        &json!({"type": "DisconnectRequest", "request_id": "d1", "adapter_id": "virtual-generic-uds"}),
+    )
+    .await;
+    reply(&mut ws, "d1").await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    send(&mut ws, &connect("c2")).await;
+    assert_eq!(reply(&mut ws, "c2").await["code"], "LEASE_REQUIRED");
+    send(
+        &mut ws,
+        &json!({"type": "LeaseStatusRequest", "request_id": "l1"}),
+    )
+    .await;
+    assert_eq!(reply(&mut ws, "l1").await["lease_tier"], "COMMUNITY");
+}
+
 /// A lease bound to another device, or an old lease generation, is COMMUNITY.
 #[tokio::test]
 async fn device_mismatch_and_revoked_generation_deny_paid_features() {

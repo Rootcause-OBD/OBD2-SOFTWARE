@@ -76,9 +76,17 @@ export function hasLiveSubscription(state: { has_stripe_customer: boolean; billi
   return state.has_stripe_customer && !!state.billing_status && !ENDED_SUBSCRIPTION_STATUSES.has(state.billing_status);
 }
 
-/** The Workshop trial is for workspaces whose stored plan is Community and that haven't used it. */
-export function canStartTrial(state: { trial_used: boolean; stored_tier: PlanTier }): boolean {
-  return !state.trial_used && state.stored_tier === "COMMUNITY";
+/**
+ * The Workshop trial is for workspaces whose stored plan is Community, that haven't used it,
+ * and that have no live subscription (an overdue one still counts: the API refuses a second).
+ */
+export function canStartTrial(state: {
+  trial_used: boolean;
+  stored_tier: PlanTier;
+  has_stripe_customer: boolean;
+  billing_status: string | null;
+}): boolean {
+  return !state.trial_used && state.stored_tier === "COMMUNITY" && !hasLiveSubscription(state);
 }
 
 /** How often the app re-checks the daemon's lease, and the gap between automatic renewals. */

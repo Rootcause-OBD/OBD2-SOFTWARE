@@ -78,11 +78,20 @@ export default function LivePage() {
     }
   }, [job, token, edge.snapshot.hello]);
 
+  // Keeps going after Stop while a failed save still has readings to send.
+  const retrying = recordError !== null;
   useEffect(() => {
-    if (!recording) return;
+    if (!recording && !retrying) return;
     const t = setInterval(() => void flush(), FLUSH_MS);
     return () => clearInterval(t);
-  }, [recording, flush]);
+  }, [recording, retrying, flush]);
+
+  // Leaving the tab ends the recording: send the last few seconds first.
+  const flushRef = useRef(flush);
+  useEffect(() => {
+    flushRef.current = flush;
+  }, [flush]);
+  useEffect(() => () => void flushRef.current(), []);
 
   useEffect(() => {
     if (recording && !connected) {
