@@ -25,6 +25,8 @@ try {
   await connectAdapter(page, 'virtual-ford-falcon-ba', { active: false });
   await nav(page, '/jobs/new');
   await page.waitForFunction(() => [...document.querySelectorAll('input')].some((i) => i.value === '6FPAAAJGSW8B12345'), null, { timeout: 15000 });
+  // The schematic is tagged with the Falcon profile, so confirm the vehicle to use it.
+  await page.getByRole('checkbox', { name: /I confirmed this vehicle/ }).check({ timeout: 15000 });
   await page.getByRole('button', { name: /Start job/ }).click();
   await page.waitForURL(/\/jobs\/[0-9a-f-]+/, { timeout: 20000 });
   const jobPath = new URL(page.url()).pathname;
