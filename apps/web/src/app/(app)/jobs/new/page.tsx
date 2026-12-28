@@ -40,21 +40,26 @@ export default function NewJobPage() {
   const [error, setError] = useState<string | null>(null);
   const [existing, setExisting] = useState<Job | null>(null);
   const autoRead = useRef<string | null>(null);
-  const vinLookup = useRef(0);
+  const autoLabel = useRef(""); // the vehicle name we filled in, replaced when another vehicle is read
+
+  const latestDecode = useRef(0); // a slow lookup must not replace a newer VIN's vehicle
 
   const decode = useCallback(
     async (v: string) => {
-      const lookup = ++vinLookup.current;
+      const request = ++latestDecode.current;
       setDecodeError(null);
       setPlatform(null);
       setUseReferenceProfile(false);
       try {
         const p = await api<VehiclePlatform>("/api/v1/vehicles/decode", { body: { vin: v }, token });
-        if (lookup !== vinLookup.current) return;
+        if (request !== latestDecode.current) return;
         setPlatform(p);
-        setLabel((cur) => cur || (p.matched ? `${p.make} ${p.model}` : ""));
+        const next = p.matched ? `${p.make} ${p.model}` : "";
+        const previous = autoLabel.current;
+        autoLabel.current = next;
+        setLabel((cur) => (!cur || cur === previous ? next : cur));
       } catch (e) {
-        if (lookup !== vinLookup.current) return;
+        if (request !== latestDecode.current) return;
         setPlatform(null);
         setDecodeError(e instanceof Error ? e.message : "Couldn't decode the VIN.");
       }
@@ -212,10 +217,10 @@ export default function NewJobPage() {
               maxLength={17}
               onChange={(e) => {
                 const v = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "");
-                vinLookup.current += 1;
                 setVin(v);
                 setVinSource("typed");
                 setPlatform(null);
+                latestDecode.current += 1;
                 setDecodeError(null);
                 if (VIN_RE.test(v)) void decode(v);
               }}

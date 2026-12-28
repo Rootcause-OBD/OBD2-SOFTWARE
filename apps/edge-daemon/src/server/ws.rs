@@ -1713,6 +1713,22 @@ impl Session {
         .into()
     }
 
+    /// A session left open must not outlive its plan: the lease is checked again
+    /// at each vehicle connection. Never while a vehicle is connected, so a
+    /// procedure under way isn't cut off half-done.
+    fn drop_expired_lease(&mut self) {
+        let expired = self
+            .lease
+            .expires_at
+            .is_some_and(|exp| unix_now() > exp + lease::SKEW_SECS);
+        if expired {
+            tracing::warn!("lease expired; running at COMMUNITY tier");
+            self.lease = Lease::community();
+            self.interlock
+                .set_entitlement(self.lease.tier, self.lease.features.clone());
+        }
+    }
+
     async fn connect(&mut self, r: m::ConnectRequest) -> EdgeMessage {
         let rid = Some(r.request_id.clone());
         if self.conn.is_some() {
@@ -1722,6 +1738,7 @@ impl Session {
                 "already connected; send DisconnectRequest first",
             );
         }
+        self.drop_expired_lease();
         if r.safety_mode == SafetyMode::ActiveConfirmed && !self.lease.has(Feature::UdsActive) {
             return err(
                 rid,

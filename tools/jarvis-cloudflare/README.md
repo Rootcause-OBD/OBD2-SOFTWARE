@@ -2,9 +2,16 @@
 
 This directory is the reconciled build source for the RootCause Worker and its
 execution runner. `deployed/` is an immutable historical export of v3.8.2, not
-a deploy target. Do not deploy an older source tree over production. This review
-branch is not a production release. Run the read-only reconciliation CI gate
-and verify staging before considering release. The Worker remains owner-authenticated;
+a deploy target. Production HQ currently serves the Linux workspace UI and
+`LINUX_TERMINAL` binding from this tree (see `LINUX-WORKSPACE.md`). Do not
+deploy a `main` tree that lacks that binding over production. After this
+source is on `main`, deploy only through
+`.github/workflows/deploy-jarvis-rootcause.yml`. That workflow packs
+`assets.mjs` from `ui/` before Wrangler deploy and fails if the packed module
+drifted. Confirm live `/app.js`, `/style.css` and `/preview.js` match `ui/` with
+`scripts/check-live-assets.sh`. `/health` still reports `3.8.2` and is not a
+release signal. Run the read-only reconciliation CI gate and verify staging
+before considering release. The Worker remains owner-authenticated;
 anonymous visitors cannot queue jobs, change permissions or use stored connections.
 
 ## What Jarvis can do

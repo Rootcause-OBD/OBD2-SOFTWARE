@@ -84,7 +84,12 @@ maps tenants by `stripe_customer_id` / `stripe_subscription_id` (with
 `client_reference_id` as the first-time bind) and maps plan changes from
 price IDs, not from event metadata. Failed applies return a non-2xx status so
 Stripe retries. `invoice.payment_failed` moves the tenant to `past_due` with a
-grace period, then degrades to Community and increments `lease_version`.
+grace period, then degrades to Community and increments `lease_version`. The
+grace period runs from the first failure; Stripe's payment retries don't extend
+it. Stripe doesn't send events in order, so staleness is judged per
+subscription. An `incomplete` subscription (first payment not made) unlocks
+nothing. When the current subscription ends while another one still pays, the
+tenant moves to the paid one instead of Community.
 
 Paid-feature diagnostic leases last 12 hours (Community stays 72 h) and carry
 `lease_ver` and optional `rcid`. The daemon compares `rcid` to `EDGE_DEVICE_ID`
