@@ -3,22 +3,24 @@
 - Every tenant-owned table has ENABLE + FORCE ROW LEVEL SECURITY and a policy
   on ``app_current_tenant()``, which reads ``app.current_tenant_id``. An unset
   or empty setting is NULL, so nothing matches: access fails closed.
-  Exception: the compressed ``telemetry_samples`` hypertable (TimescaleDB
-  cannot compress a table with row security). The app role has no privileges
-  on it and uses the tenant-filtered ``telemetry`` view instead.
+  Exception: ``telemetry_samples``. The app role has no privileges on it and
+  uses the tenant-filtered ``telemetry`` view instead. Migration 018 replaces
+  both with one partitioned table under RLS.
 - The API connects as ``diag_app`` (A-ENG-5): not the owner, not a superuser,
   no BYPASSRLS, and append-only on audit and telemetry tables. The tenant is
   set per transaction with ``set_config(..., true)`` (``SET LOCAL``).
-- ``telemetry_samples`` is a TimescaleDB hypertable, compressed after 7 days;
-  ``prune_telemetry_by_tier`` deletes samples older than the tenant's tier
-  retention, daily (A-ENG-9).
+- ``prune_telemetry_by_tier`` deletes samples older than the tenant's tier
+  retention (A-ENG-9).
+- This migration first created a TimescaleDB hypertable. Amazon RDS doesn't
+  offer TimescaleDB, so it was edited (before any production database existed)
+  to need only plain Postgres and pgvector. 018 converts databases made earlier.
 - ``audit_log`` receives the edge daemon's gated-command audit, one row per
   attempt, idempotent on (tenant, edge session, sequence) (A-CEO-4).
 - ``resolved_cases`` is the anonymized, shared case corpus (no tenant link
   after anonymization, Task 2.2): readable by every tenant, insert-only.
 
-The owner role runs migrations and maintenance jobs. It must be a superuser
-or have BYPASSRLS (the dev ``diag`` role is a superuser); the app role never.
+The owner role runs migrations and maintenance jobs. From 018 on it needs
+neither superuser nor BYPASSRLS; the app role never has them.
 
 Revision ID: 001
 Revises:
@@ -64,7 +66,6 @@ def _quote_literal(value: str) -> str:
 
 
 def upgrade() -> None:
-    op.execute("CREATE EXTENSION IF NOT EXISTS timescaledb")
     op.execute("CREATE EXTENSION IF NOT EXISTS vector")
 
     op.execute("CREATE TYPE membership_role AS ENUM ('OWNER', 'LEAD_TECH', 'TECH')")
@@ -215,22 +216,10 @@ def upgrade() -> None:
     values = ", ".join(f"('{tier}', {days})" for tier, days in RETENTION_DAYS.items())
     op.execute(f"INSERT INTO tier_retention (tier, telemetry_days) VALUES {values}")
 
-    # Telemetry hypertable, compressed after 7 days (A-ENG-9).
-    op.execute("SELECT create_hypertable('telemetry_samples', by_range('time', INTERVAL '1 day'))")
     op.execute(
         "CREATE INDEX telemetry_samples_session "
         "ON telemetry_samples (tenant_id, session_id, time DESC)"
     )
-    op.execute(
-        """
-        ALTER TABLE telemetry_samples SET (
-            timescaledb.compress,
-            timescaledb.compress_segmentby = 'tenant_id, session_id',
-            timescaledb.compress_orderby = 'time DESC'
-        )
-        """
-    )
-    op.execute("SELECT add_compression_policy('telemetry_samples', INTERVAL '7 days')")
 
     # Retention by tier, run daily by the owner (who bypasses RLS).
     op.execute(
@@ -248,17 +237,13 @@ def upgrade() -> None:
         $$
         """
     )
-    op.execute("SELECT add_job('prune_telemetry_by_tier', INTERVAL '1 day')")
 
     # Row-level security.
     for table in TENANT_TABLES:
         _tenant_rls(table)
 
-    # TimescaleDB cannot compress a table with row security (either order), and
-    # A-ENG-9 needs compression. So the app role gets no privileges on the
-    # hypertable and works through a tenant-filtered view instead: the
-    # security barrier stops leaky predicates, and CHECK OPTION rejects inserts
-    # for any other tenant. Isolation equals RLS; the tests prove it.
+    # The app role reaches telemetry only through this view: the security barrier
+    # stops leaky predicates, and CHECK OPTION rejects inserts for other tenants.
     op.execute(
         """
         CREATE VIEW telemetry WITH (security_barrier = true) AS
@@ -324,10 +309,6 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.execute(
-        "SELECT delete_job(job_id) FROM timescaledb_information.jobs "
-        "WHERE proc_name = 'prune_telemetry_by_tier'"
-    )
     op.execute("DROP PROCEDURE IF EXISTS prune_telemetry_by_tier(integer, jsonb)")
     op.execute(f"REVOKE ALL ON ALL TABLES IN SCHEMA public FROM {APP_ROLE}")
     op.execute(f"REVOKE ALL ON SCHEMA public FROM {APP_ROLE}")

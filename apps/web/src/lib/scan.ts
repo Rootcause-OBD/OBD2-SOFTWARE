@@ -4,7 +4,7 @@
 
 import { parseObdDtcs, parseUdsDtcs, bytesOf, dtcText, nrcText, parseRegistryId, type ReadDtc } from "@obd2/core/diag";
 import { EdgeRequestError } from "@/lib/edge-client";
-import type { DiagCommandResponse, DiagProtocol } from "@/types/edge-protocol";
+import type { BusProtocol, DiagCommandResponse, DiagProtocol } from "@/types/edge-protocol";
 import type { VehicleModule } from "@/lib/api";
 
 export type ScanProtocol = "UDS" | "KWP2000";
@@ -36,6 +36,8 @@ export interface ModuleResult {
   outcome: ModuleOutcome;
   dtcs: ScanDtc[];
   message: string;
+  /** Some requested code reads failed, or could not be verified. */
+  partial?: boolean;
 }
 
 export type DiagFn = (req: {
@@ -45,6 +47,22 @@ export type DiagFn = (req: {
   payloadHex: string;
   timeoutMs?: number;
 }) => Promise<DiagCommandResponse>;
+
+/**
+ * Standard emissions endpoint for the connection, independent of VIN or make.
+ * On AUTO the daemon reports the protocol it found; if it found none, 11-bit is tried.
+ */
+export function emissionsAddress(protocol: BusProtocol | null | undefined): { tx: number; rx: number } {
+  return protocol === "ISO15765_29_500" || protocol === "ISO15765_29_250"
+    ? { tx: 0x18da10f1, rx: 0x18daf110 }
+    : { tx: 0x7e0, rx: 0x7e8 };
+}
+
+/**
+ * Buses where OBD code replies carry no count byte, so a vehicle with no codes
+ * may answer with the service byte alone. On CAN the count byte is mandatory.
+ */
+const UNCOUNTED_BUSES = new Set<BusProtocol>(["ISO9141_2", "ISO14230_5BAUD", "ISO14230_FAST", "J1850_PWM", "J1850_VPW"]);
 
 const ENGINE: ScanTarget = { module: "ENGINE", tx: 0x7e0, rx: 0x7e8, protocol: "UDS", obd: true };
 
@@ -109,8 +127,10 @@ export function parseKwpDtcs(responseHex: string): ReadDtc[] {
 
 async function ask(diag: DiagFn, t: ScanTarget, protocol: DiagProtocol, payloadHex: string) {
   try {
-    const tx = protocol === "OBD" ? 0x7df : t.tx;
-    const rx = protocol === "OBD" ? 0x7e8 : t.rx;
+    // 11-bit OBD goes to the functional id (J1850 and K-line adapters accept only that); 29-bit keeps the engine's own.
+    const functional = protocol === "OBD" && t.tx <= 0x7ff;
+    const tx = functional ? 0x7df : t.tx;
+    const rx = functional ? 0x7e8 : t.rx;
     const res = await diag({
       tx,
       rx,
@@ -124,11 +144,15 @@ async function ask(diag: DiagFn, t: ScanTarget, protocol: DiagProtocol, payloadH
   }
 }
 
-export async function scanModule(diag: DiagFn, t: ScanTarget): Promise<ModuleResult> {
+/** `bus` is the connection's protocol; unknown or automatic is held to the CAN reply format. */
+export async function scanModule(diag: DiagFn, t: ScanTarget, bus?: BusProtocol | null): Promise<ModuleResult> {
+  const minObdLength = bus && UNCOUNTED_BUSES.has(bus) ? 1 : 2;
   const dtcs: ScanDtc[] = [];
   const notes: string[] = [];
   let answered = false;
   let refused = false;
+  let validReplies = 0;
+  let incomplete = false;
   let failure: string | null = null;
 
   const record = (list: ReadDtc[], source: string) => {
@@ -145,6 +169,7 @@ export async function scanModule(diag: DiagFn, t: ScanTarget): Promise<ModuleRes
   for (const [protocol, payload, source] of steps) {
     const { res, err } = await ask(diag, t, protocol, payload);
     if (err) {
+      incomplete = true;
       if (err instanceof EdgeRequestError && (err.code === "TIMEOUT" || err.code === "CLIENT_TIMEOUT")) {
         notes.push(`${source}: no response`);
         continue;
@@ -161,11 +186,33 @@ export async function scanModule(diag: DiagFn, t: ScanTarget): Promise<ModuleRes
         notes.push(`${source}: not supported, asked with KWP2000 instead.`);
         continue;
       }
+      // Permanent codes arrived around 2010. An older engine that says it has no
+      // such service has completed the check: there is nothing more to read.
+      if (payload === "0A" && (res!.nrc?.code === 0x11 || res!.nrc?.code === 0x12)) {
+        notes.push(`${source}: not supported by this vehicle.`);
+        continue;
+      }
       refused = true;
+      incomplete = true;
       notes.push(`${source}: ${nrcText(res!.nrc?.code ?? 0x10, res!.nrc?.name)}`);
       continue;
     }
     const hex = res!.response_hex;
+    const body = bytesOf(hex);
+    const wellFormed = /^(?:[0-9a-f]{2})+$/i.test(hex) && (
+      protocol === "OBD" ? body.length >= minObdLength && body[0] === Number.parseInt(payload, 16) + 0x40 &&
+        ((body.length - 1) % 2 === 0 || body[1] === (body.length - 2) / 2) :
+      protocol === "UDS" ? body[0] === 0x59 && body[1] === 0x02 &&
+        body.length >= 3 && (body.length - 3) % 4 === 0 :
+      body[0] === 0x58 && body.length >= 2 && (body.length - 2) % 3 === 0 &&
+        body[1] === (body.length - 2) / 3
+    );
+    if (!wellFormed) {
+      incomplete = true;
+      notes.push(`${source}: unreadable reply`);
+      continue;
+    }
+    validReplies += 1;
     if (payload === "03") record(parseObdDtcs(0x03, hex), source);
     else if (payload === "07") record(parseObdDtcs(0x07, hex), source);
     else if (payload === "0A") record(parseObdDtcs(0x0a, hex), source);
@@ -174,17 +221,43 @@ export async function scanModule(diag: DiagFn, t: ScanTarget): Promise<ModuleRes
   }
 
   if (failure && !answered) return { target: t, outcome: "error", dtcs, message: failure };
-  if (!answered) {
-    return { target: t, outcome: "no_response", dtcs: [], message: notes.join(" ") || "The module didn't respond." };
+  if (!answered && notes.length) {
+    return { target: t, outcome: "no_response", dtcs: [], message: notes.join(" ") };
   }
   const merged = mergeDtcs(dtcs);
   if (merged.length > 0) {
-    return { target: t, outcome: "codes", dtcs: merged, message: `${merged.length} code${merged.length === 1 ? "" : "s"}` };
+    return {
+      target: t, outcome: "codes", dtcs: merged, partial: incomplete,
+      message: incomplete ? "Some code reads did not complete. Previous codes were kept." : `${merged.length} code${merged.length === 1 ? "" : "s"}`,
+    };
   }
-  if (refused && !dtcs.length && notes.length === steps.length) {
+  if (refused && validReplies === 0) {
     return { target: t, outcome: "refused", dtcs: [], message: notes.join(" ") };
   }
-  return { target: t, outcome: "clear", dtcs: [], message: failure ?? "No codes stored." };
+  if (incomplete || !validReplies) {
+    return {
+      target: t, outcome: "error", dtcs: [], partial: true,
+      message: failure ?? (notes.join(" ") || "No valid code reads completed."),
+    };
+  }
+  return { target: t, outcome: "clear", dtcs: [], message: "No codes reported by the completed checks." };
+}
+
+/** Nothing in the vehicle replied (as opposed to replying with an incomplete read). */
+export function nothingAnswered(results: ModuleResult[]): boolean {
+  return results
+    .filter((r) => r.outcome !== "other_network")
+    .every((r) => r.outcome === "no_response" || (r.outcome === "error" && !r.partial));
+}
+
+/**
+ * A rescan proves a clear only if every module was read completely and none
+ * reports a current code. Silence or a failed read proves nothing.
+ */
+export function clearConfirmed(rescan: ModuleResult[]): boolean {
+  return rescan.length > 0 && rescan.every(
+    (r) => r.outcome === "clear" || (r.outcome === "codes" && !r.partial && r.dtcs.every((d) => d.status === "history")),
+  );
 }
 
 const STATUS_RANK: Record<string, number> = { confirmed: 0, stored: 1, permanent: 2, pending: 3, history: 4 };
@@ -233,7 +306,7 @@ export interface RecordedDtc {
  */
 export function mergeJobDtcs(previous: RecordedDtc[], results: ModuleResult[], fresh: RecordedDtc[]): RecordedDtc[] {
   const answered = new Set(
-    results.filter((r) => r.outcome === "codes" || r.outcome === "clear").map((r) => r.target.module),
+    results.filter((r) => !r.partial && (r.outcome === "codes" || r.outcome === "clear")).map((r) => r.target.module),
   );
   const key = (d: { code: string; module: string }) => `${d.module}|${d.code}`;
   const now = new Set(fresh.map(key));

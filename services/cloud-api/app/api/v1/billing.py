@@ -17,6 +17,7 @@ from app.db.session import tenant_session
 from app.observability.metrics import count
 from app.services.billing import (
     ACTIONABLE_EVENTS,
+    ENDED_SUBSCRIPTION_STATUSES,
     TRIAL_DAYS,
     BillingApplyError,
     apply_stripe_event,
@@ -34,9 +35,6 @@ from app.services.permissions import Permission, require
 
 router = APIRouter(prefix="/api/v1/billing", tags=["billing"])
 log = logging.getLogger(__name__)
-
-# Subscription statuses after which a new Checkout is fine; anything else still bills.
-ENDED_SUBSCRIPTION_STATUSES = frozenset({"none", "canceled", "incomplete_expired", "unpaid"})
 
 # Re-exported so existing imports (`from app.api.v1.billing import charge_ai_quota`) keep working.
 __all__ = [
@@ -183,8 +181,8 @@ def create_checkout_session(req: CheckoutRequest, principal: RequirePrincipal) -
                     detail={
                         "code": "subscription_exists",
                         "message": (
-                            "This workspace already has a subscription. Change plan, "
-                            "interval or the IMMO add-on in Manage billing."
+                            "This workspace already has a subscription. Change plan "
+                            "or interval in Manage billing."
                         ),
                     },
                 )

@@ -76,6 +76,15 @@ e2e:
     cargo build -p edge-daemon --locked
     cd apps/web && pnpm build && pnpm e2e --trace off
 
+# Browser scripts against the real API, web app and daemon together (needs Docker;
+# uses its own throwaway database). First run: npx playwright install chromium
+e2e-real:
+    cargo build -p edge-daemon --locked
+    cd services/cloud-api && uv sync --frozen
+    cd apps/web && pnpm build
+    cd tools/e2e-real-daemon && npm install --no-package-lock --no-audit --no-fund
+    scripts/e2e-real-daemon.sh
+
 # Lint and format checks across all languages, plus generated-code drift
 lint: codegen-check
     node scripts/check-web-deps.mjs

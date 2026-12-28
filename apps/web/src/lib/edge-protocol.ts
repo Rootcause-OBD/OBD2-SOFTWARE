@@ -5,6 +5,7 @@
 // policy (Rule 3), error hints (A-DX-4) and version compatibility (A-ENG-3),
 // mirroring apps/edge-daemon/src/protocol/mod.rs.
 
+import "@/lib/zod-jitless"; // must stay first
 import policyJson from "@obd2/schemas/safety_policy.json";
 import hintsJson from "@obd2/schemas/error_hints.json";
 import {

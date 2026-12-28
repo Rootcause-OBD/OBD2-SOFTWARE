@@ -79,12 +79,12 @@ use crate::{
     protocol::{
         self,
         messages::{
-            self as m, AdapterKind, AdapterState, BusProtocol, EdgeMessage, ErrorCode, Feature,
-            RequestId, SafetyMode,
+            self as m, AdapterKind, AdapterState, BusProtocol, DiagProtocol, EdgeMessage,
+            ErrorCode, Feature, RequestId, SafetyMode,
         },
     },
     protocols::{
-        addressing::CanAddressing,
+        addressing::{CanAddressing, OBD_ENGINE_RX, OBD_FUNCTIONAL},
         isotp::{IsoTpConfig, IsoTpLink},
         nrc_name,
         obd::{decode_pid, Obd},
@@ -884,6 +884,7 @@ fn authenticate(
         user,
         tenant,
         lan_device: device.map(|d| d.id.clone()),
+        reports_protocol: protocol::version_at_least(hello.protocol_version.as_str(), 1, 3),
     };
     Ok((session, hello_resp.into()))
 }
@@ -1191,6 +1192,8 @@ struct Session {
     tenant: Option<String>,
     /// The paired phone, for connections over the network.
     lan_device: Option<String>,
+    /// The client knows `AdapterStatus.protocol` (1.3.0): older apps reject unknown fields.
+    reports_protocol: bool,
 }
 
 /// A diagnostic channel on its own port of the virtual or shared physical bus.
@@ -1227,6 +1230,58 @@ async fn open_channel_unlocked(
     }
 }
 
+/// The id width a raw CAN adapter's vehicle answers on: a read-only OBD 01 00
+/// on 11-bit ids, then on 29-bit ids. `None` when nothing answers (ignition off,
+/// or no emissions diagnostics on this bus).
+async fn detect_id_width(
+    bus: &BusHandle,
+    bitrate: u32,
+    interlock: &Arc<SafetyInterlock>,
+    lock: &Arc<tokio::sync::Mutex<()>>,
+) -> Option<bool> {
+    // Twice: the first request can be lost while a gateway wakes up.
+    for extended in [false, true, false, true] {
+        let addr = CanAddressing::obd_engine(extended);
+        let Ok(mut ch) = open_channel(
+            bus.clone(),
+            bitrate,
+            addr,
+            Arc::clone(interlock),
+            Arc::clone(lock),
+        )
+        .await
+        else {
+            continue;
+        };
+        let probe = DiagRequest {
+            protocol: DiagProtocol::Obd,
+            payload: &[0x01, 0x00],
+            safety_token: None,
+        };
+        if ch.request(probe).await.is_ok() {
+            return Some(extended);
+        }
+    }
+    None
+}
+
+fn is_29_bit(protocol: BusProtocol) -> bool {
+    matches!(
+        protocol,
+        BusProtocol::Iso1576529500 | BusProtocol::Iso1576529250
+    )
+}
+
+fn can_protocol(bitrate: u32, extended: bool) -> Option<BusProtocol> {
+    Some(match (bitrate, extended) {
+        (500_000, false) => BusProtocol::Iso1576511500,
+        (500_000, true) => BusProtocol::Iso1576529500,
+        (250_000, false) => BusProtocol::Iso1576511250,
+        (250_000, true) => BusProtocol::Iso1576529250,
+        _ => return None,
+    })
+}
+
 fn stn_protocol_for(protocol: BusProtocol) -> StnProtocol {
     match protocol {
         BusProtocol::Auto => StnProtocol::Auto,
@@ -1240,6 +1295,23 @@ fn stn_protocol_for(protocol: BusProtocol) -> StnProtocol {
         BusProtocol::Iso14230Fast => StnProtocol::KwpFast,
         BusProtocol::J1850Pwm => StnProtocol::J1850Pwm,
         BusProtocol::J1850Vpw => StnProtocol::J1850Vpw,
+    }
+}
+
+/// The wire name of a protocol the chip's search found.
+fn bus_protocol_for(protocol: StnProtocol) -> BusProtocol {
+    match protocol {
+        StnProtocol::Auto => BusProtocol::Auto,
+        StnProtocol::Can11_500 => BusProtocol::Iso1576511500,
+        StnProtocol::Can29_500 => BusProtocol::Iso1576529500,
+        StnProtocol::Can11_250 => BusProtocol::Iso1576511250,
+        StnProtocol::Can29_250 => BusProtocol::Iso1576529250,
+        StnProtocol::MsCan125 => BusProtocol::MsCan125,
+        StnProtocol::Iso9141 => BusProtocol::Iso91412,
+        StnProtocol::Kwp5Baud => BusProtocol::Iso142305baud,
+        StnProtocol::KwpFast => BusProtocol::Iso14230Fast,
+        StnProtocol::J1850Pwm => BusProtocol::J1850Pwm,
+        StnProtocol::J1850Vpw => BusProtocol::J1850Vpw,
     }
 }
 
@@ -1652,11 +1724,28 @@ impl Session {
                 .try_into()
                 .expect("adapter id was validated on input"),
             battery_v,
+            protocol: None,
             request_id,
             state,
             type_: m::AdapterStatusType::AdapterStatus,
         }
         .into()
+    }
+
+    /// A session left open must not outlive its plan: the lease is checked again
+    /// at each vehicle connection. Never while a vehicle is connected, so a
+    /// procedure under way isn't cut off half-done.
+    fn drop_expired_lease(&mut self) {
+        let expired = self
+            .lease
+            .expires_at
+            .is_some_and(|exp| unix_now() > exp + lease::SKEW_SECS);
+        if expired {
+            tracing::warn!("lease expired; running at COMMUNITY tier");
+            self.lease = Lease::community();
+            self.interlock
+                .set_entitlement(self.lease.tier, self.lease.features.clone());
+        }
     }
 
     async fn connect(&mut self, r: m::ConnectRequest) -> EdgeMessage {
@@ -1668,6 +1757,7 @@ impl Session {
                 "already connected; send DisconnectRequest first",
             );
         }
+        self.drop_expired_lease();
         if r.safety_mode == SafetyMode::ActiveConfirmed && !self.lease.has(Feature::UdsActive) {
             return err(
                 rid,
@@ -1698,7 +1788,8 @@ impl Session {
                 );
             }
             let path = adapter_info.path.clone().unwrap_or_default();
-            let bitrate = r
+            let mut protocol = r.protocol;
+            let mut bitrate = r
                 .baud_rate
                 .map(|b| b.get())
                 .or_else(|| bitrate_for(r.protocol, 500_000))
@@ -1709,7 +1800,30 @@ impl Session {
                         Ok(l) => l,
                         Err(e) => return err(rid, ErrorCode::AdapterError, &e.to_string()),
                     };
-                    Box::new(StnElmAdapter::new(link, stn_protocol_for(r.protocol)))
+                    let mut adapter = StnElmAdapter::new(link, stn_protocol_for(protocol));
+                    if protocol == BusProtocol::Auto {
+                        // The chip can only be on one CAN speed and id width: find
+                        // the vehicle's first. Its search sends OBD 01 00, which
+                        // passes the interlock like any other request.
+                        let probe = GatedRequest {
+                            protocol: DiagProtocol::Obd,
+                            tx: OBD_FUNCTIONAL,
+                            rx: OBD_ENGINE_RX,
+                            payload: &[0x01, 0x00],
+                        };
+                        if let Err(refusal) = self.interlock.check(&probe, None) {
+                            return refusal_response(rid, &refusal);
+                        }
+                        let found = match adapter.detect().await {
+                            Ok(p) => p,
+                            Err(e) => return err(rid, ErrorCode::AdapterError, &e.to_string()),
+                        };
+                        if let Some((rate, _)) = found.can_bitrate() {
+                            bitrate = rate;
+                        }
+                        protocol = bus_protocol_for(found);
+                    }
+                    Box::new(adapter)
                 }
                 AdapterKind::Slcan => {
                     let link = match SystemSerial::open(&path, 115_200) {
@@ -1766,6 +1880,12 @@ impl Session {
             let bus = BusHandle::Physical(shared.clone());
             let bus_lock = Arc::new(tokio::sync::Mutex::new(()));
             let pause_pids = Arc::new(AtomicBool::new(false));
+            if protocol == BusProtocol::Auto {
+                let width = detect_id_width(&bus, bitrate, &self.interlock, &bus_lock).await;
+                if let Some(found) = width.and_then(|ext| can_protocol(bitrate, ext)) {
+                    protocol = found;
+                }
+            }
             let mut tasks = vec![tokio::spawn(stream_can(
                 shared.port(),
                 self.tx.clone(),
@@ -1775,7 +1895,7 @@ impl Session {
             match open_channel(
                 bus.clone(),
                 bitrate,
-                CanAddressing::obd_functional(0x7E8),
+                CanAddressing::obd_engine(is_29_bit(protocol)),
                 Arc::clone(&self.interlock),
                 Arc::clone(&bus_lock),
             )
@@ -1820,7 +1940,16 @@ impl Session {
                 channels: HashMap::new(),
                 channel_lru: VecDeque::new(),
             });
-            return self.status(rid, adapter_id, AdapterState::Connected, None);
+            let mut status = self.status(rid, adapter_id, AdapterState::Connected, None);
+            if let EdgeMessage::AdapterStatus(s) = &mut status {
+                if r.protocol == BusProtocol::Auto
+                    && protocol != BusProtocol::Auto
+                    && self.reports_protocol
+                {
+                    s.protocol = Some(protocol);
+                }
+            }
+            return status;
         };
         let Link::Can {
             bitrate: profile_bitrate,
@@ -2415,5 +2544,52 @@ mod channel_cap_tests {
         // A fourth key evicts 2, the least recently used, not 1.
         assert_eq!(lru_touch(&mut order, 4, 3), vec![2]);
         assert_eq!(order, VecDeque::from([3, 1, 4]));
+    }
+}
+
+#[cfg(test)]
+mod id_width_tests {
+    use super::*;
+    use crate::sim::profiles::{generic_uds, CanAddr};
+
+    fn interlock() -> Arc<SafetyInterlock> {
+        let audit = Arc::new(crate::safety::audit::MemoryAudit::default());
+        Arc::new(SafetyInterlock::new("width", audit))
+    }
+
+    async fn found_on(can: Vec<CanAddr>) -> (Option<bool>, BusHandle) {
+        let mut profile = generic_uds::profile();
+        profile.ecus[0].can = can;
+        // Through the shared bus, as a real adapter is.
+        let port = VirtualBus::new(profile).unwrap().adapter();
+        let bus = BusHandle::Physical(SharedBus::open(Box::new(port), 500_000).await.unwrap());
+        let interlock = interlock();
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        let width = detect_id_width(&bus, 500_000, &interlock, &lock).await;
+        (width, bus)
+    }
+
+    #[tokio::test]
+    async fn finds_the_width_the_engine_answers_on() {
+        let narrow = vec![CanAddr::Functional { resp: 0x7E8 }];
+        assert_eq!(found_on(narrow).await.0, Some(false));
+        let (width, bus) = found_on(vec![CanAddr::Functional { resp: 0x18DA_F110 }]).await;
+        assert_eq!(width, Some(true));
+        // The live-data channel then reads speed from the same vehicle.
+        let mut ch = open_channel_unlocked(
+            bus.clone(),
+            500_000,
+            CanAddressing::obd_engine(true),
+            interlock(),
+        )
+        .await
+        .unwrap();
+        let values = Obd(&mut ch).read_pids(&[0x0D]).await.unwrap();
+        assert_eq!(values[0].pid, 0x0D);
+    }
+
+    #[tokio::test]
+    async fn a_silent_bus_has_no_width() {
+        assert_eq!(found_on(Vec::new()).await.0, None);
     }
 }

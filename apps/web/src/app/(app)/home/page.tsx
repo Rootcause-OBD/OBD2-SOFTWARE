@@ -84,7 +84,7 @@ export default function HomePage() {
                       : "Paid features unlock on the daemon once its lease is installed."}
                 </Step>
                 <Step done={(total ?? 0) > 0} title="Start your first job" href="/jobs/new" cta="Start">
-                  Plug the adapter into the vehicle, read the VIN and scan every module.
+                  Connect a compatible adapter, read the VIN if reported, and scan reachable modules.
                 </Step>
               </ol>
             </Card>

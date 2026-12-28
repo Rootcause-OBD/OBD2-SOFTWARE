@@ -70,3 +70,14 @@ def test_reported_embedding_model_is_the_configured_one(monkeypatch):
     monkeypatch.setenv("EMBEDDING_MODEL", "bge-small-en-v1.5-ap-se-2")
     result = agent.diagnose_session("scan", ["P0171"])
     assert result["embedding_model"] == "bge-small-en-v1.5-ap-se-2"
+
+
+def test_an_unnamed_vehicle_is_never_diagnosed_as_a_named_one():
+    generic = agent.get_vehicle_platform("generic_obd2_uds")
+    result = agent.diagnose_session("scan", ["P0171"])
+    assert result["engine"] == generic["engine"]
+    assert result["shared_circuit_nodes"] == generic["shared_nodes"]
+    assert result["ranked_causes"][0]["confidence_band"] == "LOW"
+    answer = agent.answer_technician_followup("scan", "What next?", dtcs=["P0171"])
+    assert answer["vehicle"] == result["vehicle"]
+    assert "Ranger" not in answer["answer"]

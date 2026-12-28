@@ -3,16 +3,16 @@
 ``users.token_version`` is embedded in session JWTs as ``tv``. Bumping it
 invalidates every outstanding bearer for that user (sign-out everywhere).
 
-Revision ID: 017
-Revises: 016
+Revision ID: 019
+Revises: 018
 """
 
 from __future__ import annotations
 
 from alembic import op
 
-revision = "017"
-down_revision = "016"
+revision = "019"
+down_revision = "018"
 branch_labels = None
 depends_on = None
 

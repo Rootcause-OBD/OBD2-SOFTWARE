@@ -25,7 +25,7 @@ function Line({ label, value }: { label: string; value: ObdOutcome<string> | nul
 export default function VehicleInfoPage() {
   const { connected } = useVehicleLink();
   const { job, update } = useJob();
-  const { diag } = useEdge();
+  const { diag, link } = useEdge();
   const [busy, setBusy] = useState(false);
   const [vin, setVin] = useState<ObdOutcome<string> | null>(null);
   const [calid, setCalid] = useState<ObdOutcome<string> | null>(null);
@@ -36,10 +36,10 @@ export default function VehicleInfoPage() {
     setBusy(true);
     setSaveNote(null);
     try {
-      const v = await readEngineVin(diag);
+      const v = await readEngineVin(diag, link?.protocol);
       setVin(v);
-      setCalid(await readCalid(diag));
-      setCvn(await readCvn(diag));
+      setCalid(await readCalid(diag, link?.protocol));
+      setCvn(await readCvn(diag, link?.protocol));
       if (v.status === "ok" && job?.status === "OPEN" && job.can_edit !== false) {
         try {
           await update({ vin: v.value });

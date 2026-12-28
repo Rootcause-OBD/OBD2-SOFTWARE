@@ -233,10 +233,8 @@ class DiagnosticSession(Base):
 
 
 class TelemetrySample(Base):
-    """Telemetry through the tenant-filtered ``telemetry`` view over the
-    compressed ``telemetry_samples`` hypertable (the app role cannot touch the
-    hypertable directly). No primary key in the database; the ORM identity is
-    the composite below."""
+    """Live readings, partitioned by month (migration 018). No primary key in the
+    database; the ORM identity is the composite below."""
 
     __tablename__ = "telemetry"
     time: Mapped[datetime] = mapped_column(DateTime(timezone=True), primary_key=True)

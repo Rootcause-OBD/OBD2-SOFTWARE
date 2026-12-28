@@ -1,5 +1,4 @@
-import { chromium } from 'playwright';
-import { launch, shot, signup, apiCall, nav, BASE, CHROME, fail } from './lib.mjs';
+import { launch, shot, signup, apiCall, nav, BASE, launchBrowser, fail } from './lib.mjs';
 const { browser, page, errors } = await launch();
 const log = (...a) => console.log('•', ...a);
 try {
@@ -28,7 +27,7 @@ try {
   await shot(page, '31-team-invite-created');
   log('invite link', link.replace(/token=.*/, 'token=…'));
   // Invitee in a fresh browser profile.
-  const b2 = await chromium.launch(CHROME ? { executablePath: CHROME } : {});
+  const b2 = await launchBrowser();
   const p2 = await (await b2.newContext({ viewport: { width: 390, height: 844 } })).newPage();
   p2.on('console', (m) => { if (m.type() === 'error') errors.push('[invitee] ' + m.text()); });
   await p2.goto(link.replace('http://localhost:3000', BASE));

@@ -100,7 +100,7 @@ export async function useStandIns(
     },
     [fakeJwt(), opts.theme ?? "night", opts.signedIn ?? true, opts.edgeMode ?? "browser-sim"] as const,
   );
-  await context.route(/^https?:\/\/(127\.0\.0\.1|localhost):8000\//, async (r) => {
+  await context.route(/^https?:\/\/(127\.0\.0\.1|localhost):\d+\/(api\/|healthz)/, async (r) => {
     const url = new URL(r.request().url());
     if (mode === "offline") return r.abort("connectionrefused");
     const isAccount = url.pathname === "/api/v1/auth/me" || url.pathname === "/api/v1/auth/config";

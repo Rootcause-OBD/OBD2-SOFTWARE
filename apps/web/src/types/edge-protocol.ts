@@ -56,21 +56,6 @@ export type AdapterListResponse = z.infer<typeof AdapterListResponse>;
 export const AdapterState = z.enum(["CONNECTED", "DISCONNECTED", "ERROR"]);
 export type AdapterState = z.infer<typeof AdapterState>;
 
-/** Response to Connect/Disconnect, or pushed unsolicited (request_id null) when an adapter changes state. */
-export const AdapterStatus = z
-  .object({
-    type: z.literal("AdapterStatus"),
-    request_id: z.union([RequestId, z.null()]),
-    adapter_id: z.string().min(1).max(128),
-    state: AdapterState,
-    battery_v: z.union([z.number().gte(0), z.null()]),
-  })
-  .strict()
-  .describe(
-    "Response to Connect/Disconnect, or pushed unsolicited (request_id null) when an adapter changes state.",
-  );
-export type AdapterStatus = z.infer<typeof AdapterStatus>;
-
 /** Physical/link protocol for ConnectRequest. J1850 is read-only OBD through STN/ELM adapters only. */
 export const BusProtocol = z
   .enum([
@@ -91,6 +76,24 @@ export const BusProtocol = z
     "Physical/link protocol for ConnectRequest. J1850 is read-only OBD through STN/ELM adapters only.",
   );
 export type BusProtocol = z.infer<typeof BusProtocol>;
+
+/** Response to Connect/Disconnect, or pushed unsolicited (request_id null) when an adapter changes state. */
+export const AdapterStatus = z
+  .object({
+    type: z.literal("AdapterStatus"),
+    request_id: z.union([RequestId, z.null()]),
+    adapter_id: z.string().min(1).max(128),
+    state: AdapterState,
+    battery_v: z.union([z.number().gte(0), z.null()]),
+    protocol: BusProtocol.describe(
+      "The bus protocol in use, when AUTO was requested and the daemon found the vehicle's (since 1.3.0; sent only to clients that speak 1.3.0 or later).",
+    ).optional(),
+  })
+  .strict()
+  .describe(
+    "Response to Connect/Disconnect, or pushed unsolicited (request_id null) when an adapter changes state.",
+  );
+export type AdapterStatus = z.infer<typeof AdapterStatus>;
 
 /** Microseconds since the Unix epoch. */
 export const TimestampUs = z
@@ -703,7 +706,7 @@ export const EdgeMessage = z.discriminatedUnion("type", [
 ]);
 export type EdgeMessage = z.infer<typeof EdgeMessage>;
 /** Wire protocol version, from `x-protocol-version` in edge_ws.schema.json. */
-export const PROTOCOL_VERSION = "1.2.0";
+export const PROTOCOL_VERSION = "1.3.0";
 
 /** Every message type in the envelope. */
 export const MESSAGE_TYPES = [

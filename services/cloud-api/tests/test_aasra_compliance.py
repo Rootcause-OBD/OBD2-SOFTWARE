@@ -565,6 +565,7 @@ def test_admin_can_run_retention(client):
     admin = _admin(client)
     res = client.post("/api/v1/admin/compliance/run-retention", headers=admin)
     assert res.status_code == 200 and "evidence_purged" in res.json()
+    assert res.json()["telemetry_partitions_created"] == 0  # the migration made them
     user = _signup(client, "u")
     denied = client.post(
         "/api/v1/admin/compliance/run-retention", headers=_auth(user["access_token"])

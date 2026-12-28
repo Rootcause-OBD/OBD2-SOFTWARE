@@ -12,14 +12,14 @@ const STATE_WORD = { complete: "Complete", incomplete: "Incomplete", "not suppor
 
 export default function ReadinessPage() {
   const { connected } = useVehicleLink();
-  const { diag } = useEdge();
+  const { diag, link } = useEdge();
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<ObdOutcome<Readiness> | null>(null);
 
   const run = async () => {
     setBusy(true);
     try {
-      setResult(await readReadiness(diag));
+      setResult(await readReadiness(diag, link?.protocol));
     } finally {
       setBusy(false);
     }

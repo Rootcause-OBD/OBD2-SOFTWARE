@@ -1,7 +1,11 @@
 import { bytesOf, dtcText, parseVin } from "@obd2/core/diag";
 import { decodeMode01, decodeReadiness, PIDS, type PidValue, type Readiness } from "@obd2/core/obd-pids";
 import { EdgeRequestError } from "@/lib/edge-client";
-import type { DiagFn } from "@/lib/scan";
+import { emissionsAddress, type DiagFn } from "@/lib/scan";
+import type { BusProtocol } from "@/types/edge-protocol";
+
+/** The connection's protocol: a 29-bit vehicle answers only on 29-bit ids. */
+type Bus = BusProtocol | null | undefined;
 
 export type ObdOutcome<T> =
   | { status: "ok"; value: T }
@@ -16,11 +20,12 @@ function hexClean(hex: string): string {
   return hex.replace(/[^0-9a-fA-F]/g, "");
 }
 
-async function obdBytes(diag: DiagFn, payloadHex: string, timeoutMs = 25_000): Promise<ObdOutcome<number[]>> {
+async function obdBytes(diag: DiagFn, payloadHex: string, bus: Bus, timeoutMs = 25_000): Promise<ObdOutcome<number[]>> {
+  const engine = emissionsAddress(bus);
+  const address = engine.tx > 0x7ff ? engine : { tx: ENGINE_TX, rx: ENGINE_RX };
   try {
     const res = await diag({
-      tx: ENGINE_TX,
-      rx: ENGINE_RX,
+      ...address,
       protocol: "OBD",
       payloadHex,
       timeoutMs,
@@ -49,8 +54,8 @@ function asciiFrom(bytes: number[]): string {
   return String.fromCharCode(...bytes.filter((c) => c >= 0x20 && c <= 0x7e)).trim();
 }
 
-export async function readReadiness(diag: DiagFn): Promise<ObdOutcome<Readiness>> {
-  const r = await obdBytes(diag, "0101");
+export async function readReadiness(diag: DiagFn, bus?: Bus): Promise<ObdOutcome<Readiness>> {
+  const r = await obdBytes(diag, "0101", bus);
   if (r.status !== "ok") return r;
   if (r.value[0] !== 0x41 || r.value[1] !== 0x01 || r.value.length < 6) {
     return { status: "failed", reason: "Readiness reply was too short." };
@@ -58,8 +63,8 @@ export async function readReadiness(diag: DiagFn): Promise<ObdOutcome<Readiness>
   return { status: "ok", value: decodeReadiness(r.value.slice(2, 6)) };
 }
 
-export async function readEngineVin(diag: DiagFn): Promise<ObdOutcome<string>> {
-  const r = await obdBytes(diag, "0902");
+export async function readEngineVin(diag: DiagFn, bus?: Bus): Promise<ObdOutcome<string>> {
+  const r = await obdBytes(diag, "0902", bus);
   if (r.status !== "ok") return r;
   const vin = parseVin(r.value.map((b) => b.toString(16).padStart(2, "0")).join(""));
   return vin
@@ -70,16 +75,16 @@ export async function readEngineVin(diag: DiagFn): Promise<ObdOutcome<string>> {
       };
 }
 
-export async function readCalid(diag: DiagFn): Promise<ObdOutcome<string>> {
-  const r = await obdBytes(diag, "0904");
+export async function readCalid(diag: DiagFn, bus?: Bus): Promise<ObdOutcome<string>> {
+  const r = await obdBytes(diag, "0904", bus);
   if (r.status !== "ok") return r;
   if (r.value[0] !== 0x49 || r.value[1] !== 0x04) return { status: "not_supported" };
   const text = asciiFrom(r.value.slice(3));
   return text ? { status: "ok", value: text } : { status: "not_supported" };
 }
 
-export async function readCvn(diag: DiagFn): Promise<ObdOutcome<string>> {
-  const r = await obdBytes(diag, "0906");
+export async function readCvn(diag: DiagFn, bus?: Bus): Promise<ObdOutcome<string>> {
+  const r = await obdBytes(diag, "0906", bus);
   if (r.status !== "ok") return r;
   if (r.value[0] !== 0x49 || r.value[1] !== 0x06) return { status: "not_supported" };
   const data = r.value.slice(3);
@@ -92,8 +97,8 @@ export interface FreezeFrame {
   values: PidValue[];
 }
 
-export async function readFreezeFrame(diag: DiagFn): Promise<ObdOutcome<FreezeFrame>> {
-  const first = await obdBytes(diag, "020200");
+export async function readFreezeFrame(diag: DiagFn, bus?: Bus): Promise<ObdOutcome<FreezeFrame>> {
+  const first = await obdBytes(diag, "020200", bus);
   if (first.status !== "ok") return first;
   const b = first.value;
   if (b[0] !== 0x42 || b[1] !== 0x02) return { status: "not_supported" };
@@ -104,7 +109,7 @@ export async function readFreezeFrame(diag: DiagFn): Promise<ObdOutcome<FreezeFr
   const values: PidValue[] = [];
   for (const def of PIDS) {
     const pidHex = def.pid.toString(16).padStart(2, "0").toUpperCase();
-    const r = await obdBytes(diag, `02${pidHex}00`);
+    const r = await obdBytes(diag, `02${pidHex}00`, bus);
     if (r.status === "failed") return r;
     if (r.status !== "ok") continue;
     if (r.value[0] !== 0x42) continue;

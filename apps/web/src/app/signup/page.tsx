@@ -7,7 +7,7 @@ import { AuthCard } from "@/components/AuthCard";
 import { OrDivider, SsoButton } from "@/components/SsoButton";
 import { Banner, Button, Field, Skeleton } from "@/components/ui";
 import { useAuth } from "@/context/auth";
-import { useAuthConfig } from "@/lib/sso";
+import { safeReturnTo, useAuthConfig } from "@/lib/sso";
 
 const MIN_PASSWORD = 10;
 
@@ -15,8 +15,7 @@ function SignUpForm() {
   const { signUp, status } = useAuth();
   const router = useRouter();
   const params = useSearchParams();
-  const rawNext = params.get("next");
-  const next = rawNext && rawNext.startsWith("/") && !rawNext.startsWith("//") ? rawNext : "/home?welcome=1";
+  const next = safeReturnTo(params.get("next"), "/home?welcome=1");
   const [form, setForm] = useState({ display_name: "", workshop_name: "", email: "", password: "" });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);

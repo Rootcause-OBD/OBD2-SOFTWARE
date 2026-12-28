@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session as OrmSession
@@ -18,7 +18,7 @@ from app.config import get_settings
 from app.db.models import MembershipRole, SubscriptionTier, Tenant, TenantMembership, User
 from app.db.session import owner_engine, tenant_session
 from app.observability.metrics import inc
-from app.services import oidc
+from app.services import login_limit, oidc
 from app.services.aasra import default_verifier
 from app.services.accreditation import is_platform_admin
 from app.services.billing import (
@@ -463,14 +463,24 @@ def _signup_from_invite(req: SignupRequest, email: str, display: str) -> dict:
 
 
 @router.post("/login")
-def login(req: LoginRequest) -> dict:
+def login(req: LoginRequest, request: Request) -> dict:
     """Email + password sign-in. Picks the requested workspace or the first one."""
     _require_password_auth()
+    network = login_limit.client_network(request.client.host if request.client else None)
+    if network and not login_limit.claim(network):
+        inc("auth_login_ip_limited")
+        raise HTTPException(
+            status_code=429,
+            detail="Too many wrong passwords from this network. Try again in 15 minutes.",
+            headers={"Retry-After": str(int(login_limit.WINDOW.total_seconds()))},
+        )
     try:
         user_id = authenticate(req.email, req.password)
     except IdentityError as exc:
         inc("auth_login_failed")
         raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+    if network:
+        login_limit.release(network)
     spaces = workspaces_for(user_id)
     if not spaces:
         raise HTTPException(

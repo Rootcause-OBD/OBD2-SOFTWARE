@@ -24,7 +24,8 @@ pub mod sandbox_immo;
 pub enum CanAddr {
     /// ISO 15765-4 normal addressing: requests on `req`, responses on `resp`.
     Normal { req: u32, resp: u32 },
-    /// Also answers functional OBD requests on 0x7DF, replying on `resp`.
+    /// Also answers functional OBD requests on 0x7DF (0x18DB33F1 when
+    /// `resp` is a 29-bit id), replying on `resp`.
     Functional { resp: u32 },
     /// BMW D-CAN: requests on 0x6F1 with first byte `ecu`; replies on
     /// 0x600 + `ecu` with first byte 0xF1 (the tester).
@@ -32,6 +33,7 @@ pub enum CanAddr {
 }
 
 pub const OBD_FUNCTIONAL_ID: u32 = 0x7DF;
+pub const OBD_FUNCTIONAL_ID_29: u32 = 0x18DB_33F1;
 pub const BMW_TESTER_ID: u32 = 0x6F1;
 pub const BMW_TESTER_ADDR: u8 = 0xF1;
 pub const BMW_RESPONSE_BASE: u32 = 0x600;

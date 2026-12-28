@@ -624,10 +624,35 @@ test('agent slash command is handled directly without a runner job, and stays in
   const {env,db}=await environment(t);
   github(t,()=>({content:[{type:'text',text:'Looked at the project and here is what I would change.'}]}));
   const result=await(await route(request('/agent Add a project feature and test it'),env)).json();
-  assert.ok(result.reply);
+  assert.match(result.reply,/Looked at the project/);
+  assert.doesNotMatch(result.reply,/Linux workspace is not connected|Linux exit code|Nothing was pushed/);
   assert.equal(db.prepare('SELECT count(*) AS n FROM code_jobs').get().n,0,'no runner job queued for an agent request');
   assert.ok(menuEntries().some(e=>e.prefix==='/agent '));
   assert.equal(gstackRequest('/code inspect this project').skill,'gstack');
+});
+
+test('slash /agent stays on gstack when the Linux workspace is bound',async t=>{
+  const {env,db}=await environment(t);
+  const calls=[];
+  env.LINUX_TERMINAL={execute:async input=>{calls.push(input);return {exitCode:0,stdout:'linux proof',checkpoint:{saved:true}}},status:async()=>({running:true,repo:'Rootcause',root:'/workspace/OBD2-SOFTWARE',checkpoint:{savedAt:'2026-12-20'}})};
+  github(t,()=>({content:[{type:'text',text:'Looked at the project and here is what I would change.'}]}));
+  const result=await(await route(request('/agent Add a project feature and test it'),env)).json();
+  assert.match(result.reply,/Looked at the project/);
+  assert.equal(calls.length,0);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM code_jobs').get().n,0);
+});
+
+test('paused gstack answers resume instead of running Linux checks',async t=>{
+  const {env,db}=await environment(t);
+  const job=await queueJob(env,{title:'gstack review',kind:'gstack',profile:'gstack',base_sha:SHA,edits:[{skill:'review',message:'Inspect authentication',thread:'legacy'}]});
+  db.prepare("UPDATE code_jobs SET status='needs_input' WHERE id=?").run(job.id);
+  db.prepare("UPDATE gstack_runs SET status='needs_input' WHERE id=?").run(job.id);
+  const calls=[];
+  env.LINUX_TERMINAL={execute:async input=>{calls.push(input);return {exitCode:0,stdout:'linux proof',checkpoint:{saved:true}}},status:async()=>({running:true})};
+  const resumed=await(await route(request('Continue review: run the tests'),env)).json();
+  assert.match(resumed.reply,/checkpoint is from the runner.*Nothing was queued or changed/);
+  assert.equal(calls.length,0);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM code_jobs').get().n,1);
 });
 
 test('project search excludes secrets and exact edits reject ambiguous matches and traversal',async t=>{
@@ -863,13 +888,28 @@ test('a verify job’s approved edits are applied into the tree streamed to the 
   await execFile('git',[...g,'add','-A']);
   await execFile('git',[...g,'commit','-q','-m','base']);
   const sha=(await execFile('git',['-C',repo,'rev-parse','HEAD'])).stdout.trim();
-  // sourceStream applies the approved edits on the host and streams the patched tree.
-  const {child,cleanup}=await sourceStream({},['-C',repo],sha,[{path:'tools/jarvis-cloudflare/catalog.mjs',find:'old text',replace:'new text'}]);
   const out=await mkdtemp(join(tmpdir(),'jarvis-out-'));
   t.after(()=>rm(out,{recursive:true,force:true}));
+  // sourceStream applies the approved edits on the host and streams the patched tree.
+  // Listen before any later await: this tar can finish in a few milliseconds, and a
+  // missed close leaves the promise pending until the test file is cancelled.
+  const {child,cleanup}=await sourceStream({},['-C',repo],sha,[{path:'tools/jarvis-cloudflare/catalog.mjs',find:'old text',replace:'new text'}]);
   await new Promise((resolve,reject)=>{
-    const untar=spawnChild('tar',['-xf','-','-C',out]);
-    untar.on('error',reject);untar.on('close',c=>c===0?resolve():reject(new Error('extract exit '+c)));
+    const untar=spawnChild('tar',['-xf','-','-C',out],{stdio:['pipe','ignore','pipe']});
+    let stderr='';
+    untar.stderr.on('data',chunk=>{stderr+=chunk;});
+    let sourceCode=null, extractCode=null;
+    const finish=()=>{
+      if(sourceCode===null||extractCode===null)return;
+      if(sourceCode===0&&extractCode===0)resolve();
+      else reject(new Error('extract exit '+extractCode+' source exit '+sourceCode+(stderr.trim()?': '+stderr.trim():'')));
+    };
+    const sourceDone=code=>{sourceCode=code;finish();};
+    child.on('error',reject);
+    untar.on('error',reject);
+    if(child.exitCode!==null||child.signalCode!==null)sourceDone(child.exitCode);
+    else child.on('close',sourceDone);
+    untar.on('close',code=>{extractCode=code;finish();});
     untar.stdin.on('error',()=>{});
     child.stdout.pipe(untar.stdin);
   });
@@ -1876,4 +1916,56 @@ test('an unrelated chat cannot answer or advance a paused workflow', async t=>{
  const resumed=await(await route(chatRequest({message:'Continue autoplan: use the draft',execute:true}),env)).json();
  assert.match(resumed.reply,/checkpoint is from the runner.*Nothing was queued or changed/);
  assert.equal(db.prepare('SELECT count(*) AS n FROM code_jobs').get().n,1);
+});
+
+
+test('authenticated RootCause chat with Linux binding runs tasks immediately, never queues a fallback',async t=>{
+ const {env,db}=await environment(t);
+ const calls=[];env.LINUX_TERMINAL={execute:async input=>{calls.push(input);return {exitCode:0,stdout:'linux proof',checkpoint:{saved:true}}},status:async()=>({running:true,repo:'Rootcause',root:'/workspace/OBD2-SOFTWARE',checkpoint:{savedAt:'2026-12-20'}})};
+ const noAccess=await worker.fetch(request('/terminal git status',{authenticated:false}),env);assert.equal(noAccess.status,401);
+ const wrongOrigin=await worker.fetch(request('/terminal git status',{origin:'https://other.example'}),env);assert.equal(wrongOrigin.status,403);
+ assert.equal(calls.length,0);
+ const status=await(await route(request('/terminal status'),env)).json();assert.match(status.reply,/RootCause Linux workspace/);
+ const direct=await(await route(request('/terminal git status'),env)).json();assert.match(direct.reply,/linux proof/);assert.equal(calls[0].command,'git status');
+ const named=await(await route(request('run task: git-status'),env)).json();assert.match(named.reply,/Linux exit code: 0/);
+ const checks=await(await route(request('run web tests'),env)).json();assert.match(checks.reply,/Linux exit code: 0/);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM code_jobs').get().n,0);
+ env.LINUX_TERMINAL.execute=async()=>{throw Error('Linux offline')};
+ const failed=await worker.fetch(request('/terminal git status'),env);assert.equal(failed.status,500);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM code_jobs').get().n,0);
+});
+
+
+test('terminal publication remains held until approval and uses direct GitHub publishing',async t=>{
+ const {env,db}=await environment(t);env.ENCRYPTION_KEY='12'.repeat(32);
+ db.prepare('INSERT INTO integrations VALUES(?,?,?,?)').run('github','{}',await seal('test-repository-token',env.ENCRYPTION_KEY),new Date().toISOString());
+ github(t);
+ env.LINUX_TERMINAL={execute:async()=>({exitCode:0,stdout:JSON.stringify({baseSha:SHA,edits:[{path:'docs/example.md',find:'Original text',replace:'Corrected text'}]}),checkpoint:{saved:true}})};
+ const held=await(await route(request('/terminal publish'),env)).json();
+ assert.match(held.reply,/Nothing has been pushed yet/);
+ const proposal=db.prepare('SELECT * FROM upgrade_proposals').get();assert.equal(proposal.status,'pending');
+ assert.equal(JSON.parse(proposal.payload).profile,'full');
+ assert.equal(db.prepare('SELECT count(*) n FROM code_jobs').get().n,0);
+ const decision=new Request(base+'/api/upgrade/decision',{method:'POST',headers:{'Content-Type':'application/json',Origin:base,'X-Jarvis-Request':'1',Cookie:'__Host-jarvis=owner-session'},body:JSON.stringify({id:proposal.id,action:'approve',confirm:true})});
+ const approved=await(await route(decision,env)).json();
+ assert.equal(approved.status,'published');assert.match(approved.pr_url,/\/pull\/777$/);
+ assert.equal(db.prepare('SELECT status FROM code_jobs').get().status,'published');
+});
+
+for(const mode of ['manual','semi'])test(mode+' mode keeps proposals and queued checks when Linux is bound',async t=>{
+ const {env,db}=await environment(t,{mode});const calls=[];
+ github(t,()=>({content:[{type:'text',text:JSON.stringify({reply:'Prepared.',title:'Correct example',profile:'agent',edits:[{path:'docs/example.md',find:'Original text',replace:'Corrected text'}]})}]}));
+ env.LINUX_TERMINAL={execute:async input=>{calls.push(input);return {exitCode:0,stdout:'linux proof',checkpoint:{saved:true}}},status:async()=>({running:true})};
+ const fix=await worker.fetch(request('Fix docs/example.md'),env);assert.equal(fix.status,200);
+ assert.equal(db.prepare('SELECT count(*) AS n FROM upgrade_proposals').get().n,1);
+ const checks=await(await route(request('run web tests'),env)).json();assert.match(checks.reply,/Queued web checks/);
+ assert.equal((await worker.fetch(request('/terminal git status'),env)).status,403);
+ assert.equal(calls.length,0);
+});
+
+test('paused execution never runs plain-language requests in Linux',async t=>{
+ const {env,db}=await environment(t);db.exec('UPDATE upgrade_control SET paused=1');github(t);const calls=[];
+ env.LINUX_TERMINAL={execute:async input=>{calls.push(input);return {exitCode:0,stdout:'x',checkpoint:{saved:true}}},status:async()=>({running:true})};
+ assert.notEqual((await worker.fetch(request('run web tests'),env)).status,200);
+ assert.equal(calls.length,0);assert.equal(db.prepare('SELECT count(*) AS n FROM code_jobs').get().n,0);
 });

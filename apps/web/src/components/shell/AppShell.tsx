@@ -124,7 +124,7 @@ function WorkshopSwitcher() {
   if (!me) return null;
   const label = (
     <span className="flex min-w-0 flex-col items-start leading-tight">
-      <span className="max-w-[64px] truncate sm:max-w-[160px]">{me.workspace.name}</span>{" "}
+      <span className="max-w-[56px] truncate sm:max-w-[160px]">{me.workspace.name}</span>{" "}
       <span className="text-[11px] font-normal text-muted">{(ROLE_LABEL[me.workspace.role as TeamRole] ?? me.workspace.role).toLowerCase()}</span>
       <span className="sr-only">. Switch workshop</span>
     </span>
@@ -282,10 +282,12 @@ function SafetyBadge() {
   const full = active ? "Active (confirmed)" : "Silent (read-only)";
   return (
     <span title={`Safety mode: ${full}`} aria-label={`Safety mode: ${full}`} role="status">
-      <Badge tone={active ? "warn" : "ok"}>
-        <span aria-hidden="true" className="sm:hidden">{active ? "Active" : "Silent"}</span>
-        <span aria-hidden="true" className="hidden sm:inline">{full}</span>
-      </Badge>
+      <span aria-hidden="true" className="sm:hidden">
+        <Badge tone={active ? "warn" : "ok"} icon={false}>{active ? "Active" : "Read-only"}</Badge>
+      </span>
+      <span aria-hidden="true" className="hidden sm:inline">
+        <Badge tone={active ? "warn" : "ok"}>{full}</Badge>
+      </span>
     </span>
   );
 }
@@ -413,6 +415,7 @@ function MobileNav() {
       >
         ☰
       </button>
+      {/* In the body: the header's backdrop blur would otherwise trap this full-screen layer inside the header. */}
       {open ? createPortal(
         <div className="fixed inset-0 z-50 lg:hidden" role="dialog" aria-modal="true" aria-label="Menu">
           <div className="absolute inset-0 bg-black/60" onClick={() => setOpen(false)} />

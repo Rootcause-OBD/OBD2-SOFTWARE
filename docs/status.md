@@ -87,7 +87,7 @@ Gate:
 
 A-ENG-2: each vehicle map names its speed source. On the K-line E90 a DSC session has no speed without re-initializing to the DME, so gated requests get `PRECONDITION_UNKNOWN` (`kline_speed_source_refuses_without_fresh_speed`); a DME session reads PID 0x0D itself.
 
-A-ENG-9: the SQLite WAL ring buffer evicts the oldest synced rows at the cap (default 2 GB) and never unsynced ones; with only unsynced data left it refuses the write (`storage::ring_buffer::tests::cap_evicts_oldest_synced_never_unsynced`). Timescale compression and tier retention are the Task 2.1 half.
+A-ENG-9: the SQLite WAL ring buffer evicts the oldest synced rows at the cap (default 2 GB) and never unsynced ones; with only unsynced data left it refuses the write (`storage::ring_buffer::tests::cap_evicts_oldest_synced_never_unsynced`). Tier retention is the Task 2.1 half (compression was dropped with TimescaleDB, ADR-001).
 
 Notes:
 
@@ -125,13 +125,13 @@ Gate (`services/cloud-api/tests/test_rls.py`, real Postgres: a throwaway databas
 - Tenant A's vehicle is invisible to tenant B: `test_gate_tenant_a_vehicle_invisible_to_tenant_b`.
 - A-ENG-5: `diag_app` is not the owner, not a superuser and has no BYPASSRLS; RLS is enabled and forced on every tenant table; the tenant is set per transaction (`set_config(..., true)`), and one pooled connection reused for two tenants leaks nothing, with no tenant left behind after the transaction (`test_pooled_connection_reused_across_tenants_leaks_nothing`). No tenant set means no rows and no writes.
 - Every tenant table checked both ways, plus users (visible only to their tenants) and the shared case corpus (vector search through the cosine HNSW index).
-- A-ENG-9: telemetry compressed after 7 days; `prune_telemetry_by_tier` (daily job) keeps 30 days for COMMUNITY, 365 for PRO, 730 for WORKSHOP [estimated defaults in `tier_retention`].
+- A-ENG-9: `prune_telemetry_by_tier` (run by `compliance-daily`) keeps 30 days for COMMUNITY, 365 for PRO, 730 for WORKSHOP [estimated defaults in `tier_retention`].
 - A-CEO-4: `audit_log` holds one row per attempt (re-syncing a record is a no-op) and is append-only for the app role.
 - A mutation check (migration without the RLS policies) fails six of the tests; the migration also downgrades cleanly.
 
 Decisions:
 
-- **Telemetry isolation uses a view, not RLS.** TimescaleDB cannot compress a table with row security, in either order, and A-ENG-9 requires compression. The app role has no privileges on the `telemetry_samples` hypertable; it reads and writes the `telemetry` view, a `security_barrier` view filtered on the current tenant `WITH CHECK OPTION` (inserts for another tenant are refused). Tests prove the same isolation as RLS.
+- **Telemetry is an RLS table like the others** (migration 018, ADR-001 in `docs/architecture.md`). It is partitioned by month on plain Postgres; the TimescaleDB hypertable and its filtered view are gone. The app role has no privileges on the partitions.
 - `resolved_cases` is the anonymized shared corpus (Task 2.2 strips tenant identity before publishing): any authenticated tenant reads it, inserts only, no updates or deletes.
 - The owner role runs migrations and the retention job, so it must be a superuser or have BYPASSRLS (the dev `diag` role is a superuser); the app role never.
 - `DATABASE_URL` is now the app role; migrations use `MIGRATION_DATABASE_URL`. `vehicles` stores only the VIN's HMAC-SHA256 (key from `VIN_HMAC_KEY_REF`: `env://` and `file://` work now; `secretsmanager://` is a configuration error until the deployment task) and VIN positions 1-9.

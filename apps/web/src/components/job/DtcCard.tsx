@@ -13,7 +13,7 @@ import { hexId, udsStatusWords } from "@obd2/core/diag";
 import { describeDtc } from "@obd2/core/dtc-library";
 import { formatTime } from "@/lib/format";
 import { buildPlan, discover } from "@/lib/module-discovery";
-import { mergeJobDtcs, scanModule, type ModuleResult, type ScanTarget } from "@/lib/scan";
+import { clearConfirmed, emissionsAddress, mergeJobDtcs, nothingAnswered, scanModule, type ModuleResult, type ScanTarget } from "@/lib/scan";
 import type { JobDtc } from "@/lib/api";
 
 const STATUS_TONE: Record<string, Tone> = {
@@ -77,7 +77,7 @@ export function DtcCard() {
       const notes: string[] = [];
       const elm = edge.link?.adapter?.kind === "STN_ELM" || (edge.link?.adapterId ?? "").startsWith("serial-");
       if (!given && elm) {
-        list = [{ module: "ENGINE", tx: 0x7e0, rx: 0x7e8, protocol: null, obd: true }];
+        list = [{ module: "ENGINE", ...emissionsAddress(edge.link?.protocol), protocol: null, obd: true }];
         notes.push("This adapter is ELM/J1850: scan is OBD modes on the engine, not a UDS address sweep.");
       } else if (!given && !virtual) {
         const plan = buildPlan({ family, registryModules, protocol: edge.link?.protocol });
@@ -94,15 +94,15 @@ export function DtcCard() {
       for (let i = 0; i < list.length; i += 1) {
         if (stop.signal.aborted && !given) break;
         setScanning({ phase: "read", done: i, total: list.length, current: list[i].module, found: list.length });
-        results.push(await scanModule((r) => edge.diag(r), list[i]));
+        results.push(await scanModule((r) => edge.diag(r), list[i], edge.link?.protocol));
       }
       results.push(...elsewhere);
       stopRef.current = null;
-      setScanning(null);
       setScanNotes(given ? scanNotes : notes);
       setScan({ at: Date.now(), results });
-      const reachable = results.filter((r) => r.outcome !== "other_network");
-      if (reachable.every((r) => r.outcome === "no_response" || r.outcome === "error")) {
+      // A code read now ends an earlier confirmed clear; only another clear can confirm it again.
+      if (results.some((r) => r.dtcs.some((d) => d.status !== "history"))) setCleared(false);
+      if (nothingAnswered(results)) {
         setScanError("No module answered. Check the ignition is on and the adapter is seated, then scan again.");
       }
       const dtcs: JobDtc[] = results.flatMap((r) =>
@@ -122,9 +122,11 @@ export function DtcCard() {
           setSaveError(e instanceof Error ? e.message : "Couldn't save the codes to the job.");
         }
       }
+      // Only now can another scan start: two at once could save, or confirm a clear, out of order.
+      setScanning(null);
       return results;
     },
-    [job, targets, virtual, family, registryModules, edge, setScan, update, scanNotes],
+    [job, targets, virtual, family, registryModules, edge, setScan, setCleared, update, scanNotes],
   );
 
   useEffect(() => {
@@ -170,11 +172,16 @@ export function DtcCard() {
     // Verify by reading the codes back from the modules found by the last scan.
     const after = await runScan((scan?.results ?? []).filter((r) => r.outcome !== "other_network").map((r) => r.target));
     const remaining = after.flatMap((r) => r.dtcs).filter((d) => d.status !== "history");
-    setCleared(failed.length === 0 && remaining.length === 0);
+    // Only the modules that were cleared must prove it: another one staying silent says nothing about them.
+    const wasCleared = new Set(clearSteps.map((s) => `${s.tx}:${s.rx}`));
+    setCleared(
+      failed.length === 0 && remaining.length === 0 &&
+        clearConfirmed(after.filter((r) => wasCleared.has(`${r.target.tx}:${r.target.rx}`))),
+    );
   };
 
   const storedDtcs = job?.dtcs ?? [];
-  const answeredCount = (scan?.results ?? []).filter((r) => r.outcome === "codes" || r.outcome === "clear" || r.outcome === "refused").length;
+  const answeredCount = (scan?.results ?? []).filter((r) => r.outcome === "codes" || r.outcome === "clear" || r.outcome === "refused" || r.partial).length;
   const showResults = scan?.results ?? null;
 
   return (
@@ -185,7 +192,7 @@ export function DtcCard() {
           ? `Scanned ${formatTime(scan.at)} · ${answeredCount} module${answeredCount === 1 ? "" : "s"} answered`
           : storedDtcs.length
             ? "Saved on this job"
-            : "Scan every module for stored, pending and permanent codes."
+            : "Scan reachable modules for the fault-code types they report."
       }
       actions={
         open ? (
@@ -283,7 +290,7 @@ export function DtcCard() {
                       {r.target.discovered ? <span className="ml-1 font-sans">· found by address search</span> : null}
                     </p>
                   )}
-                  {r.outcome !== "codes" && r.outcome !== "clear" ? <p className="mt-1 text-xs text-muted">{r.message}</p> : null}
+                  {r.partial || (r.outcome !== "codes" && r.outcome !== "clear") ? <p className="mt-1 text-xs text-muted">{r.message}</p> : null}
                 </li>
               );
             })}
@@ -292,14 +299,14 @@ export function DtcCard() {
 
         {storedDtcs.length ? (
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[640px] text-left text-sm">
+            <table className="w-full text-left text-sm sm:min-w-[640px]">
               <thead className="text-xs text-muted">
                 <tr className="border-b border-line">
                   <th className="py-2 pr-3 font-semibold">Code</th>
                   <th className="py-2 pr-3 font-semibold">Description</th>
-                  <th className="py-2 pr-3 font-semibold">Module</th>
-                  <th className="py-2 pr-3 font-semibold">Status</th>
-                  <th className="py-2 font-semibold">Read by</th>
+                  <th className="hidden py-2 pr-3 font-semibold sm:table-cell">Module</th>
+                  <th className="hidden py-2 pr-3 font-semibold sm:table-cell">Status</th>
+                  <th className="hidden py-2 font-semibold sm:table-cell">Read by</th>
                 </tr>
               </thead>
               <tbody>
@@ -312,15 +319,23 @@ export function DtcCard() {
                       </td>
                       <td className="py-2 pr-3">
                         <span className={info.kind === "generic" ? "" : "text-muted"}>{info.description}</span>
+                        {/* On a phone the status can't sit in a column that starts off screen. */}
+                        <span className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted sm:hidden">
+                          <Badge tone={STATUS_TONE[d.status] ?? "neutral"}>{d.status || "—"}</Badge>
+                          {[d.module, d.source].filter(Boolean).join(" · ")}
+                        </span>
                         {d.status_byte !== null ? (
-                          <span className="mt-0.5 block text-[11px] text-faint">{udsStatusWords(d.status_byte).join(", ")}</span>
+                          <span className="mt-0.5 block text-[11px] text-faint">
+                            {d.status === "cleared" ? "Before clearing: " : ""}
+                            {udsStatusWords(d.status_byte).join(", ")}
+                          </span>
                         ) : null}
                       </td>
-                      <td className="py-2 pr-3">{d.module || "—"}</td>
-                      <td className="py-2 pr-3">
+                      <td className="hidden py-2 pr-3 sm:table-cell">{d.module || "—"}</td>
+                      <td className="hidden py-2 pr-3 sm:table-cell">
                         <Badge tone={STATUS_TONE[d.status] ?? "neutral"}>{d.status || "—"}</Badge>
                       </td>
-                      <td className="py-2 text-xs text-muted">{d.source}</td>
+                      <td className="hidden py-2 text-xs text-muted sm:table-cell">{d.source}</td>
                     </tr>
                   );
                 })}
@@ -328,11 +343,11 @@ export function DtcCard() {
             </table>
           </div>
         ) : !scanning ? (
-          <EmptyState title={scan ? "No codes stored" : "No codes recorded yet"}>
+          <EmptyState title={scan ? "No codes shown" : "No codes recorded yet"}>
             {scan
-              ? "Every module that answered reported no stored, pending or permanent codes."
+              ? "No codes returned from completed reads. Check the module results above for any incomplete or unsupported reads."
               : connected
-                ? "Run a scan to read every module."
+                ? "Run a scan to check the modules this adapter can reach."
                 : open
                   ? "Connect the vehicle, then scan."
                   : "This job was closed without any codes recorded."}

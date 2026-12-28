@@ -22,6 +22,9 @@ Simulated vehicles (daemon `virtual-*` adapters and the browser demo car) scan t
 ### Daemon side
 
 - CAN ids above 0x7FF open 29-bit channels (`CanAddressing::normal`).
+- **Automatic** finds the vehicle's bus when connecting, and `AdapterStatus.protocol` tells the app what it found, so VIN, emissions and live-data requests use the right addresses:
+  - ELM327/STN: the chip's own search (`ATSP0`, OBD `01 00`, `ATDPN`), then the adapter reopens on that CAN speed and id width. K-line and J1850 vehicles are reported as not available over this connection.
+  - SocketCAN, SLCAN and J2534: OBD `01 00` at 500 kbit/s on 11-bit ids, then on 29-bit ids. 250 kbit/s vehicles must still be picked by hand, because opening a live bus at the wrong speed disturbs it.
 - ELM327/STN adapters can only send the id width they're connected in. A 29-bit probe on an 11-bit connection returns an adapter error, and discovery skips the rest of that width with a note telling the technician to reconnect in 29-bit mode.
 - Each channel receives every bus frame, so the daemon keeps at most `MAX_DIAG_CHANNELS` (32) open per connection and closes the least recently used.
 - `tests/ws_gate.rs::tester_present_sweep_finds_exactly_the_simulated_modules` sweeps the virtual Falcon through the real server: IC, ABS and PCM answer, nothing else.

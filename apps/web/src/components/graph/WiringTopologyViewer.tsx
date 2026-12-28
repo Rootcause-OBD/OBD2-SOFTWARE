@@ -58,7 +58,7 @@ export function WiringTopologyViewer({
         return (
           <li
             key={n.id}
-            className={`min-h-[44px] rounded-lg border px-3 py-2 ${hot ? "border-danger/60 bg-danger-soft" : "border-line bg-raised"}`}
+            className={`min-h-[44px] rounded-lg border px-3 py-2 ${hot ? "border-danger/60 bg-panel" : "border-line bg-raised"}`}
           >
             <p className="font-mono text-xs font-semibold">{n.id}</p>
             <p className="text-[11px] text-muted">

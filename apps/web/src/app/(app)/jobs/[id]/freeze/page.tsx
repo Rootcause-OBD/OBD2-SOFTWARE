@@ -9,14 +9,14 @@ import { readFreezeFrame, type FreezeFrame, type ObdOutcome } from "@/lib/obd-re
 
 export default function FreezePage() {
   const { connected } = useVehicleLink();
-  const { diag } = useEdge();
+  const { diag, link } = useEdge();
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<ObdOutcome<FreezeFrame> | null>(null);
 
   const run = async () => {
     setBusy(true);
     try {
-      setResult(await readFreezeFrame(diag));
+      setResult(await readFreezeFrame(diag, link?.protocol));
     } finally {
       setBusy(false);
     }

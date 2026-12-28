@@ -186,6 +186,14 @@ def test_unsupported_high_confidence_is_downgraded():
     )
 
 
+def test_rules_do_not_dress_up_generic_checks_as_a_cause():
+    """The hypothesis reaches the customer report, so it must not name a made-up fault."""
+    cause = diagnose_session("s", ["C1145"], vehicle_profile="ford_falcon_ba")["ranked_causes"][0]
+    assert cause["confidence_band"] == "LOW" and not cause["cited_case_ids"]
+    assert cause["hypothesis"].startswith("No known cause on file for C1145")
+    assert "NODE:" not in cause["hypothesis"]
+
+
 def test_json_is_found_inside_prose():
     from app.services.llm import _first_json_object
 

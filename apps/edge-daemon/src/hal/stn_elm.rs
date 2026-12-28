@@ -77,7 +77,8 @@ impl StnProtocol {
         }
     }
 
-    fn can_bitrate(self) -> Option<(u32, bool)> {
+    /// Bit rate and whether ids are 29-bit, for the CAN protocols.
+    pub fn can_bitrate(self) -> Option<(u32, bool)> {
         match self {
             Self::Can11_500 => Some((500_000, false)),
             Self::Can29_500 => Some((500_000, true)),
@@ -398,14 +399,15 @@ impl<L: SerialLink> StnElmAdapter<L> {
     /// Sends one command and returns the response lines before the `>` prompt,
     /// without the echo, blank lines and progress messages.
     async fn command(&mut self, cmd: &str) -> Result<Vec<String>> {
+        let timeout = COMMAND_TIMEOUT;
         self.link.write_all(format!("{cmd}\r").as_bytes()).await?;
-        let deadline = Instant::now() + COMMAND_TIMEOUT;
+        let deadline = Instant::now() + timeout;
         let mut raw = Vec::new();
         let mut chunk = [0u8; 256];
         while !raw.contains(&b'>') {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                return Err(HalError::Timeout(COMMAND_TIMEOUT));
+                return Err(HalError::Timeout(timeout));
             }
             let n = self.link.read(&mut chunk, left).await?;
             raw.extend_from_slice(&chunk[..n]);
@@ -723,6 +725,16 @@ impl<L: SerialLink> StnElmAdapter<L> {
             }
         }
         Ok(())
+    }
+
+    /// `Auto`: finds the vehicle's bus, then fixes that protocol, so `open` runs on
+    /// a known bus. The search (in `init`) sends only the read-only OBD request
+    /// 01 00 (supported PIDs), on each protocol in turn.
+    pub async fn detect(&mut self) -> Result<StnProtocol> {
+        if self.protocol == StnProtocol::Auto {
+            self.init().await?;
+        }
+        Ok(self.protocol)
     }
 
     /// K-line or J1850 request with an explicit header (e.g. `[0x80, 0x12, 0xF1]`
@@ -1261,5 +1273,51 @@ mod tests {
         );
         a.open(500_000).await.unwrap();
         assert_eq!(a.device().unwrap().elm_version, "ELM327 v2.3");
+    }
+
+    const ELM_SETUP: &str = "> ATZ\\r\n< ELM327 v1.5\\r\\r>\n> ATE0\\r\n< ATE0\\rOK\\r\\r>\n> ATL0\\r\n< OK\\r\\r>\n> ATS1\\r\n< OK\\r\\r>\n> ATH1\\r\n< OK\\r\\r>\n> STI\\r\n< ?\\r\\r>\n";
+
+    fn probe(digit: char, reply: &str) -> String {
+        format!("> ATSP{digit}\\r\n< OK\\r\\r>\n> 0100\\r\n< {reply}\\r\\r>\n")
+    }
+
+    /// A 29-bit-only vehicle on Automatic: the search finds protocol 7, then
+    /// the adapter opens on it and speaks 29-bit ids.
+    #[tokio::test]
+    async fn automatic_finds_a_29_bit_vehicle() {
+        let silent: String = ['2', '1', '6', '8'].map(|d| probe(d, "NO DATA")).concat();
+        let found = probe('7', "18 DA F1 10 06 41 00 BE 3E B8 11");
+        let script = format!(
+            "{ELM_SETUP}{silent}{found}> ATSTFF\\r\n< OK\\r\\r>\n\
+             > ATCP18\\r\n< OK\\r\\r>\n> ATSHDB33F1\\r\n< OK\\r\\r>\n\
+             > 010D\\r\n< 18 DA F1 10 03 41 0D 00\\r\\r>\n"
+        );
+        let mut a = StnElmAdapter::new(
+            ReplaySerial::from_script(&script).unwrap(),
+            StnProtocol::Auto,
+        );
+        assert_eq!(a.detect().await.unwrap(), StnProtocol::Can29_500);
+        a.open(500_000).await.unwrap();
+        let ask = CanFrame::new(0x18DB_33F1, true, &[0x02, 0x01, 0x0D, 0, 0, 0, 0, 0]).unwrap();
+        a.send_frame(&ask).await.unwrap();
+        let reply = a.recv_frame(T).await.unwrap();
+        assert_eq!((reply.id(), reply.is_extended()), (0x18DA_F110, true));
+        assert!(a.link().is_finished(), "unused: {:?}", a.link().remaining());
+    }
+
+    #[tokio::test]
+    async fn automatic_reports_no_vehicle() {
+        for reply in ["UNABLE TO CONNECT", "NO DATA"] {
+            let tried: String = ['2', '1', '6', '8', '7', '9', '3', '4', '5']
+                .map(|d| probe(d, reply))
+                .concat();
+            let mut a = StnElmAdapter::new(
+                ReplaySerial::from_script(&format!("{ELM_SETUP}{tried}")).unwrap(),
+                StnProtocol::Auto,
+            );
+            let e = a.detect().await.unwrap_err();
+            assert!(matches!(e, HalError::Protocol(_)), "{e}");
+            assert!(a.link().is_finished(), "unused: {:?}", a.link().remaining());
+        }
     }
 }

@@ -17,10 +17,13 @@ interface JobValue {
   /** Latest scan in this browser session (module outcomes aren't stored server-side). */
   scan: { at: number; results: ModuleResult[] } | null;
   setScan: (s: { at: number; results: ModuleResult[] } | null) => void;
-  /** Codes were cleared successfully in this session (pre-ticks the close-out). */
+  /** A clear was confirmed by a rescan in this browser tab, and no code has come back since (pre-ticks the close-out). */
   cleared: boolean;
   setCleared: (v: boolean) => void;
 }
+
+/** Kept for this browser tab: a reload or a look at another job must not forget a confirmed clear. */
+const clearedKey = (id: string) => `rootcause.cleared.${id}`;
 
 const Ctx = createContext<JobValue | null>(null);
 
@@ -31,7 +34,29 @@ export function JobProvider({ id, children }: { id: string; children: React.Reac
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<ApiError | null>(null);
   const [scan, setScan] = useState<JobValue["scan"]>(null);
-  const [cleared, setCleared] = useState(false);
+  const [clearConfirmed, setClearConfirmed] = useState(false);
+
+  useEffect(() => {
+    try {
+      setClearConfirmed(sessionStorage.getItem(clearedKey(id)) === "1");
+    } catch {
+      setClearConfirmed(false);
+    }
+  }, [id]);
+
+  const setCleared = useCallback(
+    (v: boolean) => {
+      setClearConfirmed(v);
+      try {
+        if (v) sessionStorage.setItem(clearedKey(id), "1");
+        else sessionStorage.removeItem(clearedKey(id));
+      } catch {
+        // No storage: it still holds until the job is left.
+      }
+    },
+    [id],
+  );
+  const cleared = clearConfirmed && !!job && job.dtcs.every((d) => d.status === "cleared" || d.status === "history");
 
   const setJob = useCallback(
     (j: Job) => {
@@ -70,7 +95,7 @@ export function JobProvider({ id, children }: { id: string; children: React.Reac
 
   const value = useMemo(
     () => ({ job, loading, error, reload, update, setJob, scan, setScan, cleared, setCleared }),
-    [job, loading, error, reload, update, setJob, scan, cleared],
+    [job, loading, error, reload, update, setJob, scan, cleared, setCleared],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
