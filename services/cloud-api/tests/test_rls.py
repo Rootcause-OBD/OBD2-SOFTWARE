@@ -6,7 +6,9 @@ reachable Postgres these tests are skipped with "needs Postgres", never passed.
 """
 
 import os
+import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -399,6 +401,30 @@ def test_telemetry_partitions_are_created_filled_and_dropped(db):
         dropped = c.execute(text("SELECT dropped FROM prune_telemetry_by_tier()")).scalar_one()
         assert dropped == 1  # 2020: older than any plan keeps
         assert _partition_of(c, tid) == [this_month, f"telemetry_y{far:%Y}m06"]
+
+
+def test_two_runs_creating_the_same_partition_do_not_clash(db):
+    """The daily job and an admin's retention run can overlap."""
+    owner, _ = db
+    ensure = text("SELECT ensure_telemetry_partition('2031-03-10T00:00:00Z')")
+
+    def second_run() -> bool:
+        with owner.begin() as c:
+            return c.execute(ensure).scalar_one()
+
+    with ThreadPoolExecutor(1) as pool:
+        with owner.begin() as first:
+            assert first.execute(ensure).scalar_one() is True
+            second = pool.submit(second_run)
+            waiting = text(
+                "SELECT count(*) FROM pg_locks WHERE NOT granted "
+                "AND relation = 'telemetry'::regclass"
+            )
+            deadline = time.monotonic() + 5
+            while not first.execute(waiting).scalar_one():
+                assert time.monotonic() < deadline, "the second run never waited"
+                time.sleep(0.02)
+        assert second.result(timeout=10) is False
 
 
 def test_an_owner_without_superuser_or_bypassrls_can_run_everything():

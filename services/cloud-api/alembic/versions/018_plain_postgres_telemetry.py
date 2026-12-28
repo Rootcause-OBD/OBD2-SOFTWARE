@@ -111,6 +111,10 @@ def upgrade() -> None:
             -- Reads go on; inserts wait, so none can reach the default partition
             -- between moving its rows and attaching the new one.
             LOCK TABLE ONLY telemetry IN SHARE ROW EXCLUSIVE MODE;
+            -- Another run may have created it while this one waited for the lock.
+            IF to_regclass('public.' || part) IS NOT NULL THEN
+                RETURN false;
+            END IF;
             EXECUTE format('CREATE TABLE %I (LIKE telemetry INCLUDING DEFAULTS INCLUDING INDEXES)',
                            part);
             EXECUTE format(
