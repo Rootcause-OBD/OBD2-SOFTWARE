@@ -37,7 +37,7 @@ Accepted from the CEO, design, DX and engineering reviews in `docs/reviews/2026-
 | A-ENG-4 | 1.2 | One `SafetyInterlock::check()` entry that every transport calls; no per-transport gating | Test fails if any transport sends a gated request without passing through it |
 | A-CEO-4 | 1.2, 2.1 | Gated-command audit log: every gated attempt, allowed or refused, writes user, vehicle, ECU, service, outcome and NRC locally, then syncs to an `audit_log` table | One row per attempt |
 | A-ENG-2 | 1.3 | Each profile's `did_maps` names its speed source. K-line is half-duplex with one ECU session at a time, so it reads speed from the target ECU, or re-initializes to the DME | Refuses with `PRECONDITION_UNKNOWN` on the virtual pre-03/2007 E90 when no fresh speed is available |
-| A-ENG-9 | 1.3, 2.1 | Ring buffer capped (default 2 GB), evicting oldest synced rows and never unsynced ones; Timescale compression after 7 days, retention by tier | Cap and eviction test |
+| A-ENG-9 | 1.3, 2.1 | Ring buffer capped (default 2 GB), evicting oldest synced rows and never unsynced ones; retention by tier (Timescale compression dropped by ADR-001) | Cap and eviction test |
 | A-CEO-2 | 2.2 | Idempotent sync: `batch_id` plus watermark; transactional outbox so a partial failure leaves the batch to retry | Duplicate and partial-failure tests |
 | A-CEO-6 | 2.2, 4.1 | Case capture ships in Release 1: from the session overview the tech marks the actual fix, which feeds `cases/publish`. This is how the Phase 3 data gate fills | E2E: mark fix → anonymized case stored |
 | A-ENG-5 | 2.1 | `FORCE ROW LEVEL SECURITY` on all tenant tables; app connects as a non-owner role; tenant set with `SET LOCAL` per transaction | One pooled connection reused across two tenants leaks nothing |
@@ -70,11 +70,11 @@ Accepted from the CEO, design, DX and engineering reviews in `docs/reviews/2026-
 - `infra/docker-compose.yml`
 
 **Implementation contract**
-- `infra/docker-compose.yml` runs: postgres `timescale/timescaledb-ha:pg16` (TimescaleDB and pgvector); neo4j `neo4j:5-community` with APOC; redis `redis:7-alpine`; S3-compatible object storage, bucket `automotive-traces-au` (SeaweedFS 4.48 locally: MinIO withdrew its community images in October 2025; code uses a generic `S3_ENDPOINT_URL`).
+- `infra/docker-compose.yml` runs: postgres `pgvector/pgvector` for pg16 (plain Postgres and pgvector; ADR-001 replaced TimescaleDB); neo4j `neo4j:5-community` with APOC; redis `redis:7-alpine`; S3-compatible object storage, bucket `automotive-traces-au` (SeaweedFS 4.48 locally: MinIO withdrew its community images in October 2025; code uses a generic `S3_ENDPOINT_URL`).
 - `.env.example` enforces `AWS_REGION=ap-southeast-2` and `DATA_RESIDENCY_ENFORCE=true`, and adds `LEASE_SIGNING_KEY_REF` (secret-manager reference, never a key in the repo), `LEASE_SIGNING_KID`, `VIN_HMAC_KEY_REF`, `EDGE_ALLOWED_ORIGINS` (production app origin, plus `http://localhost:3000` in dev only), `EMBEDDING_MODEL=sentence-transformers/all-MiniLM-L6-v2`.
 
 **Verification gate**
-- `docker compose -f infra/docker-compose.yml up -d` (run as `just infra-gate`) brings postgres, neo4j, redis and S3 storage to healthy. `SELECT extname FROM pg_extension;` shows `timescaledb` and `vector`.
+- `docker compose -f infra/docker-compose.yml up -d` (run as `just infra-gate`) brings postgres, neo4j, redis and S3 storage to healthy. `SELECT extname FROM pg_extension;` shows `vector`.
 
 #### Task 0.2: Canonical wire schemas and safety policy
 
@@ -222,7 +222,7 @@ Tagged-union envelopes over `ws://127.0.0.1:8765`. Every request carries a clien
 **Target paths**: `services/cloud-api/app/db/models.py`, `services/cloud-api/alembic/versions/001_init_multi_tenant_rls.py`
 
 **Implementation contract**
-- Tables: `tenants`, `users`, `tenant_memberships` (`OWNER`/`LEAD_TECH`/`TECH`), `vehicles`, `diagnostic_sessions`, `telemetry_samples` (hypertable), `resolved_cases`, `custom_dbc_files`, `wiring_schematics`.
+- Tables: `tenants`, `users`, `tenant_memberships` (`OWNER`/`LEAD_TECH`/`TECH`), `vehicles`, `diagnostic_sessions`, `telemetry` (partitioned by month, ADR-001), `resolved_cases`, `custom_dbc_files`, `wiring_schematics`.
 - `vehicles`: `vin_hmac` (HMAC-SHA256, key from `VIN_HMAC_KEY_REF`), `wmi_vds`, `make`, `model`, `year`.
 - `resolved_cases`: `embedding vector(384)` + HNSW (cosine), `embedding_model text`, `feature_vector real[]`.
 - RLS on every tenant-owned table using `current_setting('app.current_tenant_id')::uuid`.
@@ -237,7 +237,7 @@ Tagged-union envelopes over `ws://127.0.0.1:8765`. Every request carries a clien
 - `signing.py`: Ed25519 key from secret manager, `kid` in every JWT header; public key + `kid` exported at build time into `cloud_keys.rs`.
 - `POST /api/v1/auth/edge-lease`: JWT (`aud=edge-daemon`) with `tenant_id`, `tier`, `aasra_verified`, `features`, `lease_ver`, optional `rcid`. Community leases last 72 h; paid-feature leases last 12 h.
 - `POST /api/v1/auth/edge-pairing`: 5 min JWT, `aud=edge-ws`, `user_id`, `tenant_id`, requesting `origin`.
-- `POST /api/v1/sessions/sync`: compressed telemetry/DTC batches → TimescaleDB; raw CAN traces → S3 ap-southeast-2 (SeaweedFS locally).
+- `POST /api/v1/sessions/sync`: compressed telemetry/DTC batches → Postgres; raw CAN traces → S3 ap-southeast-2 (SeaweedFS locally).
 - `POST /api/v1/cases/publish`: strip PII, workshop IDs, VIN positions 10–17; keep `wmi_vds`, DTCs, feature vector, canonical summary.
 
 **Verification gate**

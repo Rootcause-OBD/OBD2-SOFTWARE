@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Task 0.1 Verification Gate: bring up local infrastructure and prove each service is usable.
-#   - postgres healthy, with the timescaledb and vector extensions installed
+#   - postgres healthy, with the vector extension installed
 #   - pgvector >= 0.8.0 (eng review contract assumption for iterative index scans, A-ENG-7)
 #   - neo4j healthy, with APOC loaded
 #   - redis answers PING
@@ -28,7 +28,6 @@ echo "== Postgres extensions"
 EXT=$("${COMPOSE[@]}" exec -T postgres psql -U "${POSTGRES_USER:-diag}" -d "${POSTGRES_DB:-diag}" -At \
   -c "SELECT extname || '=' || extversion FROM pg_extension ORDER BY extname;")
 echo "$EXT"
-grep -q '^timescaledb=' <<<"$EXT" || fail "timescaledb extension missing"
 VEC=$(grep '^vector=' <<<"$EXT" | cut -d= -f2) || fail "vector extension missing"
 python3 - "$VEC" <<'PY' || fail "pgvector $VEC is older than 0.8.0 (needed for iterative index scans, A-ENG-7)"
 import sys
@@ -55,6 +54,6 @@ echo "== S3 API (upload, download, delete)"
 scripts/s3-roundtrip.sh 90 || {
   "${COMPOSE[@]}" logs --tail=100 s3; fail "the S3 API refused an upload (logs above)"; }
 
-echo "GATE PASS: postgres (timescaledb, vector $VEC), neo4j (apoc), redis, s3 bucket $BUCKET (round trip ok)"
+echo "GATE PASS: postgres (vector $VEC), neo4j (apoc), redis, s3 bucket $BUCKET (round trip ok)"
 
 if [ "${1:-}" = "--down" ]; then "${COMPOSE[@]}" down -v; fi

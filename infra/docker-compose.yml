@@ -8,7 +8,7 @@ name: obd2-diag
 
 services:
   postgres:
-    image: timescale/timescaledb-ha:pg16 # bundles TimescaleDB and pgvector
+    image: pgvector/pgvector:0.8.2-pg16 # plain Postgres with a pgvector release Amazon RDS offers (ADR-001)
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-diag}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-diag}
@@ -16,7 +16,7 @@ services:
     ports:
       - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
-      - pgdata:/home/postgres/pgdata
+      - pgdata16:/var/lib/postgresql/data
       - ./postgres/init:/docker-entrypoint-initdb.d:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-diag} -d ${POSTGRES_DB:-diag}"]
@@ -84,6 +84,6 @@ services:
     restart: "no"
 
 volumes:
-  pgdata:
+  pgdata16: # the old `pgdata` volume holds a TimescaleDB image's files; not reused
   neo4jdata:
   s3data:
