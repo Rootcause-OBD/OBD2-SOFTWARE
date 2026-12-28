@@ -2,6 +2,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, api, type Me, type OidcGrant, type SessionGrant } from "@/lib/api";
+import { forgetWork } from "@/lib/browser-data";
 import { SSO_FLAG, loadAuthConfig } from "@/lib/sso";
 
 export const SESSION_KEY = "rootcause.session";
@@ -73,8 +74,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [error, setError] = useState<string | null>(null);
   const retryRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  // Bumped by every load and sign-out: a slower, older /me reply (or its retry)
+  // must not bring an account back after sign-out or a switch of workshop.
+  const loadSeq = useRef(0);
+
   const clear = useCallback(() => {
+    loadSeq.current += 1;
+    if (retryRef.current) clearTimeout(retryRef.current);
     writeToken(null);
+    forgetWork();
     setToken(null);
     setMe(null);
     setOffline(false);
@@ -84,13 +92,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const load = useCallback(
     async (t: string) => {
       if (retryRef.current) clearTimeout(retryRef.current);
+      const seq = ++loadSeq.current;
       try {
         const data = await api<Me>("/api/v1/auth/me", { token: t });
+        if (seq !== loadSeq.current) return;
         setMe(data);
         setOffline(false);
         setError(null);
         setStatus("signed_in");
       } catch (e) {
+        if (seq !== loadSeq.current) return;
         if (e instanceof ApiError && (e.status === 401 || e.status === 403)) {
           clear();
           setError("Your session has ended. Sign in again.");

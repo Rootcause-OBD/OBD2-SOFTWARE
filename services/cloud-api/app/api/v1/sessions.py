@@ -26,7 +26,12 @@ from app.db.models import (
 from app.db.session import tenant_session
 from app.observability.metrics import count, inc, observe
 from app.services import can_traces, object_store
-from app.services.anonymizer import anonymize_audit_entry, anonymize_case, anonymize_telemetry_row
+from app.services.anonymizer import (
+    anonymize_audit_entry,
+    anonymize_case,
+    anonymize_telemetry_row,
+    stored_wmi_vds,
+)
 from app.services.embeddings import cosine_similarity, embed
 
 router = APIRouter(prefix="/api/v1", tags=["sessions"])
@@ -492,7 +497,7 @@ def publish_resolved_case(req: PublishCaseRequest, principal: RequirePrincipal) 
     with tenant_session(principal.tenant_id) as store:
         row = ResolvedCase(
             id=case_id,
-            wmi_vds=scrubbed.get("wmi_vds") or None,
+            wmi_vds=stored_wmi_vds(scrubbed.get("wmi_vds")),
             engine_family=scrubbed.get("engine_family") or None,
             dtcs=list(scrubbed.get("dtcs") or []),
             canonical_summary=str(scrubbed.get("symptom_summary") or ""),

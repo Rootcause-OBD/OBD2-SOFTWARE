@@ -1,0 +1,73 @@
+// @vitest-environment jsdom
+import { act, cleanup, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { AuthProvider, SESSION_KEY, useAuth } from "@/context/auth";
+import { ACTIVE_JOB_KEY, copilotThreadKey } from "@/lib/browser-data";
+import { safeReturnTo } from "@/lib/sso";
+
+const token = `e30.${btoa(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 36_000 }))}.sig`;
+
+function Probe() {
+  const { status, me, signOut } = useAuth();
+  return (
+    <button onClick={signOut}>
+      {status}:{me?.user.email ?? "nobody"}
+    </button>
+  );
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  localStorage.setItem(SESSION_KEY, token);
+});
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  localStorage.clear();
+  sessionStorage.clear();
+});
+
+const meReply = () => new Response(JSON.stringify({ user: { email: "sam@example.com" }, workspace: { tenant_id: "t1" } }));
+
+it("a retry queued while offline doesn't bring the account back after sign-out", async () => {
+  const fetchMock = vi.fn().mockRejectedValueOnce(new TypeError("offline")).mockImplementation(async () => meReply());
+  vi.stubGlobal("fetch", fetchMock);
+  render(<AuthProvider><Probe /></AuthProvider>);
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  expect(screen.getByRole("button").textContent).toBe("signed_in:nobody");
+  act(() => screen.getByRole("button").click());
+  await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+  expect(screen.getByRole("button").textContent).toBe("signed_out:nobody");
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+});
+
+it("a reply still on its way at sign-out is ignored", async () => {
+  let answer: (r: Response) => void = () => {};
+  vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => { answer = resolve; })));
+  render(<AuthProvider><Probe /></AuthProvider>);
+  act(() => screen.getByRole("button").click());
+  await act(async () => { answer(meReply()); await vi.advanceTimersByTimeAsync(0); });
+  expect(screen.getByRole("button").textContent).toBe("signed_out:nobody");
+});
+
+it("sign-out removes the last vehicle and Copilot questions, not settings", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => meReply()));
+  localStorage.setItem(ACTIVE_JOB_KEY, "{}");
+  localStorage.setItem("rootcause.theme", "daylight");
+  sessionStorage.setItem(copilotThreadKey("j1"), "[]");
+  sessionStorage.setItem(copilotThreadKey("j2"), "[]");
+  render(<AuthProvider><Probe /></AuthProvider>);
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  act(() => screen.getByRole("button").click());
+  expect(Object.keys(sessionStorage)).toEqual([]);
+  expect(Object.keys(localStorage)).toEqual(["rootcause.theme"]);
+});
+
+it("return paths stay on this site", () => {
+  expect(safeReturnTo("/jobs/1?tab=2")).toBe("/jobs/1?tab=2");
+  expect(safeReturnTo("/", "/home?welcome=1")).toBe("/home?welcome=1");
+  for (const bad of [null, "", "jobs", "//evil", "https://evil", "/\\evil", "/\t/evil", "/\n/evil"]) {
+    expect(safeReturnTo(bad)).toBe("/home");
+  }
+});

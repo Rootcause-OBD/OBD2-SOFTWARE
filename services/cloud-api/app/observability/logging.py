@@ -53,6 +53,23 @@ class JsonFormatter(logging.Formatter):
         return json.dumps(entry, ensure_ascii=False)
 
 
+class DropQueryString(logging.Filter):
+    """Uvicorn's access line has the full URL. Query strings can hold secrets (an
+    invite token is enough to join a workshop), so only the path is kept."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if isinstance(args, tuple) and len(args) == 5 and isinstance(args[2], str):
+            record.args = (*args[:2], args[2].split("?", 1)[0], *args[3:])
+        return True
+
+
+def drop_query_strings_from_access_log() -> None:
+    log = logging.getLogger("uvicorn.access")
+    if not any(isinstance(f, DropQueryString) for f in log.filters):
+        log.addFilter(DropQueryString())
+
+
 def configure_json_logging(level: int = logging.INFO) -> None:
     root = logging.getLogger()
     if any(isinstance(h.formatter, JsonFormatter) for h in root.handlers):

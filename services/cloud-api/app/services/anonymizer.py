@@ -5,9 +5,14 @@ from __future__ import annotations
 import re
 from typing import Any
 
-_VIN_RE = re.compile(r"\b[A-HJ-NPR-Z0-9]{17}\b")
+# A VIN always has digits, so a 17-letter word is left alone.
+_VIN_RE = re.compile(r"\b(?=[A-Z]*[0-9])[A-HJ-NPR-Z0-9]{17}\b", re.IGNORECASE)
 _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
-_PHONE_RE = re.compile(r"\b(?:\+?61|0)[2-478](?:[ -]?\d){8}\b")
+# 0412 345 678, (08) 8123 4567, +61 412 345 678, +61 (0)412 345 678
+_PHONE_RE = re.compile(
+    r"(?<![\w+(])(?:\+?61[ -]?(?:\(0\)[ -]?)?|\(?0)[2-478]\)?(?:[ -]?[0-9]){8}\b"
+)
+_WMI_VDS_RE = re.compile(r"[A-HJ-NPR-Z0-9]{1,9}")
 
 
 def scrub_text(text: str) -> str:
@@ -19,16 +24,24 @@ def scrub_text(text: str) -> str:
 
 def anonymize_case(raw_case: dict[str, Any]) -> dict[str, Any]:
     """Removes tenant/user identifiers and full VINs; keeps WMI+VDS (positions 1-9) only."""
-    vin = str(raw_case.get("vin", ""))
-    wmi_vds = vin[:9] if len(vin) >= 9 else raw_case.get("wmi_vds", "UNKNOWN")
+    vin = str(raw_case.get("vin") or "")
+    # Cut even when the caller says it is already only the first nine.
+    wmi_vds = (vin if len(vin) >= 9 else str(raw_case.get("wmi_vds") or "")).strip().upper()[:9]
+    if not _WMI_VDS_RE.fullmatch(wmi_vds):
+        wmi_vds = "UNKNOWN"
     return {
         "wmi_vds": wmi_vds,
-        "engine_family": str(raw_case.get("engine_family", "unknown")),
-        "dtcs": sorted({str(c).upper() for c in raw_case.get("dtcs", [])}),
+        "engine_family": scrub_text(str(raw_case.get("engine_family", "unknown"))),
+        "dtcs": sorted({scrub_text(str(c)).upper() for c in raw_case.get("dtcs", [])}),
         "symptom_summary": scrub_text(str(raw_case.get("symptom_summary", ""))),
         "verified_fix": scrub_text(str(raw_case.get("verified_fix", ""))),
         "parts_replaced": [scrub_text(str(p)) for p in raw_case.get("parts_replaced", [])],
     }
+
+
+def stored_wmi_vds(value: str | None) -> str | None:
+    """``wmi_vds`` for the database, which takes exactly nine characters or nothing."""
+    return value if value and len(value) == 9 and _WMI_VDS_RE.fullmatch(value) else None
 
 
 def scrub_value(value: Any) -> Any:

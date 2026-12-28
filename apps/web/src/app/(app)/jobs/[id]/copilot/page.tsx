@@ -8,6 +8,7 @@ import { useAuth } from "@/context/auth";
 import { useJob } from "@/context/job";
 import { api, ApiError, type AnalysisInfo, type CopilotAnswer, type DiagnosisResult } from "@/lib/api";
 import { diagnosticCodes, diagnosisCauses, diagnosisIsStale, engineView, nextRunNote, PREVIOUS_DIAGNOSIS_NOTE } from "@/lib/analysis";
+import { copilotThreadKey } from "@/lib/browser-data";
 import { can } from "@/lib/permissions";
 import { describeDtc } from "@obd2/core/dtc-library";
 import { formatDateTime, safetyTierLabel } from "@/lib/format";
@@ -17,8 +18,6 @@ interface Turn {
   a: CopilotAnswer;
   at: string;
 }
-
-const threadKey = (id: string) => `rootcause.copilot.${id}`;
 
 function EngineBadge({ result }: { result: AnalysisInfo & { mode?: string } }) {
   const v = engineView(result);
@@ -61,7 +60,7 @@ export default function CopilotPage() {
   useEffect(() => {
     if (!job) return;
     try {
-      const raw = sessionStorage.getItem(threadKey(job.id));
+      const raw = sessionStorage.getItem(copilotThreadKey(job.id));
       setThread(raw ? (JSON.parse(raw) as Turn[]) : []);
     } catch {
       setThread([]);
@@ -110,7 +109,7 @@ export default function CopilotPage() {
       });
       const next = [...thread, { q, a, at: new Date().toISOString() }];
       setThread(next);
-      sessionStorage.setItem(threadKey(job.id), JSON.stringify(next.slice(-30)));
+      sessionStorage.setItem(copilotThreadKey(job.id), JSON.stringify(next.slice(-30)));
       setQuestion("");
     } catch (e) {
       setAskError(e instanceof ApiError ? e : new ApiError(0, String(e)));
@@ -127,7 +126,8 @@ export default function CopilotPage() {
           title="Root cause analysis"
           subtitle={d ? `Run ${formatDateTime(d.at)} on ${d.dtcs.join(", ") || "no codes"}` : "Ranks likely causes from this job's codes, the vehicle's wiring and resolved cases."}
           actions={
-            open ? (
+            // Saved on the job, so it needs the same right as editing it.
+            open && job.can_edit !== false ? (
               <Button size="sm" variant="blue" busy={busy} disabled={!codes.length} onClick={() => void diagnose()}>
                 {d ? "Run again" : "Diagnose"}
               </Button>

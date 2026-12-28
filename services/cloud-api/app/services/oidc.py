@@ -209,8 +209,12 @@ def _hash(state: str) -> str:
 
 
 def safe_return_to(value: str | None) -> str:
-    """Only same-site paths: '/jobs/1' yes; '//evil', 'https://…' or '/\\evil' no."""
+    """Only same-site paths: '/jobs/1' yes; '//evil', 'https://…' or '/\\evil' no.
+
+    Browsers drop tabs and newlines from URLs, so '/<tab>/evil' is '//evil' too."""
     if not value or not value.startswith("/") or value.startswith("//") or "\\" in value:
+        return "/"
+    if any(ord(c) < 0x20 for c in value):
         return "/"
     return value[:500]
 
@@ -386,7 +390,7 @@ def _check_app_verifier(challenge: str | None, verifier: str | None) -> None:
 
 
 def finish(*, code: str, state: str, client_verifier: str | None = None) -> SignedIn:
-    from app.services.identity import IdentityError, normalize_email
+    from app.services.identity import IdentityError, normalize_email, user_profile
 
     cfg = _require()
     st = _consume_state(state)
@@ -452,7 +456,11 @@ def finish(*, code: str, state: str, client_verifier: str | None = None) -> Sign
     elif invite:
         from app.api.v1.team import join_with_invite
 
-        tenant_id = join_with_invite(invite, user_id, email or "")
+        # An invite is matched on email, so an address the provider hasn't verified
+        # doesn't count; fall back to the one on the account.
+        if not (email and _verified(claims)):
+            email = str((user_profile(user_id) or {}).get("email") or "").lower()
+        tenant_id = join_with_invite(invite, user_id, email)
     inc("auth_oidc_login")
     return SignedIn(
         user_id=user_id, tenant_id=tenant_id, return_to=st["return_to"], created=created

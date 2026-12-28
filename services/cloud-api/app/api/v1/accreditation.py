@@ -86,6 +86,8 @@ def stream(key: str, ctype: str, filename: str) -> Response:
         data = object_store.get(key)
     except object_store.StorageError as exc:
         raise HTTPException(status_code=503, detail="File storage is unavailable.") from exc
+    # Headers are Latin-1: a name in another script would fail the download.
+    filename = "".join(c if c.isascii() else "_" for c in filename)
     return Response(
         content=data,
         media_type=ctype,
