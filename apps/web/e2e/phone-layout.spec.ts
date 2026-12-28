@@ -126,6 +126,17 @@ test("a confirmed clear is still ticked after a reload, until a code comes back"
   await expect(box).not.toBeChecked();
 });
 
+test("a scan that reads a code ends an earlier confirmed clear for good", async ({ page, context }) => {
+  await useStandIns(context);
+  await connectDemoCar(page);
+  await page.goto("/jobs/j1");
+  const flag = () => page.evaluate(() => sessionStorage.getItem("rootcause.cleared.j1"));
+  await page.evaluate(() => sessionStorage.setItem("rootcause.cleared.j1", "1"));
+  await page.getByRole("button", { name: /scan all modules|scan again/i }).first().click();
+  await expect(page.getByText(/^Scanned .* answered$/)).toBeVisible({ timeout: 30_000 });
+  await expect.poll(flag).toBeNull();
+});
+
 test("closing still shows as closed when the browser refuses storage", async ({ page, context }) => {
   await useStandIns(context);
   await context.addInitScript(() => {

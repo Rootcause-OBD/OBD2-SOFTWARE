@@ -97,6 +97,8 @@ export function DtcCard() {
       setScanning(null);
       setScanNotes(given ? scanNotes : notes);
       setScan({ at: Date.now(), results });
+      // A code read now ends an earlier confirmed clear; only another clear can confirm it again.
+      if (results.some((r) => r.dtcs.some((d) => d.status !== "history"))) setCleared(false);
       const reachable = results.filter((r) => r.outcome !== "other_network");
       if (reachable.every((r) => r.outcome === "no_response" || r.outcome === "error")) {
         setScanError("No module answered. Check the ignition is on and the adapter is seated, then scan again.");
@@ -120,7 +122,7 @@ export function DtcCard() {
       }
       return results;
     },
-    [job, targets, virtual, family, registryModules, edge, setScan, update, scanNotes],
+    [job, targets, virtual, family, registryModules, edge, setScan, setCleared, update, scanNotes],
   );
 
   useEffect(() => {
@@ -166,7 +168,9 @@ export function DtcCard() {
     // Verify by reading the codes back from the modules found by the last scan.
     const after = await runScan((scan?.results ?? []).filter((r) => r.outcome !== "other_network").map((r) => r.target));
     const remaining = after.flatMap((r) => r.dtcs).filter((d) => d.status !== "history");
-    setCleared(failed.length === 0 && remaining.length === 0);
+    // A module that didn't answer the rescan hasn't confirmed anything.
+    const answered = new Set(after.filter((r) => r.outcome === "codes" || r.outcome === "clear").map((r) => r.target.module));
+    setCleared(failed.length === 0 && remaining.length === 0 && modules.every((m) => answered.has(m)));
   };
 
   const storedDtcs = job?.dtcs ?? [];
