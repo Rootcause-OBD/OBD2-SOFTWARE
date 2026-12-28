@@ -32,8 +32,8 @@ Then `just infra-gate` works as usual.
 
 ## Native alternative
 
-If you can install packages but not run Docker: PostgreSQL 16 with the TimescaleDB and pgvector (≥ 0.8.0) extensions, Neo4j 5 with APOC, Redis 7, and any S3-compatible store. Point the variables in `.env` at them. `scripts/infra-gate.sh` itself expects Docker Compose, so verify the extensions by hand:
+If you can install packages but not run Docker: PostgreSQL 16 with the pgvector (≥ 0.8.0) extension, Neo4j 5 with APOC, Redis 7, and any S3-compatible store. Point the variables in `.env` at them. `scripts/infra-gate.sh` itself expects Docker Compose, so verify the extensions by hand:
 
 ```sql
-SELECT extname, extversion FROM pg_extension WHERE extname IN ('timescaledb', 'vector');
+SELECT extname, extversion FROM pg_extension WHERE extname = 'vector';
 ```

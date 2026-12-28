@@ -239,6 +239,9 @@ Expiry is enforced on every request, so it doesn't wait for a scheduled job.
 
 Retention runs from `uv run python -m app.cli compliance-daily`, which runs reminders,
 lapses and the purge.
+- The same run deletes live readings past the plan's retention and creates the coming
+  months' telemetry partitions. Nothing else does either, so a missed schedule means
+  readings are kept too long.
 - **Action for deployment:** schedule it once a day with the owner database role.
   There's no scheduler in this repo yet.
 - Admins can also trigger the purge with `POST /api/v1/admin/compliance/run-retention`.
