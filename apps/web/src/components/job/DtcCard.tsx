@@ -90,7 +90,7 @@ export function DtcCard() {
       for (let i = 0; i < list.length; i += 1) {
         if (stop.signal.aborted && !given) break;
         setScanning({ phase: "read", done: i, total: list.length, current: list[i].module, found: list.length });
-        results.push(await scanModule((r) => edge.diag(r), list[i]));
+        results.push(await scanModule((r) => edge.diag(r), list[i], edge.link?.protocol));
       }
       results.push(...elsewhere);
       stopRef.current = null;
