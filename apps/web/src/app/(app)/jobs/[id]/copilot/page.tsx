@@ -109,7 +109,11 @@ export default function CopilotPage() {
       });
       const next = [...thread, { q, a, at: new Date().toISOString() }];
       setThread(next);
-      if (isCurrentSession(token)) sessionStorage.setItem(copilotThreadKey(job.id), JSON.stringify(next.slice(-30)));
+      try {
+        if (isCurrentSession(token)) sessionStorage.setItem(copilotThreadKey(job.id), JSON.stringify(next.slice(-30)));
+      } catch {
+        /* storage blocked or full: the answer still shows */
+      }
       setQuestion("");
     } catch (e) {
       setAskError(e instanceof ApiError ? e : new ApiError(0, String(e)));

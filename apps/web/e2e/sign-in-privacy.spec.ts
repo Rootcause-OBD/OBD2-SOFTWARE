@@ -59,3 +59,23 @@ test("a Copilot answer that arrives after sign-out isn't kept", async ({ page, c
   await page.waitForTimeout(300);
   expect(await page.evaluate(() => sessionStorage.getItem("rootcause.copilot.j1"))).toBeNull();
 });
+
+test("a Copilot answer still shows when the browser can't store it", async ({ page, context }) => {
+  await useStandIns(context, { signedIn: true });
+  await context.route("**/api/v1/diagnose/j1/ask", (r) =>
+    r.fulfill({
+      json: { answer: "Check the hose.", recommended_next_step: "", cited_nodes: [] },
+      headers: { "access-control-allow-origin": "*" },
+    }),
+  );
+  await page.goto("/jobs/j1/copilot");
+  await page.getByLabel("Your question").fill("Why does it stall?");
+  await page.evaluate(() => {
+    Storage.prototype.setItem = () => {
+      throw new DOMException("full", "QuotaExceededError");
+    };
+  });
+  await page.getByRole("button", { name: "Ask", exact: true }).click();
+  await expect(page.getByText("Check the hose.")).toBeVisible();
+  await expect(page.getByLabel("Your question")).toHaveValue("");
+});

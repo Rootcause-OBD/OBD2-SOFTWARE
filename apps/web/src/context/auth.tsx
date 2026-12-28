@@ -131,13 +131,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     const t = readToken();
-    if (!t) {
-      setStatus("signed_out");
-      return;
-    }
-    setCurrentSession(t);
-    setToken(t);
-    void load(t);
+    if (t) {
+      setCurrentSession(t);
+      setToken(t);
+      void load(t);
+    } else setStatus("signed_out");
+    // Also when starting signed out: a tab that signs in later must still hear
+    // another tab signing out.
     const onStorage = (ev: StorageEvent) => {
       if (ev.key !== SESSION_KEY) return;
       const next = readToken();

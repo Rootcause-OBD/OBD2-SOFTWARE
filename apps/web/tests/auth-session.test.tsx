@@ -71,3 +71,20 @@ it("return paths stay on this site", () => {
     expect(safeReturnTo(bad)).toBe("/home");
   }
 });
+
+it("a tab that signed in itself follows a sign-out in another tab", async () => {
+  localStorage.clear();
+  vi.stubGlobal("fetch", vi.fn(async (url: string) =>
+    String(url).endsWith("/login") ? new Response(JSON.stringify({ access_token: token })) : meReply()));
+  let signIn: ReturnType<typeof useAuth>["signIn"];
+  function Grab() {
+    signIn = useAuth().signIn;
+    return null;
+  }
+  render(<AuthProvider><Probe /><Grab /></AuthProvider>);
+  await act(async () => { await signIn("sam@example.com", "x"); });
+  expect(screen.getByRole("button").textContent).toBe("signed_in:sam@example.com");
+  localStorage.removeItem(SESSION_KEY);
+  act(() => { window.dispatchEvent(new StorageEvent("storage", { key: SESSION_KEY })); });
+  expect(screen.getByRole("button").textContent).toBe("signed_out:nobody");
+});
