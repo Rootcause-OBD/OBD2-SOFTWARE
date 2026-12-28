@@ -26,7 +26,7 @@ export default function HelpPage() {
       <Card title="If live data is empty" className="mt-4">
         <ul className="list-disc space-y-1 pl-5 text-sm text-muted">
           <li>Key in RUN, not Accessories.</li>
-          <li>This VLink car is J1850 VPW — the daemon auto-detects it after Connect.</li>
+          <li>Leave the protocol on Automatic. The search can take over a minute on older cars.</li>
           <li>Community plan is read-only; clearing codes needs Pro+ and Active mode.</li>
         </ul>
       </Card>

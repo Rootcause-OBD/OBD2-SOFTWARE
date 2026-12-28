@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { Badge, Banner, ButtonLink, Card, EmptyState, PageHeader, Skeleton } from "@/components/ui";
 import { TeamCard } from "@/components/team/TeamCard";
 import { useAuth } from "@/context/auth";
@@ -27,15 +27,7 @@ export default function FleetPage() {
       .catch((e) => setError(e instanceof ApiError && e.offline ? "You're offline." : e instanceof Error ? e.message : String(e)));
   }, [token]);
 
-  const bySite = useMemo(() => {
-    const sites = team?.sites ?? [];
-    if (!sites.length) return [{ id: "default", name: me?.workspace.name ?? "Workshop", jobs: jobs?.jobs ?? [] }];
-    return sites.map((s) => ({
-      id: s.id,
-      name: s.name,
-      jobs: jobs?.jobs ?? [],
-    }));
-  }, [team, jobs, me]);
+  const openJobs = jobs?.jobs ?? [];
 
   if (!me) return <AccountUnavailable title="Fleet" />;
 
@@ -64,26 +56,23 @@ export default function FleetPage() {
         </Card>
       </div>
       <div className="grid gap-4 xl:grid-cols-[1.4fr_1fr]">
-        <div className="space-y-4">
-          {bySite.map((s) => (
-            <Card key={s.id} title={s.name} subtitle="Open work at this site">
-              {s.jobs.length ? (
-                <ul className="divide-y divide-line">
-                  {s.jobs.map((j) => (
-                    <li key={j.id}>
-                      <Link href={`/jobs/${j.id}`} className="flex min-h-[44px] items-center justify-between gap-2 py-2 hover:underline">
-                        <span>{j.vehicle_label || "Unnamed"}</span>
-                        <Badge tone="info">Open</Badge>
-                      </Link>
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <EmptyState title="No open jobs">Start a job from Vehicles.</EmptyState>
-              )}
-            </Card>
-          ))}
-        </div>
+        {/* Jobs aren't assigned to a site, so they are listed once for the workshop. */}
+        <Card title={me.workspace.name} subtitle="Open work across all sites">
+          {openJobs.length ? (
+            <ul className="divide-y divide-line">
+              {openJobs.map((j) => (
+                <li key={j.id}>
+                  <Link href={`/jobs/${j.id}`} className="flex min-h-[44px] items-center justify-between gap-2 py-2 hover:underline">
+                    <span>{j.vehicle_label || "Unnamed"}</span>
+                    <Badge tone="info">Open</Badge>
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <EmptyState title="No open jobs">Start a job from Vehicles.</EmptyState>
+          )}
+        </Card>
         <TeamCard />
       </div>
     </>
