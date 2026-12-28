@@ -134,8 +134,12 @@ export default function CloseoutPage() {
           engine_family: engineFamily.trim().slice(0, 120),
         },
       });
-      sessionStorage.removeItem(draftKey(job.id));
       setJob(closed);
+      try {
+        sessionStorage.removeItem(draftKey(job.id));
+      } catch {
+        // No storage: there was no kept write-up to remove. The job is closed either way.
+      }
     } catch (e) {
       setError(e instanceof ApiError ? (e.offline ? "You're offline. Nothing was saved; try again when you're back online." : e.message) : String(e));
     } finally {

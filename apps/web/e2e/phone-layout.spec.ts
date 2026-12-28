@@ -106,3 +106,44 @@ test("starting a job with a car connected puts the vehicle form on the first scr
   await page.getByRole("link", { name: "Start a job" }).first().click();
   await expect(page.getByRole("heading", { name: "2. Vehicle and customer" })).toBeInViewport();
 });
+
+test("a confirmed clear is still ticked after a reload, until a code comes back", async ({ page, context }) => {
+  await useStandIns(context);
+  let status = "cleared";
+  await context.route(/:8000\/api\/v1\/jobs\/j1$/, (r) =>
+    r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ...job, dtcs: [{ ...job.dtcs[0], status }] }) }),
+  );
+  const box = page.getByRole("checkbox", { name: /Codes were cleared/ });
+  // Codes missing from a later scan aren't proof that someone cleared them.
+  await page.goto("/jobs/j1/closeout");
+  await expect(box).not.toBeChecked();
+  await page.evaluate(() => sessionStorage.setItem("rootcause.cleared.j1", "1"));
+  await page.reload();
+  await expect(box).toBeChecked();
+  status = "confirmed";
+  await page.reload();
+  await expect(page.getByText("Codes cleared and rescanned")).toBeVisible();
+  await expect(box).not.toBeChecked();
+});
+
+test("closing still shows as closed when the browser refuses storage", async ({ page, context }) => {
+  await useStandIns(context);
+  await context.addInitScript(() => {
+    Storage.prototype.removeItem = () => {
+      throw new DOMException("blocked", "SecurityError");
+    };
+  });
+  const closeout = {
+    summary: "Split boot", actual_fix: "Replaced", parts_replaced: [], labour_notes: "", recommendations: "",
+    dtcs_cleared: false, case_id: null, closed_at: new Date().toISOString(),
+  };
+  await context.route(/:8000\/api\/v1\/jobs\/j1\/close$/, (r) =>
+    r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ...job, status: "CLOSED", closeout }) }),
+  );
+  await page.goto("/jobs/j1/closeout");
+  await page.getByLabel(/What you found/).fill("Split boot");
+  await page.getByLabel(/Repair carried out/).fill("Replaced");
+  await page.getByRole("button", { name: "Close job" }).click();
+  await page.getByRole("button", { name: "Yes, close it" }).click();
+  await expect(page.getByText(/^Job closed /)).toBeVisible();
+});
