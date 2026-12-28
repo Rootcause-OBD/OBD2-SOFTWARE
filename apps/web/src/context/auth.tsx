@@ -90,8 +90,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   // must not bring an account back after sign-out or a switch of workshop.
   const loadSeq = useRef(0);
 
+  // Bumped by sign-out and by each move to another workshop, so a grant is used
+  // only if nobody signed out or picked again while it was on its way.
+  const moveSeq = useRef(0);
+
   const clear = useCallback(() => {
     loadSeq.current += 1;
+    moveSeq.current += 1;
     if (retryRef.current) clearTimeout(retryRef.current);
     writeToken(null);
     forgetWork();
@@ -197,19 +202,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const switchWorkspace = useCallback(
     async (tenantId: string) => {
+      const seq = ++moveSeq.current;
       const grant = await api<SessionGrant>("/api/v1/auth/switch-workspace", {
         body: { tenant_id: tenantId },
         token,
       });
-      if (isCurrentSession(token)) await adopt(grant); // not if they signed out meanwhile
+      if (seq === moveSeq.current) await adopt(grant);
     },
     [adopt, token],
   );
 
   const acceptInvite = useCallback(
     async (inviteToken: string) => {
+      const seq = ++moveSeq.current;
       const grant = await api<SessionGrant>("/api/v1/team/invites/accept", { body: { token: inviteToken }, token });
-      if (isCurrentSession(token)) await adopt(grant);
+      if (seq === moveSeq.current) await adopt(grant);
     },
     [adopt, token],
   );

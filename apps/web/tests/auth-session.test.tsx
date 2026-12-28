@@ -113,3 +113,30 @@ it("work still finishing at sign-out can't sign the account back in", async () =
   expect(screen.getByRole("button").textContent).toBe("signed_out:nobody");
   expect(localStorage.getItem(SESSION_KEY)).toBeNull();
 });
+
+it.each([["in order", [0, 1]], ["out of order", [1, 0]]])(
+  "the last workshop picked wins when answers arrive %s",
+  async (_name, order) => {
+    const answers: ((r: Response) => void)[] = [];
+    vi.stubGlobal("fetch", vi.fn((url: string) =>
+      String(url).endsWith("/switch-workspace")
+        ? new Promise<Response>((resolve) => { answers.push(resolve); })
+        : Promise.resolve(meReply())));
+    let auth!: ReturnType<typeof useAuth>;
+    function Grab() {
+      auth = useAuth();
+      return null;
+    }
+    render(<AuthProvider><Grab /></AuthProvider>);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    const { switchWorkspace } = auth;
+    const switches = [switchWorkspace("t2"), switchWorkspace("t3")];
+    for (const i of order) {
+      await act(async () => {
+        answers[i](new Response(JSON.stringify({ access_token: `${token}${i}` })));
+        await switches[i];
+      });
+    }
+    expect(localStorage.getItem(SESSION_KEY)).toBe(`${token}1`);
+  },
+);
