@@ -32,3 +32,9 @@ database_id = "814cf6ef-c391-4aea-8878-dd4da0a82544"
 
 [triggers]
 crons = ["*/5 * * * *"]
+
+# Workspace 001 only. The service has no public terminal URL.
+[[services]]
+binding = "LINUX_TERMINAL"
+service = "jarvis-linux-workspace"
+entrypoint = "TerminalService"

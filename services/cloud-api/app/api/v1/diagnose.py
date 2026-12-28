@@ -179,6 +179,10 @@ def run_with_quota(principal, rules: dict[str, Any], call_llm) -> dict[str, Any]
                 charged = False
                 reason = "llm_error"
                 result = rules
+            except Exception:
+                # Not an answer either: the workshop doesn't pay for our error.
+                refund_ai_quota(principal.tenant_id)
+                raise
     if charged:
         inc("ai_llm_answers")
     else:

@@ -25,12 +25,16 @@ export default function KnowledgePage() {
   useEffect(() => {
     setCases(null);
     setCasesError(null);
+    let current = true; // a slow answer for an earlier search must not replace this one
     const t = setTimeout(() => {
       api<{ cases: ResolvedCase[] }>(`/api/v1/cases${isCode ? `?dtc=${code}` : ""}`, { token })
-        .then((r) => setCases(r.cases))
-        .catch((e) => setCasesError(e instanceof ApiError ? e : new ApiError(0, String(e))));
+        .then((r) => current && setCases(r.cases))
+        .catch((e) => current && setCasesError(e instanceof ApiError ? e : new ApiError(0, String(e))));
     }, 250);
-    return () => clearTimeout(t);
+    return () => {
+      current = false;
+      clearTimeout(t);
+    };
   }, [token, code, isCode]);
 
   useEffect(() => {

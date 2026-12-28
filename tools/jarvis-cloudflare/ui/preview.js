@@ -121,14 +121,99 @@ function toast(msg) {
   toastTimer = setTimeout(() => el.classList.remove('visible'), 4000);
 }
 
+function formatInline(raw) {
+  let s = esc(raw);
+  // Safe https:// markdown links [label](https://...)
+  s = s.replace(/\[([^\]]+)\]\((https:\/\/[^\s)]+)\)/g,
+    (_, label, url) => `<a href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`);
+  // Inline code
+  s = s.replace(/`([^`\n]+)`/g, '<code class="inline-code">$1</code>');
+  // Bold & italic
+  s = s.replace(/\*\*([^\n*]+)\*\*/g, '<strong>$1</strong>');
+  s = s.replace(/(^|[^*])\*([^\n*]+)\*(?!\*)/g, '$1<em>$2</em>');
+  return s;
+}
+
+function formatTextBlock(block) {
+  const lines = block.split('\n');
+  const out = [];
+  let inUl = false;
+  let inOl = false;
+  let para = [];
+
+  const flushPara = () => {
+    if (!para.length) return;
+    out.push('<p>' + para.map(formatInline).join('\n') + '</p>');
+    para = [];
+  };
+  const closeLists = () => {
+    if (inUl) { out.push('</ul>'); inUl = false; }
+    if (inOl) { out.push('</ol>'); inOl = false; }
+  };
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) {
+      flushPara();
+      closeLists();
+      continue;
+    }
+    if (/^---+$/.test(trimmed)) {
+      flushPara();
+      closeLists();
+      out.push('<hr>');
+      continue;
+    }
+    const h = trimmed.match(/^(#{1,4})\s+(.+)$/);
+    if (h) {
+      flushPara();
+      closeLists();
+      const level = Math.min(4, Math.max(2, h[1].length + 1));
+      out.push(`<h${level}>${formatInline(h[2])}</h${level}>`);
+      continue;
+    }
+    const bq = trimmed.match(/^>\s?(.*)$/);
+    if (bq) {
+      flushPara();
+      closeLists();
+      out.push(`<blockquote>${formatInline(bq[1])}</blockquote>`);
+      continue;
+    }
+    const ul = trimmed.match(/^[-*•]\s+(.+)$/);
+    if (ul) {
+      flushPara();
+      if (inOl) { out.push('</ol>'); inOl = false; }
+      if (!inUl) { out.push('<ul>'); inUl = true; }
+      out.push(`<li>${formatInline(ul[1])}</li>`);
+      continue;
+    }
+    const ol = trimmed.match(/^\d+\.\s+(.+)$/);
+    if (ol) {
+      flushPara();
+      if (inUl) { out.push('</ul>'); inUl = false; }
+      if (!inOl) { out.push('<ol>'); inOl = true; }
+      out.push(`<li>${formatInline(ol[1])}</li>`);
+      continue;
+    }
+    closeLists();
+    para.push(line);
+  }
+  flushPara();
+  closeLists();
+  return out.join('');
+}
+
 function formatReply(value) {
-  return String(value ?? '').split(/(```[\s\S]*?(?:```|$))/g).map((part, i) => {
-    if (i % 2 === 1) {
-      const lang = part.match(/^```([a-zA-Z0-9_+-]*)\n?/)?.[1] || 'text';
+  const src = String(value ?? '');
+  const parts = src.split(/(```[\s\S]*?(?:```|$))/g);
+  return parts.map((part, idx) => {
+    if (idx % 2 === 1) {
+      const firstLine = part.match(/^```([a-zA-Z0-9_+-]*)\n?/);
+      const lang = firstLine?.[1] || 'text';
       const code = part.replace(/^```[^\n]*\n?/, '').replace(/```$/, '');
       return `<div class="code-block"><div class="code-block-head"><span>${esc(lang)}</span><button type="button" class="msg-action-btn" data-copy-code="1">Copy code</button></div><pre><code>${esc(code)}</code></pre></div>`;
     }
-    return '<p>' + esc(part).replace(/\*\*([^\n*]+)\*\*/g, '<strong>$1</strong>').replace(/`([^`\n]+)`/g, '<code class="inline-code">$1</code>') + '</p>';
+    return formatTextBlock(part);
   }).join('');
 }
 
@@ -136,13 +221,15 @@ function renderSidebar() {
   const navBtn = (id, label) => `<button type="button" class="nav-item ${page === id ? 'is-active' : ''}" data-page="${id}"><span>${esc(label)}</span></button>`;
   const q = threadSearch.trim().toLowerCase();
   const threads = data.threads.filter(t => !q || t.title.toLowerCase().includes(q));
-  $('#desktop-nav').innerHTML =
-    `<div class="nav-section"><span class="nav-section-label">Workspace</span>` +
+  const navEl = $('#desktop-nav');
+  const workspaceOpen = page !== 'chat' || !!navEl.querySelector('.workspace-nav')?.open;
+  navEl.innerHTML =
+    `<details class="workspace-nav"${workspaceOpen ? ' open' : ''}><summary>Workspace tools</summary><div class="workspace-nav-items">` +
       navBtn('tasks', 'Tasks & Approvals') +
       navBtn('missions', 'Missions') +
       navBtn('skills', 'Skills & Plugins') +
       navBtn('settings', 'Settings') +
-    `</div>` +
+    `</div></details>` +
     `<div class="nav-section"><span class="nav-section-label">Demo chats</span>` +
       threads.map(t => `<div class="thread-item ${activeThread === t.id && page === 'chat' ? 'is-active' : ''}"><button type="button" class="thread-open" data-thread="${esc(t.id)}">${esc(t.title)}</button></div>`).join('') +
     `</div>`;
@@ -165,13 +252,13 @@ function render() {
     v.innerHTML =
       `<div class="chat-log ${empty ? 'is-empty' : ''}" id="chat-log">` +
         (empty
-          ? `<div class="chat-welcome"><h1>JARVIS Chat Workstation.</h1><p>Interactive preview with sample threads, skills, and settings.</p></div>`
+          ? `<div class="chat-welcome"><h1>What are we working on?</h1><div class="starter-grid"><button type="button" class="starter-card" data-fill="Give me a concise business briefing."><strong>Plan my day</strong></button><button type="button" class="starter-card" data-fill="Help me review the RootCause codebase."><strong>Work on code</strong></button><button type="button" class="starter-card" data-fill="/terminal status"><strong>Linux terminal</strong></button></div></div>`
           : data.messages.map((m, i) => m.role === 'user'
             ? `<article class="message user"><div class="message-body">${esc(m.content)}</div></article>`
             : `<article class="message assistant"><span class="message-avatar">J</span><div class="message-body"><div class="message-head"><span>JARVIS</span></div><div class="message-prose">${formatReply(m.content)}</div><div class="message-actions"><button type="button" class="msg-action-btn" data-copy-reply="${i}">Copy</button></div></div></article>`
           ).join('')) +
       `</div>` +
-      `<div class="composer-dock"><form id="chat-form"><div class="composer-shell"><div id="slash-menu" class="slash-menu" hidden></div><textarea id="chat-input" rows="1" placeholder="Preview mode — try typing / for tools & skills…"></textarea><div class="composer-bar"><div class="composer-left"><button type="button" id="slash-trigger" class="icon-btn sm">/</button></div><div class="composer-right"><button type="submit" class="send-btn">↑</button></div></div></div><p class="composer-disclaimer">Preview only. Sign in to the live workspace to send messages.</p></form></div>`;
+      `<div class="composer-dock"><form id="chat-form"><div class="composer-shell"><div id="slash-menu" class="slash-menu" hidden></div><textarea id="chat-input" rows="1" aria-label="Message JARVIS" placeholder="Message JARVIS…"></textarea><div class="composer-bar"><div class="composer-left"><button type="button" id="slash-trigger" class="icon-btn sm tools-trigger" aria-label="Open tools and slash commands">Tools</button></div><div class="composer-right"><button type="submit" class="send-btn">↑</button></div></div></div><p class="composer-disclaimer">Preview only. Sign in to the live workspace to send messages.</p></form></div>`;
     attachSlashMenu({
       input: $('#chat-input'),
       menu: $('#slash-menu'),
@@ -204,9 +291,10 @@ document.addEventListener('click', async e => {
   }
   if (t.id === 'drawer-backdrop') { drawerOpen = false; document.body.classList.remove('drawer-open'); return; }
   if (t.id === 'inspector-toggle' || t.id === 'inspector-close') { inspectorOpen = t.id === 'inspector-toggle' ? !inspectorOpen : false; render(); return; }
-  if (t.dataset.action === 'new-chat') { activeThread = 'new'; data.messages = []; page = 'chat'; render(); return; }
-  if (t.dataset.thread) { activeThread = t.dataset.thread; data.messages = [...(demoThreads[activeThread] || [])]; page = 'chat'; render(); return; }
-  if (t.dataset.page) { e.preventDefault(); page = t.dataset.page === 'plugins' ? 'settings' : t.dataset.page; if (t.dataset.openSettingsTab) settingsTab = t.dataset.openSettingsTab; location.hash = page; render(); return; }
+  if (t.dataset.fill) { const input = $('#chat-input'); if (input) { input.value = t.dataset.fill; input.focus(); } return; }
+  if (t.dataset.action === 'new-chat') { activeThread = 'new'; data.messages = []; page = 'chat'; location.hash = 'chat'; drawerOpen = false; document.body.classList.remove('drawer-open'); render(); return; }
+  if (t.dataset.thread) { activeThread = t.dataset.thread; data.messages = [...(demoThreads[activeThread] || [])]; page = 'chat'; location.hash = 'chat'; drawerOpen = false; document.body.classList.remove('drawer-open'); render(); return; }
+  if (t.dataset.page) { e.preventDefault(); page = t.dataset.page === 'plugins' ? 'settings' : t.dataset.page; if (t.dataset.openSettingsTab) settingsTab = t.dataset.openSettingsTab; location.hash = page; drawerOpen = false; document.body.classList.remove('drawer-open'); render(); return; }
   if (t.dataset.pluginTab) { pluginTab = t.dataset.pluginTab; render(); return; }
   if (t.dataset.settingsTab) { settingsTab = t.dataset.settingsTab; render(); return; }
   if (t.dataset.copyReply !== undefined) { const m = data.messages[Number(t.dataset.copyReply)]; if (m) { await navigator.clipboard.writeText(m.content); toast('Reply copied.'); } return; }

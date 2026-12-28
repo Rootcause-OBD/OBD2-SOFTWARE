@@ -51,6 +51,18 @@ function BillingInner() {
     void load();
   }, [load]);
 
+  // Browser Back from Stripe can restore this page exactly as it was left, with the
+  // pressed button still busy and every other one disabled.
+  useEffect(() => {
+    const onShow = (e: PageTransitionEvent) => {
+      if (!e.persisted) return;
+      setBusy(null);
+      void load();
+    };
+    window.addEventListener("pageshow", onShow);
+    return () => window.removeEventListener("pageshow", onShow);
+  }, [load]);
+
   // After Stripe returns, the webhook may land a few seconds later: poll briefly.
   useEffect(() => {
     if (checkout !== "success") return;
@@ -156,6 +168,9 @@ function BillingInner() {
               ) : null}
             </p>
             {state.trial_ends_at ? <p>Trial ends {formatDate(state.trial_ends_at)}.</p> : null}
+            {state.billing_status === "incomplete" ? (
+              <p>The first payment didn&apos;t go through, so the plan hasn&apos;t started. Pay it from Invoices &amp; payment method, or choose a plan again after 24 hours.</p>
+            ) : null}
             {state.billing_grace_until ? <p className="text-danger-ink">Paid features stay on until {formatDateTime(state.billing_grace_until)}.</p> : null}
             <p className="text-muted">
               {state.seats} seat{state.seats === 1 ? "" : "s"} · {state.sites} site{state.sites === 1 ? "" : "s"}

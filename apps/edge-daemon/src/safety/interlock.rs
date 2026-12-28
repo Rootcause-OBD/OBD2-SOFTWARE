@@ -204,7 +204,8 @@ struct State {
     rpm: Option<Reading>,
     battery: Option<Reading>,
     tokens: HashMap<String, TokenRecord>,
-    halts: HashMap<(String, u32, u32), Halt>,
+    /// SecurityAccess halts per ECU (tx, rx), whatever protocol label was used.
+    halts: HashMap<(u32, u32), Halt>,
     immo: Option<ImmoLease>,
     immo_registry: Option<ImmoRegistry>,
     /// Plan of the session's diagnostic lease (COMMUNITY until one is set).
@@ -757,12 +758,11 @@ impl SafetyInterlock {
     }
 
     fn security_halt(s: &mut State, req: &GatedRequest<'_>) -> Option<Refusal> {
-        let is_security = matches!(req.protocol, DiagProtocol::Uds | DiagProtocol::Kwp2000)
-            && req.payload.first() == Some(&0x27);
-        if !is_security {
+        // The bytes decide, not the label: 0x27 sent as "OBD" is SecurityAccess too.
+        if req.payload.first() != Some(&0x27) {
             return None;
         }
-        let key = (req.protocol.to_string(), req.tx, req.rx);
+        let key = (req.tx, req.rx);
         let halt = *s.halts.get(&key)?;
         let now = Instant::now();
         match halt.until {
@@ -973,17 +973,14 @@ impl SafetyInterlock {
             _ => None,
         };
         let mut s = self.lock();
-        if sid == 0x27 && matches!(req.protocol, DiagProtocol::Uds | DiagProtocol::Kwp2000) {
+        if sid == 0x27 {
             let until = match nrc {
                 Some(0x35) => Some(None),
                 Some(0x36 | 0x37) => Some(Some(Instant::now() + DEFAULT_SECURITY_DELAY)),
                 _ => None,
             };
             if let (Some(until), Some(code)) = (until, nrc) {
-                s.halts.insert(
-                    (req.protocol.to_string(), req.tx, req.rx),
-                    Halt { nrc: code, until },
-                );
+                s.halts.insert((req.tx, req.rx), Halt { nrc: code, until });
                 tracing::warn!(ecu = %req.ecu(), "SecurityAccess halted after NRC {code:#04X}");
             }
         }
@@ -1257,6 +1254,54 @@ mod tests {
             lock.issue_token(&programming, "ack").unwrap_err().code,
             RefusalCode::SafetyBlocked
         );
+    }
+
+    /// The halt belongs to the ECU: sending 0x27 under another protocol label
+    /// (the client's choice) neither avoids it nor avoids triggering it.
+    #[tokio::test(start_paused = true)]
+    async fn security_access_halt_ignores_the_label() {
+        let labels = [DiagProtocol::Uds, DiagProtocol::Kwp2000, DiagProtocol::Obd];
+        for nrc in [0x35, 0x36, 0x37] {
+            for sent in labels {
+                for retried in labels {
+                    let (_audit, lock) = interlock();
+                    lock.set_mode(SafetyMode::ActiveConfirmed);
+                    lock.set_entitlement(LeaseTier::Workshop, vec![Feature::UdsActive]);
+                    lock.update_speed(0.0);
+                    // ABS: SecurityAccess needs only a Workshop or Fleet plan here.
+                    let key = |protocol| GatedRequest {
+                        protocol,
+                        tx: 0x760,
+                        rx: 0x768,
+                        payload: &[0x27, 0x02, 0x12, 0x34],
+                    };
+                    let case = format!("NRC {nrc:#04X} as {sent}, retried as {retried}");
+                    // Confirmed before the wrong key; the halt must stop it too.
+                    let grant = lock.issue_token(&key(retried), "ack").unwrap();
+                    lock.observe_response(&key(sent), &[0x7F, 0x27, nrc]);
+                    for refusal in [
+                        lock.issue_token(&key(retried), "ack").err(),
+                        lock.check(&key(retried), Some(&grant.token)).err(),
+                    ] {
+                        let refusal = refusal.unwrap_or_else(|| panic!("not halted: {case}"));
+                        assert_eq!(refusal.code, RefusalCode::SafetyBlocked, "{case}");
+                        assert!(refusal.message.contains("SecurityAccess halted"), "{case}");
+                        assert_eq!(refusal.retry_after.is_some(), nrc != 0x35, "{case}");
+                    }
+                    // Only that ECU is halted.
+                    let other = GatedRequest {
+                        tx: 0x761,
+                        rx: 0x769,
+                        ..key(retried)
+                    };
+                    let other = lock.issue_token(&other, "ack");
+                    assert!(
+                        !other.is_err_and(|r| r.message.contains("halted")),
+                        "{case}"
+                    );
+                }
+            }
+        }
     }
 
     #[tokio::test(start_paused = true)]

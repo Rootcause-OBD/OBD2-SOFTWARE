@@ -1,4 +1,5 @@
 import type { Metadata, Viewport } from "next";
+import { headers } from "next/headers";
 import "./globals.css";
 import { AuthProvider } from "@/context/auth";
 import { THEME_BOOT_SCRIPT } from "@/components/shell/theme";
@@ -18,13 +19,17 @@ export const viewport: Viewport = {
   initialScale: 1,
 };
 
-export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
+export default async function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
+  // Reading the request also keeps pages out of the static build, where a
+  // per-request nonce (src/middleware.ts) could not reach their scripts.
+  const nonce = (await headers()).get("x-nonce") ?? undefined;
   return (
     <html lang="en-AU" suppressHydrationWarning>
-      <head>
-        <script dangerouslySetInnerHTML={{ __html: THEME_BOOT_SCRIPT }} />
-      </head>
+      {/* No <head> element here: if React pauses inside one while hydrating, it can resume
+          <body> at the wrong node and redraw the page (error #418). First in <body>, the
+          theme script still runs before anything is painted. */}
       <body className="antialiased">
+        <script nonce={nonce} suppressHydrationWarning dangerouslySetInnerHTML={{ __html: THEME_BOOT_SCRIPT }} />
         <AuthProvider>{children}</AuthProvider>
       </body>
     </html>

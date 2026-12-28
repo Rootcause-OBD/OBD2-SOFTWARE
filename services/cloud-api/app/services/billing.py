@@ -28,6 +28,15 @@ QUOTA_TZ = ZoneInfo("Australia/Adelaide")
 CURRENCY = "AUD"
 OVERAGE_AUD = 0.25
 TRIAL_DAYS = 14
+# Subscription statuses after which a new Checkout is fine; anything else still bills.
+# "incomplete" never took a first payment: the customer must be able to try again.
+ENDED_SUBSCRIPTION_STATUSES = frozenset({"none", "canceled", "incomplete_expired", "unpaid"})
+# Also covers a first payment still open. Stripe lets it be paid for 23 hours, so it
+# still blocks a second Checkout, but it has no plan to protect or give grace to.
+NOTHING_PAID_STATUSES = ENDED_SUBSCRIPTION_STATUSES | {"incomplete"}
+# Statuses that unlock nothing: not paid yet, stopped paying, or ended.
+NO_ACCESS_STATUSES = frozenset({"canceled", "unpaid", "incomplete", "incomplete_expired", "paused"})
+LIVE_STATUSES = frozenset({"active", "trialing"})
 
 
 @dataclass(frozen=True)
@@ -175,7 +184,7 @@ def effective_tier(
     if stored == SubscriptionTier.COMMUNITY:
         return stored
     status = (billing_status or "none").lower()
-    if status in {"canceled", "unpaid", "incomplete_expired"}:
+    if status in NO_ACCESS_STATUSES:
         return SubscriptionTier.COMMUNITY
     if status == "past_due":
         now = now or datetime.now(UTC)
@@ -187,36 +196,40 @@ def effective_tier(
     return stored
 
 
-def maybe_expire_grace(session: Session, tenant: Tenant, *, now: datetime | None = None) -> Tenant:
-    """Persist a Community downgrade once the past-due grace window has elapsed."""
-    now = now or datetime.now(UTC)
-    if tenant.subscription_tier == SubscriptionTier.COMMUNITY:
-        return tenant
-    if (tenant.stripe_subscription_status or "").lower() != "past_due":
-        return tenant
-    if (
-        effective_tier(
+def _grace_expired(tenant: Tenant, now: datetime) -> bool:
+    return (
+        tenant.subscription_tier != SubscriptionTier.COMMUNITY
+        and (tenant.stripe_subscription_status or "").lower() == "past_due"
+        and effective_tier(
             tenant.subscription_tier,
             billing_status=tenant.stripe_subscription_status,
             billing_grace_until=tenant.billing_grace_until,
             now=now,
         )
-        != SubscriptionTier.COMMUNITY
-    ):
+        == SubscriptionTier.COMMUNITY
+    )
+
+
+def maybe_expire_grace(session: Session, tenant: Tenant, *, now: datetime | None = None) -> Tenant:
+    """Persist a Community downgrade once the past-due grace window has elapsed.
+
+    The status stays past_due and the elapsed grace date stays put: Stripe may
+    still be retrying the card, so a second Checkout must stay refused, and the
+    next failed retry must not start a new grace period.
+    """
+    now = now or datetime.now(UTC)
+    if not _grace_expired(tenant, now):
         return tenant
-    _downgrade_to_community(tenant, status="unpaid", bump=True)
+    # A webhook may have recorded the payment since this row was read.
+    session.refresh(tenant, with_for_update=True)
+    if not _grace_expired(tenant, now):
+        return tenant
+    tenant.lease_version = int(tenant.lease_version or 0) + 1
+    tenant.subscription_tier = SubscriptionTier.COMMUNITY
+    tenant.immo_entitled = False
     session.add(tenant)
     log.info("tenant %s past-due grace expired; degraded to COMMUNITY", tenant.id)
     return tenant
-
-
-def _downgrade_to_community(tenant: Tenant, *, status: str, bump: bool) -> None:
-    if bump and (tenant.subscription_tier != SubscriptionTier.COMMUNITY or tenant.immo_entitled):
-        tenant.lease_version = int(tenant.lease_version or 0) + 1
-    tenant.subscription_tier = SubscriptionTier.COMMUNITY
-    tenant.immo_entitled = False
-    tenant.stripe_subscription_status = status
-    tenant.billing_grace_until = None
 
 
 def entitlement_for(tenant: Tenant) -> dict[str, Any]:
@@ -226,6 +239,10 @@ def entitlement_for(tenant: Tenant) -> dict[str, Any]:
         billing_grace_until=tenant.billing_grace_until,
     )
     q = quotas_for(tier)
+    grace = _ts(tenant.billing_grace_until)
+    if grace is not None and grace <= datetime.now(UTC):
+        grace = None
+    trialing = tenant.stripe_subscription_status == "trialing"
     return {
         "tier": tier.value,
         "stored_tier": tenant.subscription_tier.value,
@@ -237,10 +254,11 @@ def entitlement_for(tenant: Tenant) -> dict[str, Any]:
         "seats": q.seats,
         "sites": q.sites,
         "features": list(q.features),
-        "billing_grace_until": (
-            tenant.billing_grace_until.isoformat() if tenant.billing_grace_until else None
+        # Only dates that still mean something: a grace period or trial under way.
+        "billing_grace_until": grace.isoformat() if grace else None,
+        "trial_ends_at": (
+            tenant.trial_ends_at.isoformat() if trialing and tenant.trial_ends_at else None
         ),
-        "trial_ends_at": tenant.trial_ends_at.isoformat() if tenant.trial_ends_at else None,
         "trial_used": bool(tenant.trial_used),
     }
 
@@ -384,7 +402,6 @@ def apply_subscription_state(
     customer_id: str | None,
     subscription_id: str | None,
     event_created: int,
-    grace_until: datetime | None = None,
     trial_ends_at: datetime | None = None,
 ) -> None:
     """Mutate tenant billing fields. Caller is responsible for the session add."""
@@ -394,10 +411,10 @@ def apply_subscription_state(
         tenant.stripe_customer_id = customer_id
     if subscription_id:
         tenant.stripe_subscription_id = subscription_id
+    # Before the status changes: whether a grace period is already running depends on it.
+    tenant.billing_grace_until = _past_due_grace(tenant) if status == "past_due" else None
     tenant.stripe_subscription_status = status
     tenant.billing_event_created = max(int(tenant.billing_event_created or 0), event_created)
-    if grace_until is not None or status != "past_due":
-        tenant.billing_grace_until = grace_until
     if trial_ends_at is not None:
         tenant.trial_ends_at = trial_ends_at
     if status in {"trialing", "active"} and trial_ends_at:
@@ -408,8 +425,9 @@ def apply_subscription_state(
     new_tier = previous
     if tier is not None:
         new_tier = tier
-    if status in {"canceled", "unpaid", "incomplete_expired"}:
-        new_tier = SubscriptionTier.COMMUNITY
+    new_tier = effective_tier(
+        new_tier, billing_status=status, billing_grace_until=tenant.billing_grace_until
+    )
 
     new_immo = prev_immo if immo_entitled is None else bool(immo_entitled)
     if new_tier not in IMMO_ELIGIBLE:
@@ -422,27 +440,26 @@ def apply_subscription_state(
     tenant.immo_entitled = new_immo
 
 
+def _past_due_grace(tenant: Tenant, *, now: datetime | None = None) -> datetime:
+    """When paid features stop: set by the first failure, not moved by later retries."""
+    if (tenant.stripe_subscription_status or "").lower() == "past_due":
+        existing = _ts(tenant.billing_grace_until)
+        if existing is not None:
+            return existing
+    days = int(get_settings().stripe_past_due_grace_days or 7)
+    return (now or datetime.now(UTC)) + timedelta(days=days)
+
+
 def apply_payment_failed(
     tenant: Tenant, *, event_created: int, now: datetime | None = None
 ) -> None:
-    settings = get_settings()
-    now = now or datetime.now(UTC)
-    existing_grace = tenant.billing_grace_until
-    if existing_grace is not None and existing_grace.tzinfo is None:
-        existing_grace = existing_grace.replace(tzinfo=UTC)
-    # Already in a grace window that has elapsed → degrade.
-    if (
-        (tenant.stripe_subscription_status or "").lower() == "past_due"
-        and existing_grace is not None
-        and now >= existing_grace
-    ):
-        _downgrade_to_community(tenant, status="unpaid", bump=True)
-        tenant.billing_event_created = max(int(tenant.billing_event_created or 0), event_created)
-        return
-    grace = now + timedelta(days=int(settings.stripe_past_due_grace_days or 7))
-    tenant.stripe_subscription_status = "past_due"
-    tenant.billing_grace_until = grace
     tenant.billing_event_created = max(int(tenant.billing_event_created or 0), event_created)
+    # A failed first payment, or one on a subscription that already lost access,
+    # earns no grace period.
+    if (tenant.stripe_subscription_status or "none").lower() in NOTHING_PAID_STATUSES:
+        return
+    tenant.billing_grace_until = _past_due_grace(tenant, now=now)
+    tenant.stripe_subscription_status = "past_due"
 
 
 ACTIONABLE_EVENTS = frozenset(
@@ -457,6 +474,167 @@ ACTIONABLE_EVENTS = frozenset(
         "invoice.payment_failed",
     }
 )
+
+
+# Events whose object is the whole subscription, in the order Stripe makes them
+# when several share a second.
+_SNAPSHOT_ORDER = {
+    "customer.subscription.created": 0,
+    "customer.subscription.updated": 1,
+    "customer.subscription.deleted": 2,
+}
+
+
+def _latest_snapshots(
+    session: Session, tenant: Tenant
+) -> dict[str, tuple[tuple[int, int], dict[str, Any]]]:
+    """The newest recorded state of each of the tenant's Stripe subscriptions.
+
+    Every webhook is recorded, including ones that weren't applied, so this also
+    knows about subscriptions other than the tenant's current one.
+    """
+    latest: dict[str, tuple[tuple[int, int], dict[str, Any]]] = {}
+    rows = session.query(StripeEvent.event_type, StripeEvent.payload).filter(
+        StripeEvent.tenant_id == tenant.id,
+        StripeEvent.event_type.in_(list(_SNAPSHOT_ORDER)),
+    )
+    for event_type, payload in rows:
+        obj = payload["data"]["object"]
+        key = (int(payload.get("created") or 0), _SNAPSHOT_ORDER[event_type])
+        sub_id = str(obj.get("id") or "")
+        if sub_id not in latest or key >= latest[sub_id][0]:
+            latest[sub_id] = (key, obj)
+    return latest
+
+
+def _switch_to_other_live_subscription(
+    session: Session, tenant: Tenant, *, ended: str | None, event_created: int
+) -> None:
+    """Move to a duplicate subscription that still pays when the current one ends."""
+    live = [
+        (int(obj.get("created") or 0), obj)
+        for sub_id, ((_, order), obj) in _latest_snapshots(session, tenant).items()
+        if sub_id != ended
+        and order != _SNAPSHOT_ORDER["customer.subscription.deleted"]
+        and obj.get("status") in LIVE_STATUSES
+    ]
+    if not live:
+        return
+    _, obj = max(live, key=lambda item: item[0])
+    tier, immo = map_price_ids(extract_price_ids(obj))
+    if tier is None:
+        return
+    customer_id, subscription_id = extract_customer_and_subscription(obj)
+    apply_subscription_state(
+        tenant,
+        tier=tier,
+        immo_entitled=immo,
+        status=str(obj["status"]),
+        customer_id=customer_id,
+        subscription_id=subscription_id,
+        event_created=event_created,
+        trial_ends_at=_ts(obj.get("trial_end")),
+    )
+    log.info("tenant %s moved to its other live subscription", tenant.id)
+
+
+def _is_stale(
+    tenant: Tenant,
+    event_type: str,
+    event_created: int,
+    subscription_id: str | None,
+    latest: dict[str, tuple[tuple[int, int], dict[str, Any]]],
+) -> bool:
+    """True when something newer has already decided what this event would change.
+
+    Webhooks arrive in any order. A Checkout or invoice event carries no plan,
+    so a newer one must not hide the subscription event that does: a snapshot of
+    the current subscription is only out of date against a newer snapshot of it.
+    """
+    if not event_created:
+        return False
+    current = subscription_id is not None and subscription_id == tenant.stripe_subscription_id
+    if event_type in _SNAPSHOT_ORDER:
+        if current and event_type == "customer.subscription.deleted":
+            return False  # Nothing follows a deletion.
+        seen = latest.get(subscription_id or "")
+        if seen and (event_created, _SNAPSHOT_ORDER[event_type]) < seen[0]:
+            return True
+        if current:
+            return False
+    return int(tenant.billing_event_created or 0) > event_created
+
+
+def _started_after_current(session: Session, tenant: Tenant, obj: dict[str, Any]) -> bool:
+    """True when this Stripe subscription was created after the tenant's current one.
+
+    The current one's creation time comes from its recorded webhook events.
+    """
+    recorded = StripeEvent.payload["data"]["object"]
+    row = (
+        session.query(recorded["created"].astext)
+        .filter(
+            StripeEvent.tenant_id == tenant.id,
+            StripeEvent.event_type.startswith("customer.subscription."),
+            recorded["id"].astext == tenant.stripe_subscription_id,
+            recorded["created"].astext.isnot(None),
+        )
+        .first()
+    )
+    current, new = _ts(row[0]) if row else None, _ts(obj.get("created"))
+    return current is not None and new is not None and new > current
+
+
+def _is_for_replaced_subscription(
+    session: Session,
+    tenant: Tenant,
+    event_type: str,
+    subscription_id: str | None,
+    obj: dict[str, Any],
+) -> bool:
+    """True when the event is about a subscription other than the tenant's current one.
+
+    Two Checkouts opened before either completes leave a workshop with two
+    subscriptions. Ending or failing to pay the one we don't track must not
+    touch the plan the other pays for.
+    """
+    current = tenant.stripe_subscription_id
+    if _is_unpaid_checkout(obj):
+        # If it is paid later, the subscription's own update takes over.
+        status = (tenant.stripe_subscription_status or "none").lower()
+        return bool(current) and subscription_id != current and status not in NOTHING_PAID_STATUSES
+    if event_type == "invoice.payment_failed":
+        # Also one-off invoices, and retries for a subscription that has ended.
+        return subscription_id is None or subscription_id != current
+    if not current or not subscription_id or subscription_id == current:
+        return False
+    if event_type == "customer.subscription.deleted":
+        return True
+    if event_type in {
+        "customer.subscription.created",
+        "customer.subscription.updated",
+        "customer.subscription.trial_will_end",
+    }:
+        # Stripe sends "updated" before "deleted" (e.g. cancel at period end).
+        # Applying it would make the old subscription current again, so the
+        # deletion would then match. New subscriptions still take over through
+        # "created" or Checkout, or here once the current one has ended.
+        status = (tenant.stripe_subscription_status or "none").lower()
+        if status in NOTHING_PAID_STATUSES:
+            return False
+        if event_type == "customer.subscription.created":
+            # One that hasn't been paid for yet can't replace a plan that has.
+            return obj.get("status") not in LIVE_STATUSES
+        # Webhooks can arrive out of order, so a new subscription's "created"
+        # may have been dropped as stale. Its next update repairs that.
+        takes_over = (
+            event_type == "customer.subscription.updated"
+            and obj.get("status") in LIVE_STATUSES
+            and not (obj.get("cancel_at_period_end") or obj.get("cancel_at"))
+            and _started_after_current(session, tenant, obj)
+        )
+        return not takes_over
+    return False
 
 
 def event_already_recorded(session: Session, event_id: str) -> bool:
@@ -476,6 +654,11 @@ def record_event(
     )
 
 
+def _is_unpaid_checkout(obj: dict[str, Any]) -> bool:
+    """A Checkout can complete before its payment does (bank debits, for example)."""
+    return obj.get("object") == "checkout.session" and obj.get("payment_status") == "unpaid"
+
+
 def _subscription_status(obj: dict[str, Any], default: str = "active") -> str:
     status = obj.get("status")
     # A Checkout Session's own status ("complete", "open") isn't the subscription's.
@@ -484,6 +667,8 @@ def _subscription_status(obj: dict[str, Any], default: str = "active") -> str:
     sub = obj.get("subscription")
     if isinstance(sub, dict) and isinstance(sub.get("status"), str):
         return str(sub["status"])
+    if _is_unpaid_checkout(obj):
+        return "incomplete"
     return default
 
 
@@ -513,15 +698,19 @@ def apply_stripe_event(session: Session, event: dict[str, Any]) -> dict[str, Any
     if not event_id:
         raise BillingApplyError("Stripe event is missing an id", status_code=400)
 
-    tenant = session.query(Tenant).one_or_none()
+    # Stripe delivers a new subscription's events at the same moment: take turns.
+    tenant = session.query(Tenant).with_for_update().one_or_none()
     if tenant is None:
         raise BillingApplyError("tenant not visible in session", status_code=500)
 
     if event_already_recorded(session, event_id):
         return {"status": "duplicate", "event_id": event_id, "tenant_id": str(tenant.id)}
 
+    customer_id, subscription_id = extract_customer_and_subscription(obj)
+    latest = _latest_snapshots(session, tenant)
+
     # Stale / out-of-order events are recorded but do not rewind entitlements.
-    if event_created and int(tenant.billing_event_created or 0) > event_created:
+    if _is_stale(tenant, event_type, event_created, subscription_id, latest):
         record_event(session, event_id, event_type, tenant.id, event)
         return {
             "status": "stale",
@@ -529,14 +718,6 @@ def apply_stripe_event(session: Session, event: dict[str, Any]) -> dict[str, Any
             "tenant_id": str(tenant.id),
             "stored_created": int(tenant.billing_event_created or 0),
         }
-
-    customer_id, subscription_id = extract_customer_and_subscription(obj)
-    if obj.get("object") == "checkout.session":
-        # Bind IDs first so later subscription events can resolve the tenant.
-        if customer_id:
-            tenant.stripe_customer_id = customer_id
-        if subscription_id:
-            tenant.stripe_subscription_id = subscription_id
 
     if (
         event_type in {"invoice.paid", "invoice.payment_succeeded"}
@@ -549,12 +730,38 @@ def apply_stripe_event(session: Session, event: dict[str, Any]) -> dict[str, Any
             record_event(session, event_id, event_type, tenant.id, event)
             return {"status": "ignored", "event_id": event_id, "tenant_id": str(tenant.id)}
 
-    price_ids = extract_price_ids(obj)
-    # Invoice objects often only have subscription/customer ids; paid invoices
-    # restore an active status without needing to remake the price map if empty.
-    tier, immo = map_price_ids(price_ids) if price_ids else (None, None)
+    if _is_for_replaced_subscription(session, tenant, event_type, subscription_id, obj):
+        log.info("ignored %s for a subscription tenant %s replaced", event_type, tenant.id)
+        record_event(session, event_id, event_type, tenant.id, event)
+        return {"status": "ignored", "event_id": event_id, "tenant_id": str(tenant.id)}
 
-    if event_type in {"invoice.payment_failed"}:
+    if obj.get("object") == "checkout.session":
+        # Bind IDs first so later subscription events can resolve the tenant.
+        if customer_id:
+            tenant.stripe_customer_id = customer_id
+        if subscription_id:
+            tenant.stripe_subscription_id = subscription_id
+
+    is_invoice = event_type.startswith("invoice.")
+    snapshot = obj
+    if event_type == "checkout.session.completed" and not extract_price_ids(obj):
+        # Stripe leaves line items out of this event. The subscription's own
+        # event has the plan, and may have been recorded already.
+        snapshot = latest[subscription_id][1] if subscription_id in latest else obj
+    price_ids = extract_price_ids(snapshot)
+    if is_invoice and tenant.subscription_tier != SubscriptionTier.COMMUNITY:
+        # Not the plan: a mid-month upgrade's invoice lists the old one and the new.
+        price_ids = []
+    tier: SubscriptionTier | None = None
+    immo: bool | None = None
+    if price_ids:
+        try:
+            tier, immo = map_price_ids(price_ids)
+        except BillingApplyError:
+            if not is_invoice:
+                raise
+
+    if event_type == "invoice.payment_failed":
         apply_payment_failed(tenant, event_created=event_created)
     elif event_type == "customer.subscription.deleted":
         apply_subscription_state(
@@ -567,64 +774,45 @@ def apply_stripe_event(session: Session, event: dict[str, Any]) -> dict[str, Any
             event_created=event_created,
         )
         tenant.stripe_subscription_id = None
-    elif event_type in {
-        "checkout.session.completed",
-        "customer.subscription.created",
-        "customer.subscription.updated",
-        "invoice.paid",
-        "invoice.payment_succeeded",
-        "customer.subscription.trial_will_end",
-    }:
-        status = _subscription_status(obj, default="active")
-        if (
-            event_type in {"invoice.paid", "invoice.payment_succeeded"}
-            and obj.get("object") == "invoice"
-        ):
-            # "paid" describes the invoice, not the subscription.
-            status = "active"
-        trial_end = _ts(
-            obj.get("trial_end") or (obj.get("subscription") or {}).get("trial_end")
-            if isinstance(obj.get("subscription"), dict)
-            else obj.get("trial_end")
-        )
-        # For invoices, don't turn off IMMO just because line items are empty.
-        immo_flag: bool | None
-        if event_type in {
-            "invoice.paid",
-            "invoice.payment_succeeded",
-            "customer.subscription.trial_will_end",
-        }:
-            immo_flag = immo if price_ids else None
-            if tier is None and not price_ids:
-                tier = (
-                    tenant.subscription_tier
-                    if tenant.subscription_tier != SubscriptionTier.COMMUNITY
-                    else None
-                )
+    elif event_type in ACTIONABLE_EVENTS:
+        stored = (tenant.stripe_subscription_status or "none").lower()
+        if is_invoice:
+            # "paid" describes the invoice. A trial's opening A$0 invoice is paid too.
+            status = "trialing" if stored == "trialing" else "active"
+        elif event_type == "customer.subscription.trial_will_end":
+            status = stored if stored != "none" else _subscription_status(obj)
         else:
-            immo_flag = bool(immo) if price_ids else None
-            # subscription.updated with only IMMO removed should clear it
-            if price_ids and event_type.startswith("customer.subscription."):
-                immo_flag = bool(immo)
-        if event_type == "customer.subscription.trial_will_end":
-            # Informational; keep entitlements, just record trial end.
-            pass
+            status = _subscription_status(snapshot)
+            newer_payment = int(tenant.billing_event_created or 0) > event_created
+            if newer_payment and (
+                (stored == "past_due" and status in LIVE_STATUSES)
+                or (stored == "active" and status in {"incomplete", "past_due", "unpaid"})
+            ):
+                # This snapshot predates a payment result we already have: take
+                # its plan, keep the result.
+                status = stored
+        embedded = snapshot.get("subscription")
+        trial_end = snapshot.get("trial_end") or (
+            embedded.get("trial_end") if isinstance(embedded, dict) else None
+        )
         apply_subscription_state(
             tenant,
             tier=tier,
-            immo_entitled=immo_flag,
-            status=status
-            if event_type != "customer.subscription.trial_will_end"
-            else (tenant.stripe_subscription_status or status),
+            immo_entitled=immo,
+            status=status,
             customer_id=customer_id,
             subscription_id=subscription_id,
             event_created=event_created,
-            grace_until=None if status == "active" else tenant.billing_grace_until,
-            trial_ends_at=trial_end,
+            trial_ends_at=_ts(trial_end),
         )
     else:
         record_event(session, event_id, event_type, tenant.id, event)
         return {"status": "ignored", "event_id": event_id, "tenant_id": str(tenant.id)}
+
+    if (tenant.stripe_subscription_status or "") in NO_ACCESS_STATUSES:
+        _switch_to_other_live_subscription(
+            session, tenant, ended=subscription_id, event_created=event_created
+        )
 
     session.add(tenant)
     record_event(session, event_id, event_type, tenant.id, event)
@@ -650,8 +838,13 @@ def resolve_event_tenant_id(event: dict[str, Any]) -> UUID | None:
     customer_id, subscription_id = extract_customer_and_subscription(obj)
     client_ref = obj.get("client_reference_id")
     if not client_ref:
-        meta = obj.get("metadata") if isinstance(obj.get("metadata"), dict) else {}
-        client_ref = meta.get("tenant_id") if isinstance(meta, dict) else None
+        # An invoice carries its subscription's metadata, not its own.
+        parent = obj.get("parent") if isinstance(obj.get("parent"), dict) else {}
+        for holder in (obj, parent.get("subscription_details"), obj.get("subscription_details")):
+            meta = holder.get("metadata") if isinstance(holder, dict) else None
+            if isinstance(meta, dict) and meta.get("tenant_id"):
+                client_ref = meta["tenant_id"]
+                break
     return lookup_tenant_id(
         customer_id=customer_id,
         subscription_id=subscription_id,

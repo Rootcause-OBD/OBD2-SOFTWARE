@@ -41,6 +41,12 @@ jobs:
         with:
           node-version: '22'
 
+      - name: Pack public UI assets
+        run: node tools/jarvis-cloudflare/build-assets.mjs
+
+      - name: Fail if packed assets drifted from source
+        run: git diff --exit-code -- tools/jarvis-cloudflare/assets.mjs
+
       - name: Deploy with Wrangler
         uses: cloudflare/wrangler-action@9acf94ace14e7dc412b076f2c5c20b8ce93c79cd # v3
         with:
@@ -48,3 +54,6 @@ jobs:
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           workingDirectory: tools/jarvis-cloudflare
           command: deploy
+
+      - name: Confirm live public assets match this tree
+        run: bash tools/jarvis-cloudflare/scripts/check-live-assets.sh
