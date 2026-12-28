@@ -7,16 +7,20 @@ const COPILOT_PREFIX = "rootcause.copilot.";
 
 export const copilotThreadKey = (jobId: string) => `${COPILOT_PREFIX}${jobId}`;
 
+// In memory, not read back from storage: a session still works when it can't be stored.
+let current: string | null = null;
+
+/** Called by the auth provider whenever the signed-in session changes. */
+export function setCurrentSession(token: string | null): void {
+  current = token;
+}
+
 /**
  * Whether `token` is still the one signed in here. A reply that lands after
  * sign-out must not put back what sign-out removed.
  */
 export function isCurrentSession(token: string | null): boolean {
-  try {
-    return window.localStorage.getItem(SESSION_KEY) === token;
-  } catch {
-    return true; /* storage blocked: nothing is kept anyway */
-  }
+  return token === current;
 }
 
 /** Forgets the last vehicle and this tab's Copilot questions. Settings stay. */

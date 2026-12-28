@@ -2,7 +2,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, api, type Me, type OidcGrant, type SessionGrant } from "@/lib/api";
-import { SESSION_KEY, forgetWork } from "@/lib/browser-data";
+import { SESSION_KEY, forgetWork, setCurrentSession } from "@/lib/browser-data";
 import { SSO_FLAG, loadAuthConfig } from "@/lib/sso";
 
 export { SESSION_KEY };
@@ -69,6 +69,7 @@ function readToken(): string | null {
 }
 
 function writeToken(token: string | null) {
+  setCurrentSession(token);
   try {
     if (token) window.localStorage.setItem(SESSION_KEY, token);
     else window.localStorage.removeItem(SESSION_KEY);
@@ -134,6 +135,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setStatus("signed_out");
       return;
     }
+    setCurrentSession(t);
     setToken(t);
     void load(t);
     const onStorage = (ev: StorageEvent) => {
@@ -141,6 +143,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const next = readToken();
       if (!next) clear();
       else {
+        setCurrentSession(next);
         setToken(next);
         void load(next);
       }
