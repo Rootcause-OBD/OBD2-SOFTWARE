@@ -62,7 +62,8 @@ export function useLiveReadings(): LiveReadings {
 /**
  * Runs gated requests the only way the daemon allows: a single-use safety
  * token per request (SafetyConfirmRequest), then the request with that token.
- * Each outcome is recorded on the job's audit trail.
+ * Each outcome is recorded on the job's audit trail. `stopped` is checked
+ * before anything is sent, so a stop skips every step still to come.
  */
 export function useGatedRunner(job: Job | null) {
   const edge = useEdge();
@@ -82,16 +83,19 @@ export function useGatedRunner(job: Job | null) {
   );
 
   const run = useCallback(
-    async (steps: GatedStep[], ack: string): Promise<GatedResult[]> => {
+    async (steps: GatedStep[], ack: string, stopped: () => boolean = () => false): Promise<GatedResult[]> => {
       const results: GatedResult[] = [];
       const audit: AuditDraft[] = [];
       for (const step of steps) {
+        if (stopped()) break;
         const tier = tierFor(step) ?? "A";
         const service = `${step.protocol} 0x${step.payloadHex.slice(0, 2)}`;
         const ecu = `${step.module} ${hexId(step.tx)}`;
         let grant: SafetyConfirmResponse | null = null;
         try {
           grant = await edge.requestSafetyToken({ ...step, ack });
+          // Stopped while the token was being issued: leave it unused.
+          if (stopped()) break;
           const response = await edge.diag({ ...step, safetyToken: grant.safety_token, timeoutMs: step.timeoutMs ?? 30_000 });
           const ok = response.positive;
           results.push({

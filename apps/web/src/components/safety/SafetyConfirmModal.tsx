@@ -25,16 +25,23 @@ export interface SafetyConfirmProps {
   error?: string | null;
   confirmLabel?: string;
   onCancel: () => void;
+  /**
+   * Skips the steps not sent yet. While busy the dialog stays open, because what was
+   * already sent can't be taken back. Leave out when there is nothing left to skip.
+   */
+  onStop?: () => void;
+  stopping?: boolean;
   onConfirm: () => void;
 }
 
 /**
  * A-DES-3 / A-DES-6: names action, module and consequence; shows the policy
  * tier the daemon will enforce with live readings; 1.5 s hold to confirm with
- * pointer OR keyboard (hold Space/Enter); focus trapped; Escape cancels.
+ * pointer OR keyboard (hold Space/Enter); focus trapped; Escape cancels
+ * before anything is sent, and stops the remaining steps after.
  */
 export function SafetyConfirmModal(props: SafetyConfirmProps) {
-  const { open, busy, onCancel } = props;
+  const { open, busy, onCancel, onStop, stopping } = props;
   const titleId = useId();
   const descId = useId();
   const dialog = useRef<HTMLDivElement>(null);
@@ -112,7 +119,8 @@ export function SafetyConfirmModal(props: SafetyConfirmProps) {
       if (e.key === "Escape") {
         e.preventDefault();
         stopHold();
-        onCancel();
+        if (!busy) onCancel();
+        else if (!stopping) onStop?.();
       }
       if (e.key === "Tab" && dialog.current) {
         const items = [...dialog.current.querySelectorAll<HTMLElement>("input,button,a,[tabindex]")].filter(
@@ -132,7 +140,7 @@ export function SafetyConfirmModal(props: SafetyConfirmProps) {
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [open, busy, onCancel, stopHold]);
+  }, [open, busy, onCancel, onStop, stopping, stopHold]);
 
   if (!open) return null;
 
@@ -235,8 +243,8 @@ export function SafetyConfirmModal(props: SafetyConfirmProps) {
         ) : null}
 
         <div className="mt-5 flex flex-wrap items-center justify-end gap-2">
-          <Button variant="ghost" onClick={onCancel}>
-            {busy ? "Cancel (abort)" : "Cancel"}
+          <Button variant="ghost" onClick={busy ? onStop : onCancel} disabled={busy && (!onStop || stopping)}>
+            {busy && onStop ? (stopping ? "Stopping…" : "Stop") : "Cancel"}
           </Button>
           <button
             ref={holdBtn}
@@ -269,13 +277,17 @@ export function SafetyConfirmModal(props: SafetyConfirmProps) {
               style={{ width: `${progress}%` }}
             />
             <span className="relative">
-              {busy ? "Working… (Escape cancels)" : progress > 0 ? "Keep holding…" : (props.confirmLabel ?? "Hold to confirm")}
+              {busy ? "Working…" : progress > 0 ? "Keep holding…" : (props.confirmLabel ?? "Hold to confirm")}
             </span>
           </button>
         </div>
         <p id={`${titleId}-hold`} className="mt-2 text-right text-xs text-faint">
           {busy
-            ? "Cancel or press Escape to close while the request runs; already-sent commands may still finish."
+            ? stopping
+              ? "Stopping. Waiting for the command already sent to finish."
+              : onStop
+                ? "Stop skips the commands not sent yet. The one already sent will still finish."
+                : "Already sent to the vehicle. Waiting for it to finish."
             : "Press and hold for 1.5 seconds (mouse, touch, or hold Space / Enter)."}
         </p>
         <div role="progressbar" aria-label="Hold progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(progress)} className="sr-only" />

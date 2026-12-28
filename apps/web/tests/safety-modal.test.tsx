@@ -103,4 +103,24 @@ describe("SafetyConfirmModal (A-DES-3)", () => {
     fireEvent.keyDown(document, { key: "Escape" });
     expect(p.onCancel).toHaveBeenCalledTimes(1);
   });
+
+  it("can't be closed while a request with nothing left to skip is running", () => {
+    const p = props({ busy: true });
+    render(<SafetyConfirmModal {...p} />);
+    fireEvent.keyDown(document, { key: "Escape" });
+    const cancel = screen.getByRole("button", { name: "Cancel" }) as HTMLButtonElement;
+    expect(cancel.disabled).toBe(true);
+    expect(p.onCancel).not.toHaveBeenCalled();
+  });
+
+  it("stops the remaining steps while busy, without closing", () => {
+    const p = props({ busy: true, onStop: vi.fn() });
+    const { rerender } = render(<SafetyConfirmModal {...p} />);
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+    expect(p.onStop).toHaveBeenCalledTimes(1);
+    expect(p.onCancel).not.toHaveBeenCalled();
+    rerender(<SafetyConfirmModal {...p} stopping />);
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(p.onStop).toHaveBeenCalledTimes(1);
+  });
 });
