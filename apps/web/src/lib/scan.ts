@@ -54,6 +54,12 @@ export function emissionsAddress(protocol: BusProtocol | null | undefined): { tx
     : { tx: 0x7e0, rx: 0x7e8 };
 }
 
+/**
+ * Buses where OBD code replies carry no count byte, so a vehicle with no codes
+ * may answer with the service byte alone. On CAN the count byte is mandatory.
+ */
+const UNCOUNTED_BUSES = new Set<BusProtocol>(["ISO9141_2", "ISO14230_5BAUD", "ISO14230_FAST", "J1850_PWM", "J1850_VPW"]);
+
 const ENGINE: ScanTarget = { module: "ENGINE", tx: 0x7e0, rx: 0x7e8, protocol: "UDS", obd: true };
 
 /** The modules each built-in virtual vehicle really simulates. */
@@ -124,7 +130,9 @@ async function ask(diag: DiagFn, t: ScanTarget, protocol: DiagProtocol, payloadH
   }
 }
 
-export async function scanModule(diag: DiagFn, t: ScanTarget): Promise<ModuleResult> {
+/** `bus` is the connection's protocol; unknown or automatic is held to the CAN reply format. */
+export async function scanModule(diag: DiagFn, t: ScanTarget, bus?: BusProtocol | null): Promise<ModuleResult> {
+  const minObdLength = bus && UNCOUNTED_BUSES.has(bus) ? 1 : 2;
   const dtcs: ScanDtc[] = [];
   const notes: string[] = [];
   let answered = false;
@@ -178,7 +186,7 @@ export async function scanModule(diag: DiagFn, t: ScanTarget): Promise<ModuleRes
     const hex = res!.response_hex;
     const body = bytesOf(hex);
     const wellFormed = /^(?:[0-9a-f]{2})+$/i.test(hex) && (
-      protocol === "OBD" ? body.length > 1 && body[0] === Number.parseInt(payload, 16) + 0x40 &&
+      protocol === "OBD" ? body.length >= minObdLength && body[0] === Number.parseInt(payload, 16) + 0x40 &&
         ((body.length - 1) % 2 === 0 || body[1] === (body.length - 2) / 2) :
       protocol === "UDS" ? body[0] === 0x59 && body[1] === 0x02 &&
         body.length >= 3 && (body.length - 3) % 4 === 0 :

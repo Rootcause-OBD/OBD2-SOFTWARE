@@ -123,9 +123,23 @@ describe("incomplete reads are not a clean bill of health", () => {
     }, engine);
     expect(result.outcome).toBe("error");
   });
-  it("treats a bare service byte as unreadable, not as no codes", async () => {
-    expect((await scanModule(async () => ok("43"), engine)).outcome).toBe("error");
-  });
+  const bare: DiagFn = async ({ payloadHex }) => ok({ "03": "43", "07": "47" }[payloadHex] ?? "4A");
+  it.each([undefined, null, "AUTO", "ISO15765_11_500", "ISO15765_29_500"] as const)(
+    "treats a bare service byte as unreadable, not as no codes, on %s",
+    async (bus) => {
+      expect((await scanModule(bare, engine, bus)).outcome).toBe("error");
+    },
+  );
+  it.each(["ISO9141_2", "ISO14230_5BAUD", "ISO14230_FAST", "J1850_PWM", "J1850_VPW"] as const)(
+    "accepts a bare service byte as no codes on %s, which has no count byte",
+    async (bus) => {
+      const result = await scanModule(bare, engine, bus);
+      expect(result.outcome).toBe("clear");
+      expect(result.partial).toBeFalsy();
+      expect((await scanModule(async () => ok("41"), engine, bus)).outcome).toBe("error");
+      expect((await scanModule(async () => ok(""), engine, bus)).outcome).toBe("error");
+    },
+  );
   it("accepts an older engine that says it has no permanent-code service", async () => {
     const without0A: DiagFn = async ({ payloadHex }) =>
       payloadHex === "0A" ? nrc(0x0a, 0x11) : ok(payloadHex === "03" ? "4300" : "4700");
