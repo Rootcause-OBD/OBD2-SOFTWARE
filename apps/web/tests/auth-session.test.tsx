@@ -88,3 +88,28 @@ it("a tab that signed in itself follows a sign-out in another tab", async () => 
   act(() => { window.dispatchEvent(new StorageEvent("storage", { key: SESSION_KEY })); });
   expect(screen.getByRole("button").textContent).toBe("signed_out:nobody");
 });
+
+it("work still finishing at sign-out can't sign the account back in", async () => {
+  let grant: (r: Response) => void = () => {};
+  vi.stubGlobal("fetch", vi.fn((url: string) =>
+    String(url).endsWith("/switch-workspace")
+      ? new Promise<Response>((resolve) => { grant = resolve; })
+      : Promise.resolve(meReply())));
+  let auth!: ReturnType<typeof useAuth>;
+  function Grab() {
+    auth = useAuth();
+    return null;
+  }
+  render(<AuthProvider><Probe /><Grab /></AuthProvider>);
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  const { refresh, switchWorkspace } = auth; // as held by a page that asked before sign-out
+  const switching = switchWorkspace("t2");
+  act(() => auth.signOut());
+  await act(async () => {
+    grant(new Response(JSON.stringify({ access_token: token })));
+    await switching;
+    await refresh();
+  });
+  expect(screen.getByRole("button").textContent).toBe("signed_out:nobody");
+  expect(localStorage.getItem(SESSION_KEY)).toBeNull();
+});

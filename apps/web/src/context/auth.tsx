@@ -2,7 +2,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, api, type Me, type OidcGrant, type SessionGrant } from "@/lib/api";
-import { SESSION_KEY, forgetWork, setCurrentSession } from "@/lib/browser-data";
+import { SESSION_KEY, forgetWork, isCurrentSession, setCurrentSession } from "@/lib/browser-data";
 import { SSO_FLAG, loadAuthConfig } from "@/lib/sso";
 
 export { SESSION_KEY };
@@ -103,6 +103,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const load = useCallback(
     async (t: string) => {
+      // A page still finishing a request can ask to refresh a session that has ended.
+      if (!isCurrentSession(t)) return;
       if (retryRef.current) clearTimeout(retryRef.current);
       const seq = ++loadSeq.current;
       try {
@@ -199,7 +201,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         body: { tenant_id: tenantId },
         token,
       });
-      await adopt(grant);
+      if (isCurrentSession(token)) await adopt(grant); // not if they signed out meanwhile
     },
     [adopt, token],
   );
@@ -207,7 +209,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const acceptInvite = useCallback(
     async (inviteToken: string) => {
       const grant = await api<SessionGrant>("/api/v1/team/invites/accept", { body: { token: inviteToken }, token });
-      await adopt(grant);
+      if (isCurrentSession(token)) await adopt(grant);
     },
     [adopt, token],
   );
