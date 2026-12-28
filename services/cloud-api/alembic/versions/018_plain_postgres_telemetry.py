@@ -18,11 +18,10 @@ tenant table.
   A new table with forced RLS needs the same policy (tests/test_rls.py checks).
 
 Works from a database that still has the hypertable (rows are copied, then the
-extension is dropped) and from one that never had TimescaleDB. 017 is taken by an
-open pull request.
+extension is dropped) and from one that never had TimescaleDB.
 
 Revision ID: 018
-Revises: 016
+Revises: 017
 """
 
 from __future__ import annotations
@@ -30,7 +29,7 @@ from __future__ import annotations
 from alembic import op
 
 revision = "018"
-down_revision = "016"
+down_revision = "017"
 branch_labels = None
 depends_on = None
 
