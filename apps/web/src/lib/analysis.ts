@@ -14,6 +14,16 @@ export function diagnosisCauses(diagnosis: Diagnosis | null) {
   return diagnosis?.result.ranked_causes.filter((cause) => supplied.has(cause.dtc.trim().toUpperCase())) ?? [];
 }
 
+/**
+ * Causes worth telling a customer. With no platform note and no resolved case,
+ * the built-in rules only list generic checks for the technician (LOW, nothing
+ * cited): that isn't a finding, and older saved runs worded it like one.
+ */
+export function reportableCauses(diagnosis: Diagnosis | null) {
+  if (diagnosis && engineView(diagnosis.result).label === "AI model") return diagnosisCauses(diagnosis);
+  return diagnosisCauses(diagnosis).filter((cause) => cause.confidence_band !== "LOW" || cause.cited_case_ids?.length);
+}
+
 export function diagnosisIsStale(diagnosis: Diagnosis | null, codes: string[], profile: string | null): boolean {
   if (!diagnosis) return false;
   return diagnosis.vehicle_profile !== (profile ?? "generic_obd2_uds") ||

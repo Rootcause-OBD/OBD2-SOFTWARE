@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { diagnosticCodes, diagnosisCauses, diagnosisIsStale } from "../src/lib/analysis";
+import { diagnosticCodes, diagnosisCauses, diagnosisIsStale, reportableCauses } from "../src/lib/analysis";
 import type { Diagnosis } from "../src/lib/api";
 
 const saved = { dtcs: ["P0171", "P0301"], vehicle_profile: "bmw_e90_n46" } as Diagnosis;
@@ -29,5 +29,14 @@ describe("diagnosis evidence", () => {
     expect(diagnosisCauses({ ...saved, result }).map((cause) => cause.dtc)).toEqual(["P0171"]);
     expect(diagnosisCauses({ ...saved, dtcs: [], result })).toEqual([]);
     expect(diagnosisCauses(null)).toEqual([]);
+  });
+
+  it("keeps generic rule checks off the customer report", () => {
+    const cause = (confidence_band: string, cited_case_ids: string[]) => ({ dtc: "P0171", confidence_band, cited_case_ids });
+    const ranked_causes = [cause("LOW", []), cause("LOW", ["case-1"]), cause("MEDIUM", [])];
+    const run = (analysis: string) => ({ ...saved, result: { analysis, ranked_causes } }) as unknown as Diagnosis;
+    expect(reportableCauses(run("rules"))).toEqual(ranked_causes.slice(1));
+    expect(reportableCauses(run("llm"))).toEqual(ranked_causes);
+    expect(reportableCauses(null)).toEqual([]);
   });
 });

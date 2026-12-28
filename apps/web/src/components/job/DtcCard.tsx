@@ -288,14 +288,14 @@ export function DtcCard() {
 
         {storedDtcs.length ? (
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[640px] text-left text-sm">
+            <table className="w-full text-left text-sm sm:min-w-[640px]">
               <thead className="text-xs text-muted">
                 <tr className="border-b border-line">
                   <th className="py-2 pr-3 font-semibold">Code</th>
                   <th className="py-2 pr-3 font-semibold">Description</th>
-                  <th className="py-2 pr-3 font-semibold">Module</th>
-                  <th className="py-2 pr-3 font-semibold">Status</th>
-                  <th className="py-2 font-semibold">Read by</th>
+                  <th className="hidden py-2 pr-3 font-semibold sm:table-cell">Module</th>
+                  <th className="hidden py-2 pr-3 font-semibold sm:table-cell">Status</th>
+                  <th className="hidden py-2 font-semibold sm:table-cell">Read by</th>
                 </tr>
               </thead>
               <tbody>
@@ -308,15 +308,23 @@ export function DtcCard() {
                       </td>
                       <td className="py-2 pr-3">
                         <span className={info.kind === "generic" ? "" : "text-muted"}>{info.description}</span>
+                        {/* On a phone the status can't sit in a column that starts off screen. */}
+                        <span className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted sm:hidden">
+                          <Badge tone={STATUS_TONE[d.status] ?? "neutral"}>{d.status || "—"}</Badge>
+                          {[d.module, d.source].filter(Boolean).join(" · ")}
+                        </span>
                         {d.status_byte !== null ? (
-                          <span className="mt-0.5 block text-[11px] text-faint">{udsStatusWords(d.status_byte).join(", ")}</span>
+                          <span className="mt-0.5 block text-[11px] text-faint">
+                            {d.status === "cleared" ? "Before clearing: " : ""}
+                            {udsStatusWords(d.status_byte).join(", ")}
+                          </span>
                         ) : null}
                       </td>
-                      <td className="py-2 pr-3">{d.module || "—"}</td>
-                      <td className="py-2 pr-3">
+                      <td className="hidden py-2 pr-3 sm:table-cell">{d.module || "—"}</td>
+                      <td className="hidden py-2 pr-3 sm:table-cell">
                         <Badge tone={STATUS_TONE[d.status] ?? "neutral"}>{d.status || "—"}</Badge>
                       </td>
-                      <td className="py-2 text-xs text-muted">{d.source}</td>
+                      <td className="hidden py-2 text-xs text-muted sm:table-cell">{d.source}</td>
                     </tr>
                   );
                 })}

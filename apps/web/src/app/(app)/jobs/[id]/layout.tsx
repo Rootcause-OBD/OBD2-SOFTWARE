@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useParams, usePathname } from "next/navigation";
+import { useEffect, useRef } from "react";
 import { Badge, Banner, Button, ButtonLink, EmptyState, Skeleton, cx } from "@/components/ui";
 import { useAuth } from "@/context/auth";
 import { useEdge } from "@/context/edge";
@@ -14,6 +15,15 @@ function Tabs({ id }: { id: string }) {
   const path = usePathname();
   const { me } = useAuth();
   const { lease } = useEdge();
+  const nav = useRef<HTMLElement>(null);
+  // On a phone the later tabs start off screen: bring the open one into view (sideways only).
+  useEffect(() => {
+    const el = nav.current;
+    const tab = el?.querySelector<HTMLElement>('[aria-current="page"]');
+    if (!el || !tab) return;
+    const [box, t] = [el.getBoundingClientRect(), tab.getBoundingClientRect()];
+    el.scrollLeft += t.left - box.left - (box.width - t.width) / 2;
+  }, [path]);
   const canLocked = featureAccess(me, lease, "CAN_RE_PRO") === "plan_locked";
   const tabs = [
     ["", "Overview"],
@@ -25,7 +35,7 @@ function Tabs({ id }: { id: string }) {
     ["/closeout", "Close out & report"],
   ];
   return (
-    <nav aria-label="Job sections" className="no-print -mx-1 overflow-x-auto">
+    <nav ref={nav} aria-label="Job sections" className="no-print -mx-1 overflow-x-auto">
       <ul className="flex min-w-max gap-1 border-b border-line px-1">
         {tabs.map(([suffix, label]) => {
           const href = `/jobs/${id}${suffix}`;
