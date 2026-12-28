@@ -8,7 +8,7 @@ import { useAuth } from "@/context/auth";
 import { useJob } from "@/context/job";
 import { api, ApiError, type AnalysisInfo, type CopilotAnswer, type DiagnosisResult } from "@/lib/api";
 import { diagnosticCodes, diagnosisCauses, diagnosisIsStale, engineView, nextRunNote, PREVIOUS_DIAGNOSIS_NOTE } from "@/lib/analysis";
-import { copilotThreadKey } from "@/lib/browser-data";
+import { copilotThreadKey, isCurrentSession } from "@/lib/browser-data";
 import { can } from "@/lib/permissions";
 import { describeDtc } from "@obd2/core/dtc-library";
 import { formatDateTime, safetyTierLabel } from "@/lib/format";
@@ -109,7 +109,7 @@ export default function CopilotPage() {
       });
       const next = [...thread, { q, a, at: new Date().toISOString() }];
       setThread(next);
-      sessionStorage.setItem(copilotThreadKey(job.id), JSON.stringify(next.slice(-30)));
+      if (isCurrentSession(token)) sessionStorage.setItem(copilotThreadKey(job.id), JSON.stringify(next.slice(-30)));
       setQuestion("");
     } catch (e) {
       setAskError(e instanceof ApiError ? e : new ApiError(0, String(e)));

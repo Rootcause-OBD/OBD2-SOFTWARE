@@ -8,9 +8,9 @@ from typing import Any
 # A VIN always has digits, so a 17-letter word is left alone.
 _VIN_RE = re.compile(r"\b(?=[A-Z]*[0-9])[A-HJ-NPR-Z0-9]{17}\b", re.IGNORECASE)
 _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
-# 0412 345 678, (08) 8123 4567, +61 412 345 678, +61 (0)412 345 678
+# 0412 345 678, 0412.345.678, (08) 8123 4567, +61 412 345 678, +61 (0)412 345 678
 _PHONE_RE = re.compile(
-    r"(?<![\w+(])(?:\+?61[ -]?(?:\(0\)[ -]?)?|\(?0)[2-478]\)?(?:[ -]?[0-9]){8}\b"
+    r"(?<![\w+(])(?:\+?61[ .-]?(?:(?:\(0\)|0)[ .-]?)?|\(?0)[2-478]\)?(?:[ .-]?[0-9]){8}\b"
 )
 _WMI_VDS_RE = re.compile(r"[A-HJ-NPR-Z0-9]{1,9}")
 

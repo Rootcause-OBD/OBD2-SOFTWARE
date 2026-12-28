@@ -2,10 +2,10 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, api, type Me, type OidcGrant, type SessionGrant } from "@/lib/api";
-import { forgetWork } from "@/lib/browser-data";
+import { SESSION_KEY, forgetWork } from "@/lib/browser-data";
 import { SSO_FLAG, loadAuthConfig } from "@/lib/sso";
 
-export const SESSION_KEY = "rootcause.session";
+export { SESSION_KEY };
 
 export type AuthStatus = "loading" | "signed_out" | "signed_in";
 
@@ -30,16 +30,27 @@ interface AuthValue {
 
 const AuthContext = createContext<AuthValue | null>(null);
 
-/** Expiry from the JWT payload (seconds), without trusting anything else in it. */
-export function tokenExpiry(token: string): number | null {
+/** The JWT payload, unverified: only for what this browser shows, never for access. */
+function tokenClaims(token: string): { exp?: unknown; tenant_id?: unknown } {
   try {
     const part = token.split(".")[1];
     const json = atob(part.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(part.length / 4) * 4, "="));
-    const exp = (JSON.parse(json) as { exp?: unknown }).exp;
-    return typeof exp === "number" ? exp : null;
+    return (JSON.parse(json) as { exp?: unknown; tenant_id?: unknown } | null) ?? {};
   } catch {
-    return null;
+    return {};
   }
+}
+
+/** Expiry in seconds. */
+export function tokenExpiry(token: string): number | null {
+  const { exp } = tokenClaims(token);
+  return typeof exp === "number" ? exp : null;
+}
+
+/** The workshop the session is for; known even while /auth/me can't be reached. */
+export function tokenWorkshop(token: string): string | null {
+  const { tenant_id: id } = tokenClaims(token);
+  return typeof id === "string" ? id : null;
 }
 
 function readToken(): string | null {

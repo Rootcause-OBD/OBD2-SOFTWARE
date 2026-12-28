@@ -1,9 +1,9 @@
 "use client";
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
-import { useAuth } from "@/context/auth";
+import { tokenWorkshop, useAuth } from "@/context/auth";
 import type { Job } from "@/lib/api";
-import { ACTIVE_JOB_KEY as KEY } from "@/lib/browser-data";
+import { ACTIVE_JOB_KEY as KEY, isCurrentSession } from "@/lib/browser-data";
 
 export interface ActiveJobSummary {
   id: string;
@@ -23,8 +23,8 @@ interface ActiveJobValue {
 const Ctx = createContext<ActiveJobValue | null>(null);
 
 export function ActiveJobProvider({ children }: { children: React.ReactNode }) {
-  const { me } = useAuth();
-  const workshop = me?.workspace.tenant_id ?? null;
+  const { token } = useAuth();
+  const workshop = token ? tokenWorkshop(token) : null;
   const [saved, setState] = useState<Saved | null>(null);
 
   useEffect(() => {
@@ -37,6 +37,7 @@ export function ActiveJobProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const setActive = useCallback((job: Job | ActiveJobSummary | null) => {
+    if (!isCurrentSession(token)) return;
     const next = job
       ? { id: job.id, vehicle_label: job.vehicle_label, vin_redacted: job.vin_redacted, status: job.status, workshop }
       : null;
@@ -47,7 +48,7 @@ export function ActiveJobProvider({ children }: { children: React.ReactNode }) {
     } catch {
       /* ignore */
     }
-  }, [workshop]);
+  }, [token, workshop]);
 
   const active = saved && saved.workshop === workshop ? saved : null;
   const value = useMemo(() => ({ active, setActive }), [active, setActive]);

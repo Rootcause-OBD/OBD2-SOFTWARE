@@ -33,3 +33,29 @@ test("signing out forgets the last vehicle and Copilot questions", async ({ page
   const left = await page.evaluate(() => [...Object.keys(localStorage), ...Object.keys(sessionStorage)].filter((k) => /activeJob|copilot|session$/.test(k)));
   expect(left).toEqual([]);
 });
+
+test("a Copilot answer that arrives after sign-out isn't kept", async ({ page, context }) => {
+  await useStandIns(context, { signedIn: true });
+  let release = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  await context.route("**/api/v1/diagnose/j1/ask", async (r) => {
+    await held;
+    await r.fulfill({
+      json: { answer: "Check the hose.", recommended_next_step: "", cited_nodes: [] },
+      headers: { "access-control-allow-origin": "*" },
+    });
+  });
+  await page.goto("/jobs/j1/copilot");
+  await page.getByLabel("Your question").fill("Why does it stall?");
+  const asked = page.waitForRequest("**/diagnose/j1/ask");
+  await page.getByRole("button", { name: "Ask", exact: true }).click();
+  await asked;
+  await page.getByRole("button", { name: /Sam Tech|Account/ }).first().click();
+  await page.getByText("Sign out", { exact: true }).click();
+  await expect(page).toHaveURL(/\/signin/);
+  const answered = page.waitForResponse("**/diagnose/j1/ask");
+  release();
+  await answered;
+  await page.waitForTimeout(300);
+  expect(await page.evaluate(() => sessionStorage.getItem("rootcause.copilot.j1"))).toBeNull();
+});

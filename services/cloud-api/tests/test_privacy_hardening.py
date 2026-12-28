@@ -27,6 +27,9 @@ VIN = "WVWZZZ1JZ3W386752"
         ("call +61 412 345 678 after", "345"),
         ("call +61412345678 after", "345"),
         ("call +61 (0)412 345 678 after", "345"),
+        ("call +610412345678 after", "345"),
+        ("call 0412.345.678 after", "345"),
+        ("call +61.412.345.678 after", "345"),
         ("call (08) 8123 4567 after", "8123"),
         ("mail Dave.Smith@example.com.au after", "Smith"),
     ],
@@ -105,7 +108,10 @@ def test_copilot_question_reaches_the_model_without_identifiers(client: TestClie
     try:
         res = client.post(
             "/api/v1/diagnose/x/ask",
-            json={"question": f"why does {VIN} stall? owner 0412 345 678", "dtcs": ["P0171"]},
+            json={
+                "question": f"why does {VIN} stall? owner 0412 345 678",
+                "dtcs": ["P0171", f"for {VIN}"],
+            },
             headers=_auth(tok),
         )
     finally:

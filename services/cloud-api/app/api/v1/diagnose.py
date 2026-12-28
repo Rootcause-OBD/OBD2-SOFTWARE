@@ -5,11 +5,11 @@ from __future__ import annotations
 import logging
 import time
 from datetime import UTC, datetime
-from typing import Any
+from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query, status
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field
 
 from app.api.deps import RequirePrincipal
 from app.api.v1.sessions import find_similar_cases
@@ -43,19 +43,23 @@ router = APIRouter(prefix="/api/v1", tags=["diagnose"])
 log = logging.getLogger(__name__)
 
 
+# Codes are free text too, and go into the model's evidence and onto the job.
+Code = Annotated[str, AfterValidator(scrub_text)]
+
+
 class DiagnoseRequest(BaseModel):
     """Only what the technician knows. Circuit nodes and resolved cases are always
     looked up here, never taken from the client, so the model can only cite real
     evidence (A-CEO-1, A-DES-4)."""
 
-    dtcs: list[str]
+    dtcs: list[Code]
     vehicle_profile: str = "generic_obd2_uds"
 
 
 class FollowupRequest(BaseModel):
     question: str = Field(min_length=2, max_length=2000)
     vehicle_profile: str = "generic_obd2_uds"
-    dtcs: list[str] = []
+    dtcs: list[Code] = []
 
 
 class DecodeVinRequest(BaseModel):
