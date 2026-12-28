@@ -12,7 +12,7 @@ import {
   leaseNeedsRenewal,
   planHas,
 } from "@/lib/entitlements";
-import type { Me } from "@/lib/api";
+import type { Me, PlanTier } from "@/lib/api";
 
 const me = (features: string[], immo = false) =>
   ({ entitlements: { features, immo_entitled: immo } }) as unknown as Me;
@@ -55,7 +55,7 @@ describe("billing actions", () => {
     expect(hasLiveSubscription(state(true, "trialing"))).toBe(true);
     expect(hasLiveSubscription(state(true, "past_due"))).toBe(true);
     // Cancelled or unpaid: the portal can't restart it, and the API accepts a new Checkout.
-    for (const s of ["canceled", "unpaid", "incomplete_expired", "none", null]) {
+    for (const s of ["canceled", "unpaid", "incomplete", "incomplete_expired", "none", null]) {
       expect(hasLiveSubscription(state(true, s))).toBe(false);
     }
     expect(hasLiveSubscription(state(false, "active"))).toBe(false);
@@ -63,17 +63,21 @@ describe("billing actions", () => {
 
   it("matches the API's list of ended subscription statuses", () => {
     const src = readFileSync(resolve(__dirname, "../../../services/cloud-api/app/services/billing.py"), "utf8");
-    const m = src.match(/ENDED_SUBSCRIPTION_STATUSES = frozenset\(\{([^}]*)\}\)/);
+    const m = src.match(/ENDED_SUBSCRIPTION_STATUSES = frozenset\(\s*\{([^}]*)\}\s*\)/);
     expect(m).not.toBeNull();
     const api = [...m![1].matchAll(/"([a-z_]+)"/g)].map((x) => x[1]).sort();
     expect([...ENDED_SUBSCRIPTION_STATUSES].sort()).toEqual(api);
   });
 
   it("offers the trial on a stored Community plan only", () => {
-    expect(canStartTrial({ trial_used: false, stored_tier: "COMMUNITY" })).toBe(true);
-    expect(canStartTrial({ trial_used: true, stored_tier: "COMMUNITY" })).toBe(false);
+    const trial = (trial_used: boolean, stored_tier: PlanTier, billing_status: string | null = null) =>
+      canStartTrial({ trial_used, stored_tier, has_stripe_customer: billing_status !== null, billing_status });
+    expect(trial(false, "COMMUNITY")).toBe(true);
+    expect(trial(false, "COMMUNITY", "canceled")).toBe(true);
+    expect(trial(true, "COMMUNITY")).toBe(false);
     // Past due and running as Community is still a paid subscription: the API refuses a trial.
-    expect(canStartTrial({ trial_used: false, stored_tier: "PRO" })).toBe(false);
+    expect(trial(false, "PRO")).toBe(false);
+    expect(trial(false, "COMMUNITY", "past_due")).toBe(false);
   });
 });
 

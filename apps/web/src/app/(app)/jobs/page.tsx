@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Badge, Banner, Button, ButtonLink, Card, EmptyState, PageHeader, Skeleton, cx } from "@/components/ui";
 import { useAuth } from "@/context/auth";
 import { ApiError, api, type JobList } from "@/lib/api";
@@ -16,14 +16,18 @@ export default function JobsPage() {
   const [error, setError] = useState<ApiError | null>(null);
   const [query, setQuery] = useState("");
 
+  // Only the newest request may fill the list, or a slow one shows the wrong tab's jobs.
+  const latest = useRef(0);
   const load = useCallback(async () => {
+    const request = ++latest.current;
     setError(null);
     setData(null);
     try {
       const qs = filter === "ALL" ? "?limit=200" : `?status=${filter}&limit=200`;
-      setData(await api<JobList>(`/api/v1/jobs${qs}`, { token }));
+      const list = await api<JobList>(`/api/v1/jobs${qs}`, { token });
+      if (request === latest.current) setData(list);
     } catch (e) {
-      setError(e instanceof ApiError ? e : new ApiError(0, String(e)));
+      if (request === latest.current) setError(e instanceof ApiError ? e : new ApiError(0, String(e)));
     }
   }, [filter, token]);
 

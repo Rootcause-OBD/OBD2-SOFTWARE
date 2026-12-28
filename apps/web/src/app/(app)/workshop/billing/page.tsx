@@ -51,6 +51,18 @@ function BillingInner() {
     void load();
   }, [load]);
 
+  // Browser Back from Stripe can restore this page exactly as it was left, with the
+  // pressed button still busy and every other one disabled.
+  useEffect(() => {
+    const onShow = (e: PageTransitionEvent) => {
+      if (!e.persisted) return;
+      setBusy(null);
+      void load();
+    };
+    window.addEventListener("pageshow", onShow);
+    return () => window.removeEventListener("pageshow", onShow);
+  }, [load]);
+
   // After Stripe returns, the webhook may land a few seconds later: poll briefly.
   useEffect(() => {
     if (checkout !== "success") return;

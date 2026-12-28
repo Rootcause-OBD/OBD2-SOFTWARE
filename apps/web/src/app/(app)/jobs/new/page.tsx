@@ -38,6 +38,7 @@ export default function NewJobPage() {
   const [error, setError] = useState<string | null>(null);
   const [existing, setExisting] = useState<Job | null>(null);
   const autoRead = useRef<string | null>(null);
+  const autoLabel = useRef(""); // the vehicle name we filled in, replaced when another vehicle is read
 
   const decode = useCallback(
     async (v: string) => {
@@ -45,7 +46,10 @@ export default function NewJobPage() {
       try {
         const p = await api<VehiclePlatform>("/api/v1/vehicles/decode", { body: { vin: v }, token });
         setPlatform(p);
-        setLabel((cur) => cur || (p.matched ? `${p.make} ${p.model}` : ""));
+        const next = p.matched ? `${p.make} ${p.model}` : "";
+        const previous = autoLabel.current;
+        autoLabel.current = next;
+        setLabel((cur) => (!cur || cur === previous ? next : cur));
       } catch (e) {
         setPlatform(null);
         setDecodeError(e instanceof Error ? e.message : "Couldn't decode the VIN.");
