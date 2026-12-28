@@ -54,8 +54,10 @@ describe("billing actions", () => {
     expect(hasLiveSubscription(state(true, "active"))).toBe(true);
     expect(hasLiveSubscription(state(true, "trialing"))).toBe(true);
     expect(hasLiveSubscription(state(true, "past_due"))).toBe(true);
+    // The first payment can still be made for 23 hours: a second Checkout could charge twice.
+    expect(hasLiveSubscription(state(true, "incomplete"))).toBe(true);
     // Cancelled or unpaid: the portal can't restart it, and the API accepts a new Checkout.
-    for (const s of ["canceled", "unpaid", "incomplete", "incomplete_expired", "none", null]) {
+    for (const s of ["canceled", "unpaid", "incomplete_expired", "none", null]) {
       expect(hasLiveSubscription(state(true, s))).toBe(false);
     }
     expect(hasLiveSubscription(state(false, "active"))).toBe(false);

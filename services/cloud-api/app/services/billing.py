@@ -30,9 +30,10 @@ OVERAGE_AUD = 0.25
 TRIAL_DAYS = 14
 # Subscription statuses after which a new Checkout is fine; anything else still bills.
 # "incomplete" never took a first payment: the customer must be able to try again.
-ENDED_SUBSCRIPTION_STATUSES = frozenset(
-    {"none", "canceled", "incomplete", "incomplete_expired", "unpaid"}
-)
+ENDED_SUBSCRIPTION_STATUSES = frozenset({"none", "canceled", "incomplete_expired", "unpaid"})
+# Also covers a first payment still open. Stripe lets it be paid for 23 hours, so it
+# still blocks a second Checkout, but it has no plan to protect or give grace to.
+NOTHING_PAID_STATUSES = ENDED_SUBSCRIPTION_STATUSES | {"incomplete"}
 # Statuses that unlock nothing: not paid yet, stopped paying, or ended.
 NO_ACCESS_STATUSES = frozenset({"canceled", "unpaid", "incomplete", "incomplete_expired", "paused"})
 LIVE_STATUSES = frozenset({"active", "trialing"})
@@ -455,7 +456,7 @@ def apply_payment_failed(
     tenant.billing_event_created = max(int(tenant.billing_event_created or 0), event_created)
     # A failed first payment, or one on a subscription that already lost access,
     # earns no grace period.
-    if (tenant.stripe_subscription_status or "none").lower() in ENDED_SUBSCRIPTION_STATUSES:
+    if (tenant.stripe_subscription_status or "none").lower() in NOTHING_PAID_STATUSES:
         return
     tenant.billing_grace_until = _past_due_grace(tenant, now=now)
     tenant.stripe_subscription_status = "past_due"
@@ -615,7 +616,7 @@ def _is_for_replaced_subscription(
         # deletion would then match. New subscriptions still take over through
         # "created" or Checkout, or here once the current one has ended.
         status = (tenant.stripe_subscription_status or "none").lower()
-        if status in ENDED_SUBSCRIPTION_STATUSES:
+        if status in NOTHING_PAID_STATUSES:
             return False
         if event_type == "customer.subscription.created":
             # One that hasn't been paid for yet can't replace a plan that has.

@@ -70,7 +70,7 @@ export function featureAccess(me: Me | null, lease: LeaseStatus | null, feature:
  * Any other status is a live subscription: plan changes go through the Stripe
  * portal, and a second Checkout would be refused with 409.
  */
-export const ENDED_SUBSCRIPTION_STATUSES = new Set(["none", "canceled", "incomplete", "incomplete_expired", "unpaid"]);
+export const ENDED_SUBSCRIPTION_STATUSES = new Set(["none", "canceled", "incomplete_expired", "unpaid"]);
 
 export function hasLiveSubscription(state: { has_stripe_customer: boolean; billing_status: string | null }): boolean {
   return state.has_stripe_customer && !!state.billing_status && !ENDED_SUBSCRIPTION_STATUSES.has(state.billing_status);

@@ -1190,41 +1190,22 @@ def test_deletion_applies_even_after_a_newer_invoice_event(shop: _Stripe):
     assert shop.row["status"] == "canceled"
 
 
-def test_unpaid_first_payment_unlocks_nothing_and_can_be_retried(
+def test_unpaid_first_payment_unlocks_nothing_until_it_is_paid(
     shop: _Stripe, monkeypatch: pytest.MonkeyPatch
 ):
     shop.subscription("created", at=0, status="incomplete")
     shop.invoice("payment_failed", at=1)
     ent = shop.entitlements
     assert (ent["tier"], ent["billing_status"]) == ("COMMUNITY", "incomplete")
-    calls: list[str] = []
-    old: list = []
     monkeypatch.setattr(
-        "stripe.checkout.Session.create",
-        lambda **kw: (
-            calls.append("create")
-            or SimpleNamespace(id="cs_x", url="https://checkout.stripe.test/cs_x")
-        ),
+        "stripe.checkout.Session.create", lambda **kw: pytest.fail("could be charged twice")
     )
-    monkeypatch.setattr("stripe.checkout.Session.list", lambda **kw: SimpleNamespace(data=old))
-    monkeypatch.setattr("stripe.checkout.Session.expire", lambda i: calls.append(f"expire {i}"))
-    monkeypatch.setattr("stripe.Subscription.cancel", lambda i: calls.append("cancel"))
-
-    def checkout() -> int:
-        calls.clear()
-        return shop.client.post(
-            "/api/v1/billing/checkout-session",
-            json={"tier": "WORKSHOP", "interval": "month"},
-            headers=_auth(shop.token),
-        ).status_code
-
-    # The first attempt can still be paid for 23 hours: it ends before a second one starts.
-    old[:] = [SimpleNamespace(id="cs_old", status="open")]
-    assert (checkout(), calls) == (200, ["expire cs_old", "create"])
-    old[:] = [SimpleNamespace(id="cs_old", status="complete")]
-    assert (checkout(), calls) == (409, [])
-    old[:] = []
-    assert (checkout(), calls) == (200, ["cancel", "create"])
+    res = shop.client.post(
+        "/api/v1/billing/checkout-session",
+        json={"tier": "WORKSHOP", "interval": "month"},
+        headers=_auth(shop.token),
+    )
+    assert res.status_code == 409  # The first payment can still go through.
     # Paid in the same second; "created" delivered again afterwards can't undo it.
     shop.subscription("updated", at=2)
     assert shop.subscription("created", at=2, status="incomplete")["status"] == "stale"
