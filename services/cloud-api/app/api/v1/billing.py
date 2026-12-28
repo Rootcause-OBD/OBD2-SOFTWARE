@@ -105,6 +105,30 @@ def get_billing(principal: RequirePrincipal) -> dict[str, Any]:
         }
 
 
+def _release_unpaid_subscription(subscription_id: str) -> None:
+    """End a subscription whose first payment was never made, so it can't be paid later too.
+
+    Stripe keeps it payable for 23 hours. One made by Checkout can't be cancelled
+    directly: its session is expired instead. An error stops the new Checkout.
+    """
+    sessions = stripe.checkout.Session.list(subscription=subscription_id, limit=1).data
+    if not sessions:
+        stripe.Subscription.cancel(subscription_id)
+    elif sessions[0].status == "open":
+        stripe.checkout.Session.expire(sessions[0].id)
+    elif sessions[0].status == "complete":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "payment_pending",
+                "message": (
+                    "Your last payment is still being processed. The plan starts once it "
+                    "goes through; if it fails, you can try again tomorrow."
+                ),
+            },
+        )
+
+
 @router.post("/checkout-session")
 def create_checkout_session(req: CheckoutRequest, principal: RequirePrincipal) -> dict[str, Any]:
     require_owner(principal)
@@ -166,10 +190,13 @@ def create_checkout_session(req: CheckoutRequest, principal: RequirePrincipal) -
     cancel = _app_url(req.cancel_url, f"{BILLING_PATH}?checkout=cancel")
 
     customer_id: str | None = None
+    unpaid_subscription: str | None = None
     with tenant_session(principal.tenant_id) as session:
         tenant = session.get(Tenant, principal.tenant_id)
         if tenant is not None:
             customer_id = tenant.stripe_customer_id
+            if tenant.stripe_subscription_status == "incomplete":
+                unpaid_subscription = tenant.stripe_subscription_id
             # Review M8: a second Checkout would start a second subscription and bill twice.
             if (
                 tenant.stripe_subscription_id
@@ -209,6 +236,8 @@ def create_checkout_session(req: CheckoutRequest, principal: RequirePrincipal) -
 
     try:
         stripe.api_key = settings.stripe_secret_key
+        if unpaid_subscription:
+            _release_unpaid_subscription(unpaid_subscription)
         session_obj = stripe.checkout.Session.create(**params)
     except stripe.StripeError as exc:
         log.exception("Stripe Checkout session create failed")

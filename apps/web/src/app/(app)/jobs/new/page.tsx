@@ -40,17 +40,22 @@ export default function NewJobPage() {
   const autoRead = useRef<string | null>(null);
   const autoLabel = useRef(""); // the vehicle name we filled in, replaced when another vehicle is read
 
+  const latestDecode = useRef(0); // a slow lookup must not replace a newer VIN's vehicle
+
   const decode = useCallback(
     async (v: string) => {
+      const request = ++latestDecode.current;
       setDecodeError(null);
       try {
         const p = await api<VehiclePlatform>("/api/v1/vehicles/decode", { body: { vin: v }, token });
+        if (request !== latestDecode.current) return;
         setPlatform(p);
         const next = p.matched ? `${p.make} ${p.model}` : "";
         const previous = autoLabel.current;
         autoLabel.current = next;
         setLabel((cur) => (!cur || cur === previous ? next : cur));
       } catch (e) {
+        if (request !== latestDecode.current) return;
         setPlatform(null);
         setDecodeError(e instanceof Error ? e.message : "Couldn't decode the VIN.");
       }
@@ -211,6 +216,7 @@ export default function NewJobPage() {
                 setVin(v);
                 setVinSource("typed");
                 setPlatform(null);
+                latestDecode.current += 1;
                 if (VIN_RE.test(v)) void decode(v);
               }}
               error={!vinValid ? "A VIN is 17 letters and digits (no I, O or Q)." : decodeError}
