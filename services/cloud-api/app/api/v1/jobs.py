@@ -33,7 +33,7 @@ from app.db.models import (
 from app.db.session import tenant_session
 from app.db.vin import model_year, normalize_vin, resolve_secret, vin_hmac
 from app.observability.metrics import daemon_seen, inc
-from app.services.anonymizer import anonymize_case, scrub_text, scrub_value
+from app.services.anonymizer import anonymize_case, scrub_text, scrub_value, stored_wmi_vds
 from app.services.embeddings import embed
 from app.services.identity import user_profile
 from app.services.permissions import Permission, can, require, require_own_or
@@ -139,6 +139,11 @@ def _vin_fields(vin: str | None) -> tuple[str | None, str | None]:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     key = resolve_secret(get_settings().vin_hmac_key_ref)
     return vin_hmac(clean, key), clean[:9] + "•" * 8
+
+
+def _scrubbed(value: str | None) -> str | None:
+    """Free text as it is stored: no full VIN, email address or phone number."""
+    return scrub_text(value) if value else None
 
 
 def _clean_dtcs(items: list[DtcIn]) -> list[dict[str, Any]]:
@@ -252,7 +257,7 @@ def start_job(req: JobStart, principal: RequirePrincipal) -> dict[str, Any]:
             protocol=req.protocol,
             summary={"watermark_us": 0},
             status="OPEN",
-            vehicle_label=req.vehicle_label,
+            vehicle_label=_scrubbed(req.vehicle_label),
             vehicle_profile=req.vehicle_profile,
             vin_hmac=hmac_value,
             vin_redacted=redacted,
@@ -261,8 +266,8 @@ def start_job(req: JobStart, principal: RequirePrincipal) -> dict[str, Any]:
             adapter_kind=req.adapter_kind,
             daemon_version=req.daemon_version,
             lease_tier=req.lease_tier,
-            customer_ref=scrub_text(req.customer_ref) if req.customer_ref else None,
-            complaint=req.complaint,
+            customer_ref=_scrubbed(req.customer_ref),
+            complaint=_scrubbed(req.complaint),
             vehicle_make=(req.vehicle_make or "").strip() or _vin_identity(req.vin)[0],
             vehicle_model=(req.vehicle_model or "").strip() or None,
             model_year=req.model_year or _vin_identity(req.vin)[1],
@@ -375,11 +380,12 @@ def update_job(job_id: str, req: JobUpdate, principal: RequirePrincipal) -> dict
                 setattr(row, name, " ".join(value.split()) or None)
         if "model_year" in fields:
             row.model_year = req.model_year
-        for name in ("vehicle_label", "vehicle_profile", "odometer_km", "complaint"):
+        for name in ("vehicle_profile", "odometer_km"):
             if name in fields:
                 setattr(row, name, getattr(req, name))
-        if "customer_ref" in fields:
-            row.customer_ref = scrub_text(req.customer_ref) if req.customer_ref else None
+        for name in ("vehicle_label", "complaint", "customer_ref"):
+            if name in fields:
+                setattr(row, name, _scrubbed(getattr(req, name)))
         if req.dtcs is not None:
             row.dtcs = _clean_dtcs(req.dtcs)
         if req.alerts is not None:
@@ -427,7 +433,7 @@ def close_job(job_id: str, req: JobClose, principal: RequirePrincipal) -> dict[s
             vector, vector_model = embed(canonical)
             case = ResolvedCase(
                 id=uuid4(),
-                wmi_vds=scrubbed["wmi_vds"],
+                wmi_vds=stored_wmi_vds(scrubbed["wmi_vds"]),
                 engine_family=scrubbed["engine_family"],
                 dtcs=scrubbed["dtcs"],
                 canonical_summary=scrubbed["symptom_summary"],

@@ -8,11 +8,7 @@ import { OrDivider, SsoButton } from "@/components/SsoButton";
 import { Banner, Button, Field, Skeleton } from "@/components/ui";
 import { useAuth } from "@/context/auth";
 import { api } from "@/lib/api";
-import { clearPendingLink, readPendingLink, useAuthConfig, type PendingLink } from "@/lib/sso";
-
-function safeNext(next: string | null): string {
-  return next && next.startsWith("/") && !next.startsWith("//") ? next : "/home";
-}
+import { clearPendingLink, readPendingLink, safeReturnTo, useAuthConfig, type PendingLink } from "@/lib/sso";
 
 /** Shown once the account holder is signed in: they choose whether to link the provider. */
 function ConfirmLink({ link, next }: { link: PendingLink; next: string }) {
@@ -59,7 +55,7 @@ function SignInForm() {
   const { signIn, status, error: sessionError } = useAuth();
   const router = useRouter();
   const params = useSearchParams();
-  const next = safeNext(params.get("next"));
+  const next = safeReturnTo(params.get("next"));
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
