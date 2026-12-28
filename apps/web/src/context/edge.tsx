@@ -396,8 +396,8 @@ export function EdgeProvider({ children }: { children: React.ReactNode }) {
       try {
         const res = await client.request(
           { type: "ConnectRequest", adapter_id: adapterId, protocol, baud_rate: null, safety_mode: safetyMode },
-          // An ELM's automatic search tries every bus, slow ones included.
-          protocol === "AUTO" ? 30_000 : 20_000,
+          // An ELM's automatic search tries nine protocols, up to 8 s each.
+          protocol === "AUTO" ? 90_000 : 20_000,
         );
         // Disconnected (or reconnected elsewhere) while this connect was in flight: drop it.
         if (attempt !== linkIntent.current) return;
