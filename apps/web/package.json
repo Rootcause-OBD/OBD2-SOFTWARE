@@ -29,7 +29,7 @@
     "@types/react-dom": "^19",
     "ajv": "^8.20.0",
     "axe-core": "4.10.2",
-    "eslint": "^9",
+    "eslint": "^10",
     "eslint-config-next": "15.5.29",
     "jsdom": "26.1.0",
     "tailwindcss": "^4",
