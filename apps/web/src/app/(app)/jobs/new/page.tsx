@@ -12,6 +12,7 @@ import { ApiError, api, type Job, type JobList, type VehiclePlatform } from "@/l
 import { parseVin } from "@obd2/core/diag";
 import { EdgeRequestError } from "@/lib/edge-client";
 import { syntheticSessionId } from "@/lib/job-sync";
+import { emissionsAddress } from "@/lib/scan";
 import { redactVin } from "@obd2/core/vin";
 
 const VIN_RE = /^[A-HJ-NPR-Z0-9]{17}$/;
@@ -31,6 +32,7 @@ export default function NewJobPage() {
   const [platform, setPlatform] = useState<VehiclePlatform | null>(null);
   const [decodeError, setDecodeError] = useState<string | null>(null);
   const [label, setLabel] = useState("");
+  const [useReferenceProfile, setUseReferenceProfile] = useState(false);
   const [odometer, setOdometer] = useState("");
   const [customer, setCustomer] = useState("");
   const [complaint, setComplaint] = useState("");
@@ -46,6 +48,8 @@ export default function NewJobPage() {
     async (v: string) => {
       const request = ++latestDecode.current;
       setDecodeError(null);
+      setPlatform(null);
+      setUseReferenceProfile(false);
       try {
         const p = await api<VehiclePlatform>("/api/v1/vehicles/decode", { body: { vin: v }, token });
         if (request !== latestDecode.current) return;
@@ -67,7 +71,7 @@ export default function NewJobPage() {
     setReading(true);
     setReadError(null);
     try {
-      const res = await edge.diag({ tx: 0x7e0, rx: 0x7e8, protocol: "OBD", payloadHex: "0902" });
+      const res = await edge.diag({ ...emissionsAddress(link?.protocol), protocol: "OBD", payloadHex: "0902" });
       const v = res.positive ? parseVin(res.response_hex) : null;
       if (!v) {
         setReadError(
@@ -85,7 +89,7 @@ export default function NewJobPage() {
     } finally {
       setReading(false);
     }
-  }, [edge, decode]);
+  }, [edge, decode, link?.protocol]);
 
   // Read the VIN once each time an adapter connects.
   useEffect(() => {
@@ -124,7 +128,7 @@ export default function NewJobPage() {
           edge_session_id: sessionId,
           vin: vin || null,
           vehicle_label: label.trim() || (platform?.matched ? `${platform.make} ${platform.model}` : null),
-          vehicle_profile: platform?.profile ?? null,
+          vehicle_profile: useReferenceProfile && platform?.matched ? platform.profile : "generic_obd2_uds",
           protocol: linked ? link?.protocol : null,
           adapter_id: linked ? link?.adapterId : null,
           adapter_kind: linked ? (mode === "browser-sim" ? "BROWSER_DEMO" : link?.adapter?.kind ?? null) : null,
@@ -217,6 +221,7 @@ export default function NewJobPage() {
                 setVinSource("typed");
                 setPlatform(null);
                 latestDecode.current += 1;
+                setDecodeError(null);
                 if (VIN_RE.test(v)) void decode(v);
               }}
               error={!vinValid ? "A VIN is 17 letters and digits (no I, O or Q)." : decodeError}
@@ -224,18 +229,21 @@ export default function NewJobPage() {
               className="font-mono"
             />
             {platform ? (
-              <p className="text-sm">
+              <div className="space-y-2 text-sm">
                 {platform.matched ? (
                   <>
-                    <Badge tone="ok">Recognised</Badge> {platform.make} {platform.model}{" "}
-                    <span className="text-muted">· {platform.engine}</span>
+                    <p><Badge>Suggested profile</Badge> {platform.make} {platform.model}</p>
+                    <label className="flex items-center gap-2">
+                      <input type="checkbox" checked={useReferenceProfile} onChange={(e) => setUseReferenceProfile(e.target.checked)} />
+                      I confirmed this vehicle; use the suggested profile instead of generic scanning.
+                    </label>
                   </>
                 ) : (
                   <>
                     <Badge>Generic OBD-II</Badge> <span className="text-muted">Not in the platform library; standard OBD-II applies.</span>
                   </>
                 )}
-              </p>
+              </div>
             ) : null}
             <Field label="Vehicle" placeholder="e.g. 2004 Ford Falcon BA XR6" value={label} onChange={(e) => setLabel(e.target.value)} />
             <div className="grid gap-4 sm:grid-cols-2">

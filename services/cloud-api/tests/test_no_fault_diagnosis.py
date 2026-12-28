@@ -58,3 +58,15 @@ def test_real_codes_still_reach_rules(monkeypatch):
     monkeypatch.setattr(agent, "embed_canonical_text", lambda _: [])
     result = agent.diagnose_session("scan", ["p0171", "P0000", "P0171"])
     assert [cause["dtc"] for cause in result["ranked_causes"]] == ["P0171"]
+
+
+def test_an_unnamed_vehicle_is_never_diagnosed_as_a_named_one(monkeypatch):
+    monkeypatch.setattr(agent, "embed_canonical_text", lambda _: [])
+    generic = agent.get_vehicle_platform("generic_obd2_uds")
+    result = agent.diagnose_session("scan", ["P0171"])
+    assert result["engine"] == generic["engine"]
+    assert result["shared_circuit_nodes"] == generic["shared_nodes"]
+    assert result["ranked_causes"][0]["confidence_band"] == "LOW"
+    answer = agent.answer_technician_followup("scan", "What next?", dtcs=["P0171"])
+    assert answer["vehicle"] == result["vehicle"]
+    assert "Ranger" not in answer["answer"]
