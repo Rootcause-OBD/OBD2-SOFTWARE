@@ -47,9 +47,14 @@ on `main` before any production deploy. Do not deploy a tree that lacks
 `LINUX_TERMINAL` over the live Worker. After merge, deploy HQ only through
 `.github/workflows/deploy-jarvis-rootcause.yml`. That workflow packs
 `assets.mjs` from `ui/` and fails if the packed module drifted. Confirm live
-public assets with `scripts/check-live-assets.sh`. Toolchain changes in
+public assets with `scripts/check-live-assets.sh`. Changes in
 `linux-workspace.mjs` apply only after the private `jarvis-linux-workspace`
-Worker is redeployed; this HQ workflow does not deploy that Worker. Test in an
+Worker is redeployed with `.github/workflows/deploy-jarvis-linux-workspace.yml`
+(config: `wrangler.linux-workspace.toml`). Run either deploy workflow with
+`check` first. It compares live bindings, compatibility settings, Durable Object
+storage and Container links with the config, prints names but no values, and
+changes nothing. `deploy` repeats that comparison and stops on any difference.
+Do not deploy while a terminal command is running. Test in an
 isolated staging environment first; do not attach Workspace 002 or production
 secrets to staging. Test with
 `node --test tools/jarvis-cloudflare/tests/linux-terminal.test.mjs tools/jarvis-cloudflare/tests/project.test.mjs`.
