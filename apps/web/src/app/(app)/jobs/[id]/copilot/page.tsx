@@ -158,7 +158,7 @@ export default function CopilotPage() {
             {!codes.length ? (
               <EmptyState
                 title="No codes to diagnose"
-                action={<Link href={`/jobs/${job.id}`} className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center text-sm font-semibold text-accent-ink underline">Scan on Overview</Link>}
+                action={<Link href={`/jobs/${job.id}/scan`} className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center text-sm font-semibold text-accent-ink underline">Scan</Link>}
               >
                 No fault codes were supplied. This does not establish that the vehicle is fault-free. Review scan completeness and symptoms, or ask the Copilot about the symptoms instead.
               </EmptyState>

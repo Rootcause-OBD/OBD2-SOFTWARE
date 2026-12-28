@@ -85,6 +85,7 @@ def _row_json(r: WiringSchematic) -> dict:
         "uploaded_by": str(r.uploaded_by) if r.uploaded_by else None,
         "id": str(r.id),
         "title": r.title,
+        "status": r.status,
         "vehicle_profile": r.vehicle_profile,
         "content_type": r.content_type,
         "size_bytes": r.size_bytes,
@@ -168,6 +169,10 @@ async def upload_schematic(
             ),
         )
     name = " ".join((title or file.filename or "Schematic").split())[:200] or "Schematic"
+    # Stored only: the schematic -> graph pipeline is not connected yet (ADR-B in
+    # docs/reviews/2026-11-29-architecture-audit.md). Untrusted PDFs are parsed
+    # only in the sandboxed ai-worker (A-ENG-8), never in this process, and a
+    # row is never marked PROCESSING without something that will finish it.
     with tenant_session(principal.tenant_id) as session:
         row = WiringSchematic(
             id=schematic_id,

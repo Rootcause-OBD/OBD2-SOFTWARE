@@ -17,7 +17,7 @@
 import type { TemplateContext, ResolverFn } from './types';
 import { getHostConfig } from '../../hosts/index';
 import { MODEL_FAMILIES } from '../../lib/model-families';
-import { outsideVoiceFor, outsideVoiceGuard, outsideVoiceInvocation, outsideVoicePreflight, outsideVoiceProvenance, generateOutsideVoiceRouting } from './outside-voice';
+import { outsideVoiceFor, outsideVoiceGuard, outsideVoiceInvocation, outsideVoicePreflight, outsideVoiceProvenance, generateOutsideVoiceRouting, generateReviewInlineOutsidePreflight } from './outside-voice';
 
 // Domain modules
 import { generateSkillPreamble } from './preamble-hoist';
@@ -30,7 +30,7 @@ import { generateAntiShortcutClause, generateSpecReviewLoop, generateBenefitsFro
 import { generateCodexSecondOpinion, generateAdversarialStep, generateCodexPlanReview, generateCodexDocReview } from './outside-voice-steps';
 import { generateImplementationModelHandoff } from './plan-review';
 import { generateScopeDrift, generateCrossReviewDedup, generateSharedCodeReuse } from './review-scope';
-import { generateSlugEval, generateSlugSetup, generateBaseBranchDetect, generateDeployBootstrap, generateQAMethodology, generateCoAuthorTrailer, generateChangelogWorkflow, generateCodexWebSearchFlag, generateCodexModelConfigFlag, generateCodexReviewModelConfigFlag, generateClaudeModelFlag, generateSetupCommand } from './utility';
+import { generateSlugEval, generateSlugSetup, generateBaseBranchDetect, generateBaseBranchDetectCompact, generateDeployBootstrap, generateQAMethodology, generateCoAuthorTrailer, generateChangelogWorkflow, generateCodexWebSearchFlag, generateCodexModelConfigFlag, generateCodexReviewModelConfigFlag, generateClaudeModelFlag, generateSetupCommand } from './utility';
 import { generateLearningsSearch, generateLearningsLog } from './learnings';
 import { generateConfidenceCalibration } from './confidence';
 import { generateGateScanBlock } from './gate-scan';
@@ -60,12 +60,15 @@ import { generateQAScope, generateQAExploratory, generateQAFunctional, generateQ
 import { generateVoiceTriggerRouting } from './voice-triggers';
 import { generateTranscriptDiscovery, generateTranscriptSources } from './transcripts';
 import { generateContractDoneMeans } from './contract-done-means';
+import { generateRecoverableSpeed } from './reversibility';
+import { generateFlowAudit } from './flow-audit';
 
 export const RESOLVERS: Record<string, ResolverFn> = {
   AUTOPLAN_PUBLICATION_HOOK: generateAutoplanPublicationHook,
   CEO_MODE_HANDOFF_HOOK: generateCeoModeHandoffHook,
   OUTSIDE_SELF_GUARD: (ctx, args) => outsideVoiceGuard({ ...ctx, host: args?.[0] === 'claude-code' ? 'codex' : 'claude' }),
   OUTSIDE_VOICE_ROUTING: generateOutsideVoiceRouting,
+  REVIEW_INLINE_OUTSIDE_PREFLIGHT: generateReviewInlineOutsidePreflight,
   VOICE_TRIGGER_ROUTING: generateVoiceTriggerRouting,
   OUTSIDE_LABEL: (ctx) => outsideVoiceFor(ctx).label,
   NATIVE_LABEL: (ctx) => outsideVoiceFor(ctx).nativeLabel,
@@ -105,6 +108,7 @@ export const RESOLVERS: Record<string, ResolverFn> = {
   ASIDE_EXEC_PRELUDE: asideExecPrelude,
   ASIDE_RESEARCH_SEND: asideResearchSend,
   BASE_BRANCH_DETECT: generateBaseBranchDetect,
+  BASE_BRANCH_DETECT_COMPACT: generateBaseBranchDetectCompact,
   QA_METHODOLOGY: generateQAMethodology,
   QA_SCOPE: generateQAScope,
   QA_EXPLORATORY: generateQAExploratory,
@@ -208,4 +212,6 @@ export const RESOLVERS: Record<string, ResolverFn> = {
   TRANSCRIPT_SOURCES: generateTranscriptSources,
   TRANSCRIPT_DISCOVERY: generateTranscriptDiscovery,
   CONTRACT_DONE_MEANS: generateContractDoneMeans,
+  RECOVERABLE_SPEED: generateRecoverableSpeed,
+  FLOW_AUDIT: generateFlowAudit,
 };

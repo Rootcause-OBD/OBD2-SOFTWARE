@@ -62,6 +62,15 @@ private address is deliberately not limited, so **the per-address limit does
 nothing**. Never set it to `*` if clients can reach the API directly: they could
 then send any address they like.
 
+When `NEXT_PUBLIC_CLOUD_API_URL` is not set, the web server forwards `/api/v1` to
+the API with an `X-Forwarded-For` header. It fills in the client's address only if
+the request has no such header, and otherwise passes the client's own value on. So
+in production put a proxy in front of the web server that sets or appends the real
+address, and list that proxy and the web server in `FORWARDED_ALLOW_IPS`. Uvicorn
+trusts `127.0.0.1` by default. **A web server exposed directly lets anyone send a
+new address with each attempt and avoid the per-address limit.** The per-account
+lockout still applies.
+
 ## Plans and Stripe
 
 Tiers (AUD, annual is 10-for-12): Community $0 (1 seat, 5 AI diagnoses, no

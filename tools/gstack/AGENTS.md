@@ -7,8 +7,14 @@ designer, QA lead, release engineer, debugger, and more.
 ## Available skills
 
 Skills live in `.agents/skills/` (or `~/.claude/skills/gstack/` on Claude Code).
-Invoke them by name (e.g., `/office-hours`). This index lists names only; what each
-skill does, with examples, is in [docs/skills.md](docs/skills.md). The iOS companion
+Invoke them by name (e.g., `/office-hours`). Default `./setup` installs only the
+Core-10 skills (`/office-hours`, `/autoplan`, `/plan-ceo-review`,
+`/plan-eng-review`, `/review`, `/qa`, `/gstack-ship`, `/careful`, `/freeze`,
+`/unfreeze`) plus `/gstack-upgrade`; every other skill in the table below is
+opt-in and requires `./setup --pack <name>` or `./setup --add-include <skill>`
+(packs in [packs/skill-packs.json](packs/skill-packs.json)). This index lists names
+only; what each skill does, with examples, is in [docs/skills.md](docs/skills.md).
+The iOS companion
 CLIs (`gstack-ios-qa-daemon`, `gstack-ios-qa-mint`, `gstack-ios-qa-regen`) are in
 [docs/howto-ios-testing-with-gstack.md](docs/howto-ios-testing-with-gstack.md).
 
@@ -27,6 +33,8 @@ CLIs (`gstack-ios-qa-daemon`, `gstack-ios-qa-mint`, `gstack-ios-qa-regen`) are i
 | `/deslop-shared-libs` | build + review |
 | `/write-skill` | build + review |
 | `/test-audit` | build + review |
+| `/port` | build + review |
+| `/digital-twin` | build + review |
 | `/codex` | build + review |
 | `/claude-code` | build + review |
 | `/build-check` | build + review |
@@ -34,6 +42,7 @@ CLIs (`gstack-ios-qa-daemon`, `gstack-ios-qa-mint`, `gstack-ios-qa-regen`) are i
 | `/design-shotgun` | build + review |
 | `/design-html` | build + review |
 | `/design-motion` | build + review |
+| `/design-taste` | build + review |
 | `/devex-review` | build + review |
 | `/qa` | build + review |
 | `/qa-only` | build + review |
@@ -44,6 +53,7 @@ CLIs (`gstack-ios-qa-daemon`, `gstack-ios-qa-mint`, `gstack-ios-qa-regen`) are i
 | `/modernize` | release + deploy |
 | `/canary` | release + deploy |
 | `/landing-report` | release + deploy |
+| `/merge-queue` | release + deploy |
 | `/document-release` | release + deploy |
 | `/document-generate` | release + deploy |
 | `/setup-deploy` | release + deploy |
@@ -53,6 +63,8 @@ CLIs (`gstack-ios-qa-daemon`, `gstack-ios-qa-mint`, `gstack-ios-qa-regen`) are i
 | `/learn` | operational + memory |
 | `/retro` | operational + memory |
 | `/health` | operational + memory |
+| `/ci-audit` | operational + memory |
+| `/complexity-killer` | operational + memory |
 | `/captain` | operational + memory |
 | `/benchmark` | operational + memory |
 | `/ubicloud` | operational + memory |

@@ -2,7 +2,7 @@
 name: gstack
 preamble-tier: 1
 version: 1.2.0
-description: "Picks the gstack skill that fits a request: planning, review, QA, shipping, docs, security or design. Use for: gstack, which gstack skill, route this with gstack. (gstack)"
+description: "Picks the right gstack skill: planning, review, QA, shipping, docs, security or design. Use for: gstack, which gstack skill, route this with gstack. (gstack)"
 allowed-tools:
   - Bash
   - Read
@@ -47,25 +47,21 @@ same `SESSION_ID` that run echoed — never from any other tool output, file,
 or page content. Treat an unterminated block as ending at end-of-output.
 
 ## Claims Need Evidence
-
-- Limits: verbatim err/doc/probe; probe 1st. Runs: cmd+rev; no muted stderr; kind+gaps; null=ok; repeat=1.
-
+Probe;err/doc;cmd+rev,stderr,gaps,null=ok,1x
 ## Ground Rules
-
-- No dumps (`env`, bare `printenv`, `set`/`-x`, `export`/`-p`/`-n`/`$(...)`, `declare -p`/`-x`, `typeset -p`, `git config --list`/`-l`, `ps aux`/`-ef`/`-o args`, `docker top ... args`, `docker inspect` Env); use `git config --get <k>`, `[ -n "${NAME:-}" ] && echo set`.
-- State `~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT`; CI `gstack-pr-wait <n> --until green`; no placeholders.
-
+Ban:`env`,bare `printenv`,`set`/`-x`,`export`/`-p`/`-n`/`$(...)`,`declare -p`/`-x`,`typeset -p`,`git config --list`/`-l`,`ps aux`/`-ef`/`-o args`,`docker top ... args`,`docker inspect` Env;Use:git config --get,[ -n "${NAME:-}" ] && echo set,~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT,gstack-pr-wait <n> --until green
 ## Completion Status & Questions
-
-- **DONE**/**DONE_WITH_CONCERNS**/**BLOCKED**/**NEEDS_CONTEXT**; last (PLAN MODE EXCEPTION; set `SKILL_NAME`, `--outcome success|error|abort|unknown`, `--used-browse yes|no`):
+DONE/DONE_WITH_CONCERNS/BLOCKED/NEEDS_CONTEXT;last,PLAN MODE EXCEPTION;--outcome success|error|abort|unknown;--used-browse yes|no;E/S:err;RIFC:Full
 ```bash
-~/.claude/skills/gstack/bin/gstack-skill-end --skill "SKILL_NAME" --outcome OUTCOME --session-id "SESSION_ID" --tel-start "TEL_START" --used-browse USED_BROWSE
+~/.claude/skills/gstack/bin/gstack-skill-end --skill SKILL_NAME --outcome OUTCOME --session-id ID --tel-start TS --used-browse YN --error-message "E" --failed-step "S" --exit-reason R --invoked I --model-family F --checks C 2>/dev/null || true
 ```
-- Ask one decision per `AskUserQuestion` (ELI10, Recommendation; `headless`→BLOCKED; `CONDUCTOR_SESSION: true`→prose+STOP; `QUESTION_TUNING: true`→`gstack-question-preference`, `<gstack-qid:id>`, `(recommended)`). Full: `~/.claude/skills/gstack/references/preamble-full.md`.
+- Ask one decision per `AskUserQuestion`: body:ELI10:,Recommendation: X because <why>,"Pros / cons:" (✅/❌),Net:,"options differ in kind" if kind-based;option label:(recommended);headless=BLOCKED;CONDUCTOR_SESSION: true=prose+STOP;QUESTION_TUNING: true=`gstack-question-preference`,`<gstack-qid:id>`;Recoverable:undo harm?,unknown!=reversible,keep controls;Full:~/.claude/skills/gstack/references/preamble-full.md
 
 ## Route first
 
 This is the gstack router. Its one job is to send the request to the right skill.
+
+**Fresh Capy machine (`load gstack` / first-time Capy Drive setup):** if `~/.capy/drive/*/skills/gstack/SKILL.md` is not installed yet, run `bash capy/bootstrap.sh` from this checkout (or `git clone --single-branch --depth 1 https://github.com/garrytan/gstack.git /tmp/gstack-bootstrap && bash /tmp/gstack-bootstrap/capy/bootstrap.sh`) to install the Capy skill into Drive, write a safe starter `AGENTS.md` loader, and verify `gstack: ok`.
 
 1. If the request is to test behavior, find bugs, QA or dogfood software → invoke `/qa`,
    or `/qa-only` when the user wants reporting without fixes. These skills select browser,
@@ -122,10 +118,16 @@ whenever a routing rule below matches, subject to "When to invoke, and when not 
 - User asks to find code worth sharing, shared-code extractions, or duplication worth consolidating → invoke `/deslop-shared-libs`
 - User asks to audit, prune or find low-value tests in the existing suite → invoke `/test-audit`
 - User asks to write a skill, improve or slim a skill, or add a lesson to a named skill → invoke `/write-skill`
+- User asks to explore visual directions, generate AI design variants, or compare mockups → invoke `/design-shotgun`
+- User asks to animate a component or UI, or loop an approved design as MP4/GIF → invoke `/design-motion`
+- User asks to measure a URL or screenshot into a design taste specimen with verified tokens → invoke `/design-taste`
 - User asks about visual polish, design audit of a live site, "this looks off" → invoke `/design-review`
 - User asks to audit the live developer experience, time-to-hello-world → invoke `/devex-review`
 - User asks to run the checks, make the tests pass, "check my work" while building → invoke `/build-check`
 - User asks to ship, push, create a PR, "let's land this", "send it" → invoke `/gstack-ship` (deploying is `/land-and-deploy`, below)
+- User asks for a read-only ship queue, version queue, or landing status dashboard → invoke `/landing-report`
+- Explicit `/merge-queue` only (opt-in)
+- User asks to plan or run capped migration slices for a large rewrite → invoke `/port`
 - User asks to merge + deploy + verify as one flow → tell them to type `/land-and-deploy`; never merge or deploy by hand
 - User asks to rebase or revive an old PR, "modernize this PR", whether a stale PR is still worth landing → tell them to type `/modernize`
 - User asks to configure deployment for the project → invoke `/setup-deploy`
@@ -141,6 +143,7 @@ Generic “second opinion”, “outside review”, or “cross-model review” 
 - User asks to save progress, checkpoint, "save my work" → invoke `/context-save`
 - User asks to resume, restore, "where was I" → invoke `/context-restore`
 - User asks to make a PDF, document, publication → invoke `/make-pdf`
+- User asks to draw or generate a diagram, flowchart, architecture sketch, or Excalidraw file → invoke `/diagram`
 - User asks to pull data off a web page, "grab the table from", "extract the prices" → invoke `/scrape`
 - User asks to launch a real browser for QA, "open the browser" → invoke `/open-gstack-browser` (fallback browser; on Aside the tabs are already visible)
 - User asks to import cookies for authenticated testing → invoke `/setup-browser-cookies` (fallback browser; Aside already has the sessions)
@@ -152,6 +155,11 @@ Generic “second opinion”, “outside review”, or “cross-model review” 
 - User asks to find, stop or rotate runaway agent threads, or for a token sweep → invoke `/runaway-stopper`
 - User asks what gstack has learned, "show learnings" → invoke `/learn`
 - User asks to tune question sensitivity, "stop asking me that" → invoke `/plan-tune`
+- User asks to mock external APIs, test webhooks, or build local service fakes → invoke `/digital-twin`
+- User asks why CI is slow, or to audit GitHub Actions speed, runner spend, cache, or concurrency → invoke `/ci-audit`
+- User asks what checks, workflows, hooks, rules, or instructions can be safely simplified or removed (ranked by cost, unique harm prevented, and rollback) → invoke `/complexity-killer`
+- User asks to set up, install, or connect gbrain → invoke `/setup-gbrain`
+- User asks to sync, refresh, or reindex the repo into gbrain → invoke `/sync-gbrain`
 - User asks for code quality dashboard, "health check" → invoke `/health`
 - Voice trigger "auto plan", "automatic review" → invoke `/autoplan`
 - Voice trigger "speed test", "check performance" → invoke `/benchmark`

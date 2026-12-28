@@ -32,22 +32,22 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { collectLive } from './review-collect';
+import { gitDiffInParts } from './diff-parts';
+import { collectLive, tokenShebangAt } from './review-collect';
 import { classifyPath as gateFloor, parseGateIntegrityBlock } from './gate-diff/classify';
 import { readClaudeMd, splitDiffGitLine, unquoteGitPath } from './gate-diff/git';
 import { lineTags, swallowsAcrossLines, tagHunk } from './gate-diff/tags';
 import { DATA_PATH, classifyPath, isAgentProse, isDataConfig, isGatePath, type PathLines } from './review-depth';
 import { scan } from './redact-engine';
 import { shannonEntropy } from './redact-patterns';
-import { KEY_NAME, RESULTS_TREE, SECRET_LINE, hashManifest, secretPath } from './review-risk';
+import { KEY_NAME, RESULTS_TREE, SECRET_LINE, TOKEN_PATH, TOKEN_SOURCE, hashManifest, secretPath } from './review-risk';
 import { secretExcerpt } from './review-secret-excerpt';
 import { cmpVersion, parseVersion } from './version-source';
 import { REVIEW_EXCLUDE_KEY_VERSION, SHIP_POLICY_PATH, excludeListTooLarge, isUnavailable, policyUnavailableLine } from './ship-policy';
 import { fixedIndex, select, type Matched } from './review-exclude-match';
 import { loadPolicyAt } from './ship-policy-at';
 import { resolveStateRoot } from './state-root';
-import { vendoredCacheRoot, vendoredPolicy, vendoredSelection, type VendoredSelection } from './review-vendored';
-
+import { vendoredCacheRoot, vendoredPolicy, vendoredSelection, type VendoredSelection } from './review-vendored'; import { builtCacheRoot, builtDisclosure, builtExcludeLines, builtPolicy, builtProtectedPaths, builtSelection, type BuiltSelection } from './review-built';
 /** The most diff bytes one reader is handed (about 500K tokens); above it the pass stops instead of truncating. */
 export const REVIEW_DIFF_MAX_BYTES = 2_000_000;
 /** The most argument bytes one git command, or the kept-file command a reader runs, may carry (under Windows' 32,767-character command line). */
@@ -64,16 +64,16 @@ export type KeptReason = (typeof KEPT_REASONS)[number];
 export interface ExcludeRecord {
   source: string; patterns: string[]; applied: string[]; unmatched: string[];
   excluded: number; excluded_bytes: number; kept: number; gate_tagged: string[]; patterns_sha256: string; list_sha256: string; digest: string;
-  /** Excluded files that are verified vendored upstream files (docs/vendored-code.md); absent when none are. */
-  vendored?: number;
+  /** Excluded files that are verified vendored upstream files (docs/vendored-code.md) or deterministic built outputs (docs/ship-policy.md#review-built); absent when none are. */
+  vendored?: number; built?: number;
 }
 export interface ActiveExclusion {
   state: 'active'; record: ExcludeRecord; excluded: Set<string>; specs: string[]; keep: string[];
   /** The kept files (a subset of keep, as `:(top,literal)` items) whose only reason is a secret line, or gate tags on data lines: pass readers get an excerpt. */
   excerpt: string[];
   kept: Array<{ path: string; reason: KeptReason }>; content: Record<ContentKind, number>; references: Array<{ prefix: string; files: string[] }>;
-  /** The base policy's review_vendored check over the matched files; absent when the base declares none. */
-  vendored?: VendoredSelection | { error: string };
+  /** The base policy's review_vendored and review_built checks over the matched files; absent when the base declares none. */
+  vendored?: VendoredSelection | { error: string }; built?: BuiltSelection | { error: string };
 }
 export type Exclusion =
   | { state: 'none' }
@@ -88,16 +88,16 @@ export interface ExcludeInput {
   baseSha: string; ref: string;
   /** The merge base, and the head commit; no head reads the working tree with untracked files. */
   mergeBase: string; head?: string;
-  /** The collector's per-path lines (binary flags) and added lines (lib/review-collect.ts). */
-  perPath: readonly PathLines[]; added: Record<string, readonly string[]>;
+  /** The collector's per-path lines (binary flags), diff lines, and executables (lib/review-collect.ts). */
+  perPath: readonly PathLines[]; added: Record<string, readonly string[]>; removed?: Record<string, readonly string[]>; executables?: readonly string[];
   /** Skill directory names (commit mode) or the repository root (live): markdown in a skill directory is code. */
   classRoot: string | readonly string[];
   /** Paths whose hunks the gate scan tagged; null when unknown. */
   gateTagged?: ReadonlySet<string> | null;
   /** The command name the refusal lines start with. */
   context: string;
-  /** Fetch review_vendored upstreams into the cache first (gstack-review-plan); every other caller reads the cache offline. */
-  vendoredFetch?: boolean;
+  /** Fetch review_vendored upstreams into the cache first (gstack-review-plan); builtExec runs base-declared review_built commands only when explicitly authorized. */
+  vendoredFetch?: boolean; builtExec?: boolean;
 }
 
 const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
@@ -270,27 +270,28 @@ function binaryContent(i: ExcludeInput, files: ReadonlyMap<string, Matched>, cla
  * git prints one section per path in byte order, so a chunk whose sections do not line up with its sorted paths, or a
  * git failure, puts every path of that chunk in `unread`.
  */
-function attributeBinaryLines(i: ExcludeInput, paths: readonly string[], unread: Set<string>): Record<string, string[]> {
-  const out: Record<string, string[]> = {};
+function attributeBinaryLines(i: ExcludeInput, paths: readonly string[], unread: Set<string>): { added: Record<string, string[]>; removed: Record<string, string[]> } {
+  const added: Record<string, string[]> = {}, removed: Record<string, string[]> = {};
   const range = i.head ? [i.mergeBase, i.head] : [i.mergeBase];
   for (const chunk of argChunks([...paths].sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b))))) {
-    const r = git(i.root, ['diff', '--text', '--no-textconv', '--no-ext-diff', '--no-renames', '--src-prefix=a/', '--dst-prefix=b/', '-U0', ...range, '--', ...chunk.map(literal)]);
-    const sections = r.ok ? r.out.split(/^(?=diff --git )/m).filter(s => s.startsWith('diff --git ')) : [];
+    const sections: string[] = [];
+    const r = gitDiffInParts(['-c', 'core.quotePath=false', 'diff', '--text', '--no-textconv', '--no-ext-diff', '--no-renames', '--src-prefix=a/', '--dst-prefix=b/', '-U0', ...range, '--', ...chunk.map(literal)], { cwd: i.root, timeout: 120_000 }, part => { for (const s of part.split(/^(?=diff --git )/m)) if (s.startsWith('diff --git ')) sections.push(s); });
+    if (!r.ok) sections.length = 0;
     const aligned = sections.length === chunk.length && chunk.every((p, k) => /["\\\x00-\x1f\x7f]/.test(p) || sections[k]!.startsWith(`diff --git a/${p} b/${p}\n`));
     if (!aligned) { for (const p of chunk) unread.add(p); continue; }
-    chunk.forEach((p, k) => { let hunk = false; out[p] = sections[k]!.split('\n').filter(l => (hunk ||= l.startsWith('@@')) && l.startsWith('+')).map(l => l.slice(1)); });
+    chunk.forEach((p, k) => { let hunk = false; const ls = sections[k]!.split('\n').filter(l => (hunk ||= l.startsWith('@@')) && (l.startsWith('+') || l.startsWith('-'))); added[p] = ls.filter(l => l.startsWith('+')).map(l => l.slice(1)); removed[p] = ls.filter(l => l.startsWith('-')).map(l => l.slice(1)); });
   }
-  return out;
+  return { added, removed };
 }
 
 /** The kind of content a path holds when the policy may exclude it, or null for code (tests included). */
-export type ContentKind = 'binary' | 'data' | 'docs' | 'log' | 'declared' | 'vendored';
+export type ContentKind = 'binary' | 'data' | 'docs' | 'log' | 'declared' | 'vendored' | 'built';
 /**
  * One range's input with the matched files a pattern names by their file name (its last segment, with no glob character): a
  * config name there is data; and the files a review_exclude_paths and a review_content_patterns pattern both match, which
  * the base policy declares content.
  */
-type Scope = ExcludeInput & { named?: ReadonlySet<string>; declared?: ReadonlySet<string>; keptDeclared?: ReadonlySet<string>; vendored?: ReadonlySet<string> };
+type Scope = ExcludeInput & { named?: ReadonlySet<string>; declared?: ReadonlySet<string>; keptDeclared?: ReadonlySet<string>; vendored?: ReadonlySet<string>; built?: ReadonlySet<string>; builtProtected?: ReadonlySet<string> };
 const config = (i: Scope, p: string) => isDataConfig(p) && !i.named?.has(p);
 /** Source code by its name, in any letter case: a program extension, or a build or task file name. A declared file with one stays code. */
 const SOURCE = /(?:\.(?:[cm]?[jt]sx?|py[iw]?|pyx|rb|erb|rake|sh|bash|zsh|fish|ksh|csh|ps1|psm1|psd1|bat|cmd|vbs|go|rs|dart|java|kt|kts|scala|sc|groovy|gradle|clj[sc]?|swift|m|mm|c|h|cc|cpp|cxx|hpp|hh|hxx|ino|cs|fs|fsx|vb|php|phtml|pl|pm|lua|r|jl|ex|exs|erl|hrl|hs|ml|mli|elm|zig|nim|v|sol|sql|vue|svelte|astro|html?|xhtml|css|scss|sass|less|wasm|wat|tf|hcl|nix|mk|cmake|bzl|star|awk|sed|asm|s|applescript|jsonnet|tmpl|ejs|hbs|jinja2?|j2|mdx)|(?:^|\/)(?:Makefile|GNUmakefile|Dockerfile|Containerfile|Rakefile|Gemfile|Brewfile|Justfile|Procfile|Vagrantfile|Jenkinsfile|Earthfile|Tiltfile|BUILD|WORKSPACE|CMakeLists\.txt|meson\.build)(?:\.[^/]*)?)$/i;
@@ -301,7 +302,7 @@ function contentKind(i: Scope, p: string, binary: ReadonlySet<string>): ContentK
   if (DATA_PATH.test(p) && !config(i, p)) return 'data';
   if (/\.log$/i.test(p)) return 'log';
   if (classifyPath(p, i.classRoot) === 'docs' && !SOURCE.test(p)) return 'docs';
-  if (i.vendored?.has(p)) return 'vendored';
+  if (i.vendored?.has(p)) return 'vendored'; if (i.built?.has(p)) return 'built';
   return declaredData(i, p) ? 'declared' : null;
 }
 
@@ -335,13 +336,13 @@ function declaredContent(i: ExcludeInput, patterns: readonly string[], content: 
  */
 const BINARY_CONTENT_EXT = /\.(?:png|jpe?g|gif|webp|bmp|ico|avif|tiff?|heic|heif|woff2?|ttf|otf|eot|mp3|mp4|m4a|wav|ogg|oga|ogv|webm|mov|avi|mkv|flac|aac|opus|pdf|docx|xlsx|pptx|odt|ods|odp|gz|tgz|zip|tar|bz2|xz|zst|7z|bin|dat|parquet|arrow|feather|avro|orc|npy|npz|h5|hdf5|sqlite3?|db|safetensors)$/i;
 
-/** Why a matched file is kept by its path, mode and lines alone; null for content the policy may exclude. A binary file readers would only see as "Binary files differ" is content unless its directory, mode, gate tags, extension or magic keep it. */
 function pathReason(i: Scope, p: string, m: Matched, binary: ReadonlySet<string>, native: ReadonlySet<string>): KeptReason | null {
   if (/^\.(gstack|github)\//.test(p)) return 'policy-dir';
-  if (isGatePath(p) || secretPath(p, i.added[p] ?? [])) return 'gate-path';
-  if (m.oldMode === '100755' || m.newMode === '100755') return 'executable';
-  if ([m.oldMode, m.newMode].some(x => x === '120000' || x === '160000')) return 'link';
-  if (i.gateTagged?.has(p)) return 'gate-tagged';
+  const execMode = m.oldMode === '100755' || m.newMode === '100755', linkMode = [m.oldMode, m.newMode].some(x => x === '120000' || x === '160000'), shebang = i.executables ? i.executables.includes(p) : (TOKEN_PATH.test(p) && TOKEN_SOURCE.test(p) && tokenShebangAt(i.root, p, [i.head, i.mergeBase]));
+  if (isGatePath(p) || secretPath(p, execMode || linkMode || shebang || (m.oldMode !== '000000' && !i.removed) || (m.newMode === '000000' && !(i.removed?.[p]?.length)) ? [] : [...(i.added[p] ?? []), ...(i.removed?.[p] ?? [])])) return 'gate-path';
+  if (execMode || (!linkMode && shebang)) return 'executable';
+  if (linkMode) return 'link';
+  if (i.gateTagged?.has(p)) return 'gate-tagged'; if (i.builtProtected?.has(p)) return 'code';
   if (binary.has(p)) return (BINARY_CONTENT_EXT.test(p) || declaredData(i, p)) && !native.has(p) ? null : 'code';
   if (isAgentProse(p)) return 'agent-prose';
   if (config(i, p)) return 'config';
@@ -358,7 +359,7 @@ function pathReason(i: Scope, p: string, m: Matched, binary: ReadonlySet<string>
 const consumer = (i: Scope, f: string, candidates: ReadonlySet<string>, mode?: string) => {
   if (f.startsWith('.gstack/tmp/')) return false;
   const kind = contentKind(i, f, new Set());
-  if (kind === 'vendored' && !declaredData(i, f)) return true;
+  if ((kind === 'vendored' || kind === 'built') && !declaredData(i, f)) return true;
   return !candidates.has(f) && (kind === null || (!!i.declared?.has(f) && (!!i.keptDeclared?.has(f) || mode === '100755' || mode === '120000')));
 };
 
@@ -516,9 +517,12 @@ export function reviewExclude(i: ExcludeInput): Exclusion {
   const hiddenManifest = vpol?.manifests.find(m => sel.files.has(m));
   const vsel = hiddenManifest ? { error: `${hiddenManifest} matches review_exclude_paths, so readers would not see its pins` } : vpol ? vendoredSelection({ root: i.root, policy: vpol, head: i.head, mergeBase: i.mergeBase, changed: new Set(sel.files.keys()), fetch: !!i.vendoredFetch, cacheRoot: vendoredCacheRoot(resolveStateRoot()) }) : undefined;
   const vendored = vsel && !('error' in vsel) ? new Set(vsel.verified) : undefined;
-  const fileName = (s: string) => s.slice(s.lastIndexOf('/') + 1);
-  const x: Scope = { ...i, declared, vendored, named: new Set(patterns.flatMap(q => /[*?[\\]/.test(fileName(q)) ? [] : (sel.byPattern.get(q) ?? []).filter(f => fileName(f) === fileName(q)))) };
-  const text = { ...x, added: { ...i.added, ...attributeBinaryLines(i, claimed.filter(p => !binary.has(p) && !unread.has(p)), unread) } };
+  const bpol = builtPolicy(load.policy), bsel = bpol ? builtSelection({ root: i.root, policy: bpol, patterns, head: i.head, mergeBase: i.mergeBase, changed: new Set(sel.files.keys()), exec: !!i.builtExec, cacheRoot: builtCacheRoot(resolveStateRoot()) }) : undefined;
+  if (bsel && 'busy' in bsel && bsel.busy) return { state: 'refused', code: 'REVIEW_DIFF_UNREADABLE', lines: [`${i.context}: ${bsel.error}; nothing was planned (REVIEW_DIFF_UNREADABLE)`] };
+  const built = bsel && !('error' in bsel) ? new Set(bsel.verified) : undefined, builtProtected = bpol ? builtProtectedPaths(bpol, sel.files.keys(), built ?? new Set()) : undefined, fileName = (s: string) => s.slice(s.lastIndexOf('/') + 1);
+  const x: Scope = { ...i, declared, vendored, built, builtProtected, named: new Set(patterns.flatMap(q => /[*?[\\]/.test(fileName(q)) ? [] : (sel.byPattern.get(q) ?? []).filter(f => fileName(f) === fileName(q)))) };
+  const attr = attributeBinaryLines(i, claimed.filter(p => !binary.has(p) && !unread.has(p)), unread);
+  const text = { ...x, added: { ...i.added, ...attr.added }, removed: i.removed ? { ...i.removed, ...attr.removed } : undefined };
   const collected = new Map(i.perPath.map(e => [e.path, e]));
   const unseen = (p: string) => { const e = collected.get(p); return !e || (!e.binary && e.lines > 0 && !(p in text.added)); };
   const reasons = new Map<string, KeptReason | null>();
@@ -536,7 +540,7 @@ export function reviewExclude(i: ExcludeInput): Exclusion {
   for (const p of candidates) {
     if (i.gateTagged === null) reasons.set(p, 'gate-scan-unavailable');
     else if (named === null || p.includes('\n')) reasons.set(p, 'consumer-scan-unavailable');
-    else if (named.has(p)) reasons.set(p, 'named-by-code');
+    else if (named.has(p) && !built?.has(p)) reasons.set(p, 'named-by-code');
   }
   const secretExcerptable = new Set(i.gateTagged === null || named === null ? [] : secretOnly.filter(p => !named.has(p)));
   const excerptable = new Set(i.gateTagged === null || named === null || gateNamed === null ? [...secretExcerptable] : [...secretExcerptable, ...gateData.filter(p => !gateNamed.has(p))]);
@@ -563,21 +567,19 @@ export function reviewExclude(i: ExcludeInput): Exclusion {
   const excerpt = [...excerptable].filter(p => keep.has(p)).sort();
   const keptList = [...reasons].filter(([, r]) => r !== null).map(([p, r]) => ({ path: p, reason: r! })).sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   const sortedExcluded = [...excluded].sort();
-  const content: Record<ContentKind, number> = { binary: 0, data: 0, docs: 0, log: 0, declared: 0, vendored: 0 };
+  const content: Record<ContentKind, number> = { binary: 0, data: 0, docs: 0, log: 0, declared: 0, vendored: 0, built: 0 };
   for (const p of sortedExcluded) content[contentKind(x, p, binary)!]++;
-  const prefixes = [...new Set(applied.map(literalPrefix).filter(Boolean))];
-  const refs = grepFixed(y, prefixes, excluded, []) ?? new Map<string, Set<string>>();
-  const patterns_sha256 = sha256(JSON.stringify(patterns));
-  const list_sha256 = sha256(JSON.stringify({ applied, excluded: sortedExcluded, kept: keptList.map(k => [k.path, k.reason]), ...(vendored?.size ? { vendored: (vsel as VendoredSelection).digest } : {}) }));
+  const prefixes = [...new Set(applied.map(literalPrefix).filter(Boolean))], refs = grepFixed(y, prefixes, excluded, []) ?? new Map<string, Set<string>>(), patterns_sha256 = sha256(JSON.stringify(patterns));
+  const list_sha256 = sha256(JSON.stringify({ applied, excluded: sortedExcluded, kept: keptList.map(k => [k.path, k.reason]), ...(vendored?.size ? { vendored: (vsel as VendoredSelection).digest } : {}), ...(built?.size ? { built: (bsel as BuiltSelection).digest } : {}) }));
   const record: ExcludeRecord = {
     source, patterns: [...patterns], applied, unmatched: patterns.filter(p => !(sel.byPattern.get(p) ?? []).length),
     excluded: excluded.size, excluded_bytes: excludedBytes(i, sortedExcluded, sel.files), kept: keptList.length,
     gate_tagged: keptList.filter(k => k.reason === 'gate-tagged').map(k => k.path), patterns_sha256, list_sha256, digest: sha256(`${patterns_sha256}\n${list_sha256}`),
-    ...(content.vendored ? { vendored: content.vendored } : {}),
+    ...(content.vendored ? { vendored: content.vendored } : {}), ...(content.built ? { built: content.built } : {}),
   };
   return {
     state: 'active', record, excluded, specs: applied.map(p => `:(top,exclude,glob)${p}`), keep: [...keep].sort().map(literal), excerpt: excerpt.map(literal), kept: keptList, content,
-    references: prefixes.filter(p => refs.has(p)).map(p => ({ prefix: p, files: [...refs.get(p)!].sort() })), ...(vsel ? { vendored: vsel } : {}),
+    references: prefixes.filter(p => refs.has(p)).map(p => ({ prefix: p, files: [...refs.get(p)!].sort() })), ...(vsel ? { vendored: vsel } : {}), ...(bsel ? { built: bsel } : {}),
   };
 }
 
@@ -610,6 +612,7 @@ export function excludeLines(x: Exclusion, base: string): string[] {
     for (const f of v.failed.slice(0, 20)) out.push(`REVIEW_VENDORED_KEPT: ${f.verdict} ${f.path}${f.detail ? ` (${f.detail})` : ''}`);
     if (v.failed.length > 20) out.push(`REVIEW_VENDORED_KEPT: +${v.failed.length - 20} more (gstack-vendored-verify --base ${base} --json lists every one)`);
   }
+  out.push(...builtExcludeLines(x.built, base));
   for (const k of x.kept.slice(0, 20)) out.push(`REVIEW_EXCLUDE_KEPT: ${k.reason} ${k.path}`);
   if (x.kept.length > 20) out.push(`REVIEW_EXCLUDE_KEPT: +${x.kept.length - 20} more (gstack-review-plan --json lists every kept file)`);
   const gated = x.excerpt.filter(s => x.kept.some(k => k.reason === 'gate-tagged' && literal(k.path) === s)).length;
@@ -619,8 +622,8 @@ export function excludeLines(x: Exclusion, base: string): string[] {
 }
 
 /** The one line every brief gets under an active exclusion; it names the selection digest the receipt binds (verify's REVIEW_EXCLUDE_RECORD). */
-export function disclosureLine(r: Pick<ExcludeRecord, 'source' | 'excluded' | 'excluded_bytes' | 'applied' | 'kept' | 'digest' | 'vendored'>): string {
-  return `Excluded by base policy ${r.source} (selection ${r.digest}): ${r.excluded} files, ${r.excluded_bytes} bytes on this branch matching ${r.applied.join(' ') || 'no applied pattern'}. They are not in your diff; do not report on their absence. Kept despite a match: ${r.kept} files (listed in the plan).${r.vendored ? ` ${r.vendored} of the excluded files are vendored upstream files gstack verified byte for byte against the pins the base allowlists, each one new on this branch or already vendored at the merge base; the plan's REVIEW_VENDORED_PIN lines name the pins.` : ''}`;
+export function disclosureLine(r: Pick<ExcludeRecord, 'source' | 'excluded' | 'excluded_bytes' | 'applied' | 'kept' | 'digest' | 'vendored' | 'built'>): string {
+  return `Excluded by base policy ${r.source} (selection ${r.digest}): ${r.excluded} files, ${r.excluded_bytes} bytes on this branch matching ${r.applied.join(' ') || 'no applied pattern'}. They are not in your diff; do not report on their absence. Kept despite a match: ${r.kept} files (listed in the plan).${r.vendored ? ` ${r.vendored} of the excluded files are vendored upstream files gstack verified byte for byte against the pins the base allowlists, each one new on this branch or already vendored at the merge base; the plan's REVIEW_VENDORED_PIN lines name the pins.` : ''}${builtDisclosure(r.built)}`;
 }
 /** The selection digest a disclosure line names, or undefined. */
 export const disclosureDigest = (line: string | undefined) => line?.match(/^Excluded by base policy \S+ \(selection ([0-9a-f]{64})\)/)?.[1];
@@ -785,8 +788,8 @@ export function ceilingContext(root: string, base: string, known?: PlanExclude):
   const source = sha ? `${ref}@${sha.slice(0, 12)}${read && !read.present ? ` (no ${SHIP_POLICY_PATH})` : ''}` : ref;
   let x = known;
   if (x === undefined) {
-    const c = sha ? collectLive(root, b) : null;
-    const live = c?.mergeBase ? reviewExclude({ root, baseSha: sha, ref, mergeBase: c.mergeBase, perPath: c.perPath, added: c.added, classRoot: root, context: 'ceiling' }) : { state: 'none' as const };
+    const c = sha ? collectLive(root, b, { deferExcludedDeletes: true }) : null;
+    const live = c?.mergeBase ? reviewExclude({ root, baseSha: sha, ref, mergeBase: c.mergeBase, perPath: c.perPath, added: c.added, removed: c.removed, executables: c.executables, classRoot: root, context: 'ceiling' }) : { state: 'none' as const };
     x = live.state === 'active' ? { state: 'active', ...live.record } : live.state === 'head-only' ? live : null;
   }
   const floor = read?.policy.min_gstack_version ?? null;

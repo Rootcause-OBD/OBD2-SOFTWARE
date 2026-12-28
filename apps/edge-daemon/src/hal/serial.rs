@@ -46,10 +46,23 @@ pub struct SystemSerial {
     port: Arc<Mutex<Box<dyn serialport::SerialPort>>>,
 }
 
+/// Pseudo-terminals are already opened by the bridge that created them.
+/// Exclusive mode (`TIOCEXCL`) then sticks on the slave after a crash and the
+/// next Connect fails with EBUSY.
+#[cfg(unix)]
+fn exclusive_open(path: &str) -> bool {
+    std::fs::canonicalize(path)
+        .map(|p| !p.starts_with("/dev/pts/"))
+        .unwrap_or(true)
+}
+
 impl SystemSerial {
     pub fn open(path: &str, baud: u32) -> Result<Self> {
-        let port = serialport::new(path, baud)
-            .timeout(Duration::from_millis(100))
+        let builder = serialport::new(path, baud).timeout(Duration::from_millis(100));
+        // Unix only: Windows always opens a COM port exclusively and has no such setting.
+        #[cfg(unix)]
+        let builder = builder.exclusive(exclusive_open(path));
+        let port = builder
             .open()
             .map_err(|e| HalError::Io(std::io::Error::other(format!("{path}: {e}"))))?;
         Ok(Self {

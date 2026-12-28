@@ -3,12 +3,11 @@ name: sync-gbrain
 preamble-tier: 2
 version: 1.0.0
 description: |
-  Keep gbrain current with this repo's code and refresh agent search
-  guidance in CLAUDE.md and AGENTS.md. Wraps the gstack-gbrain-sync orchestrator with
-  state probing, native code-surface registration, capability checks,
-  and a verdict block. Re-runnable, idempotent. Use when: "sync gbrain",
-  "refresh gbrain", "re-index this repo", "gbrain search isn't finding
-  things". (gstack)
+  Keep gbrain current with this repo and refresh agent search guidance in
+  CLAUDE.md and AGENTS.md. Wraps the gstack-gbrain-sync orchestrator with state
+  probing, native code-surface registration, capability checks, and a verdict
+  block. Re-runnable, idempotent. Use when: "sync gbrain", "refresh gbrain",
+  "re-index this repo", "gbrain search isn't finding things". (gstack)
 triggers:
   - sync gbrain
   - refresh gbrain
@@ -49,6 +48,7 @@ the skill itself, not a dispatcher binary):
 - `/sync-gbrain` — incremental sync (default; mtime fast-path; ~50ms steady-state)
 - `/sync-gbrain --full` — full code reindex via `gbrain reindex-code` (~25-35 min on a big repo). Auto-builds the call graph (`gbrain dream --phase resolve_symbol_edges`) **only when it was never built**.
 - `/sync-gbrain --dream` — build this source's call graph (`gbrain code-callers`/`code-callees`) via `gbrain dream --source <id> --phase resolve_symbol_edges`; ~minutes; runs lock-free after the sync stages. Always forces, even if already built. Runs only that phase, never gbrain's full maintenance cycle (about 35 minutes with LLM phases); if the installed gbrain cannot scope the phase, the dream row says so and nothing runs. Only produces a graph on a code-aware schema pack; otherwise the run reports a WARN explaining why the graph is still empty.
+- `/sync-gbrain --embed` — run `gbrain embed --stale --yes` after sync when >0 pages changed (embeds all stale pages corpus-wide in the brain DB, even when `--sources` narrows sync; fail-soft if unavailable; `--no-embed` disables).
 - `/sync-gbrain --no-dream` — skip the dream cycle that `--full` would otherwise auto-run.
 - `/sync-gbrain --code-only` — only run the code stage; skip memory + brain-sync
 - `/sync-gbrain --dry-run` — preview what would sync; no writes anywhere
@@ -193,7 +193,7 @@ gets the actionable remediation message.
 
 ## Step 1.6: Transcript consent
 
-Claude Code and Codex session transcripts are ingested only when
+Claude Code, Codex, and Gemini CLI session transcripts are ingested only when
 `transcript_ingest_mode` is `recent` (last 90 days), `all` (all history) or
 `new@<UTC time>` (only sessions that start after it), optionally narrowed to
 the repos in `transcript_repos` (the value then ends in `+repos`).
@@ -229,7 +229,7 @@ bun --no-env-file --config=/dev/null run ~/.claude/skills/gstack/bin/gstack-memo
 
 If both report `Total files in window: 0`, ask yes/no: "Ingest coding-agent
 sessions as they appear?" Yes means `recent`, No stores `off`. Otherwise
-AskUserQuestion: name both sources (Claude Code and Codex sessions from every
+AskUserQuestion: name all three sources (Claude Code, Codex, and Gemini CLI sessions from every
 project on this machine that repo policy allows), the counts from the two
 probes, and the destination: the local brain (`gbrain_engine` from Step 1:
 PGLite or Supabase) or, in remote-http mode, the artifacts repo the remote
@@ -266,7 +266,7 @@ Other memory types sync whatever the answer. Details:
 Pass the user's flags to the orchestrator as `<user-args>`, unchanged (empty for a
 plain run). Use them only when every word is one of `--incremental`, `--full`,
 `--dry-run`, `--quiet`, `--no-code`, `--no-memory`, `--no-brain-sync`,
-`--code-only`, `--dream`, `--no-dream`, `--allow-reclone`,
+`--code-only`, `--embed`, `--no-embed`, `--dream`, `--no-dream`, `--allow-reclone`,
 `--prune-gone-worktrees`, or `--sources` followed by one comma-separated list of
 lowercase memory types (or `all`). Any other value is not used: do not run the
 command; tell the user which value was rejected.

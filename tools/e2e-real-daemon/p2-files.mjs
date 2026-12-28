@@ -29,7 +29,7 @@ try {
   await page.getByRole('checkbox', { name: /I confirmed this vehicle/ }).check({ timeout: 15000 });
   await page.getByRole('button', { name: /Start job/ }).click();
   await page.waitForURL(/\/jobs\/[0-9a-f-]+/, { timeout: 20000 });
-  const jobPath = new URL(page.url()).pathname;
+  const jobPath = new URL(page.url()).pathname.replace(/\/scan$/, '');
   await nav(page, jobPath + '/can');
   await page.getByText('0x201').first().waitFor({ timeout: 20000 });
   await page.getByLabel('Load from this computer').setInputFiles('falcon.dbc');

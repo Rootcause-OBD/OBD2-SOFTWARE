@@ -21,6 +21,7 @@ test("pages carry the headers, with a new nonce each time", async ({ request }) 
     expect(h["permissions-policy"]).toContain("camera=()");
     expect(h["content-security-policy"]).toContain("frame-ancestors 'none'");
     expect(h["cache-control"]).toContain("no-store");
+    expect(h["x-powered-by"]).toBeUndefined();
   }
   expect(a.headers()["content-security-policy"]).not.toBe(b.headers()["content-security-policy"]);
 });

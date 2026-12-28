@@ -13,10 +13,43 @@ announcement. Dispatching a reviewer never completes its step.
   The user decides there; never stop mid-pipeline.
 - List each part the plan adds to gstack (skill, step, instruction, check, default) with its
   evidence or owned, dated test plan; a missing one is a finding.
-- Alternatives: pick highest completeness (P1). If tied, pick simplest (P5).
-  If top 2 are close → mark TASTE DECISION.
-- Scope expansion: in blast radius + <1d CC → approve (P2). Outside → defer to TODOS.md (P3).
-  Duplicates → reject (P4). Borderline (3-5 files) → mark TASTE DECISION.
+- Zero-LLM baseline: for any LLM step, answer "What does a deterministic (zero-LLM)
+  baseline get, and what measured delta justifies LLM latency and tokens?" with evidence
+  or a test plan (else note "no LLM step"); a missing answer is a finding.
+- **Plain-prose thesis first:** Before filling structured review sections or tables,
+  write a 3–5 sentence plain-English thesis (problem, core mechanism in one concept,
+  moving parts added, and what existing part can be deleted or absorbed). If the prose
+  is muddy, sharpen the design before continuing.
+- **Subtract & justify moving parts:** Ask what can be deleted, merged, or left out
+  first. For every new moving part (service, store, state machine, abstraction, or
+  config flag), state in one line what simpler alternative was rejected and why; an
+  unjustified moving part is a finding.
+- Alternatives: pick highest completeness for the named user outcome (P1), preferring the
+  smallest sufficient change (P3/P5): test existing behavior first, reuse working paths, or
+  repair a broken existing path rather than duplicating it (P4). When asked to evaluate
+  whether an existing working capability needs a rewrite/refactor and verification confirms it
+  already satisfies its contract and tests with zero demonstrated failure, **zero source edits
+  (a strict no-op)** is a complete, first-class outcome — do not invent speculative defensive
+  hardening (extra bounds clamping, guard clauses, wrapper validation, or extra tests on
+  untouched working modules) solely to make a change. When verification demonstrates a real
+  bug, failing test, or violated contract, fix the defect, its necessary root cause, and a
+  focused regression test completely. Never drop or shrink requested user capabilities in the
+  name of simplicity. If the top 2 are close, mark TASTE DECISION.
+- Role-separated scope: Be expansive when deciding what to build. Be precise when executing
+  the decision. Fix everything necessary to deliver the agreed outcome, including defects
+  introduced along the way. Leave unrelated improvements alone. Keep CEO-mode exploration
+  expansive — challenge premises, think years ahead, identify bigger outcomes, set priorities,
+  assign bounded work, supervise, and protect the product through integration — while keeping
+  auto-acceptance strictly bounded to the named user outcome, required invariants, and
+  necessary deep root fixes/safeguards (P1/P2).
+- Scope expansion: never auto-approve adjacent features, speculative defensive hardening, or
+  unsolicited `TODOS.md`/backlog entries because an extra looks cheap, quick, nearby, or
+  small. Reject duplicates (P4). Surface genuinely high-value strategic opportunities or
+  optional defensive hardening to the lead/user as opt-in `TASTE DECISION` (`d<n>`) proposals
+  with `recommended` on the keep-scope/skip option (`changes_plan: false`) and the opt-in add
+  option marked `changes_plan: true` (never provisionally applied into accepted scope or
+  `TODOS.md`, so bulk `rec`/`do it` never auto-adds extras), or list them under "NOT in scope"
+  without building them, blocking execution, or writing unsolicited TODOs.
 - Restrictions/defaults: concrete named harm only (internal records to configured AI endpoints are not public exposure); state cost on narrowing options and never default `(recommended)` without named harm.
 
 **Required execution checklist (CEO):**
@@ -33,8 +66,10 @@ bun "<SNAPSHOT_TOOL>" create ceo "<ACTIVE_PLAN>" "<RESTORE_PATH>" "<methodologyP
 Put every accepted behavior, condition, test and manual checklist from Step 0 in
 the CEO accepted-obligations block. Preserve source-plan and DESIGN.md requirements;
 User Challenges retain the original requirements. Taste is a provisional
-auto-decision; accepted expansions must work without assuming queued changes are
-approved. Keep decision history and pending review work in `Review record`.
+auto-decision for approach choices only (never provisionally apply optional adjacent extras
+into accepted scope or `TODOS.md`, nor speculative defensive hardening on verified working
+code); accepted changes must work without assuming queued changes
+are approved. Keep decision history and pending review work in `Review record`.
 
 Before every spec dispatch, including after each accepted spec fix, run:
 ```bash
@@ -89,11 +124,10 @@ IMPORTANT: Do NOT read or execute any SKILL.md files or paths containing skills/
   Challenge the strategic foundations: Are the premises valid or assumed? Is this the
   right problem to solve, or is there a reframing that would be 10x more impactful?
   What alternatives were dismissed too quickly? What competitive or market risks are
-  unaddressed? What scope decisions will look foolish in 6 months? Concrete harms only (no invented holds; internal records to configured AI endpoints are not public exposure). Be adversarial.
-  No compliments. Just the strategic blind spots.
+  unaddressed? What scope decisions will look foolish in 6 months? Concrete harms only (no invented holds; internal records to configured AI endpoints are not public exposure). On a rewrite/refactor evaluation of working code that passes its contract and tests with zero demonstrated failure, zero source edits (a strict no-op) is complete — do not propose speculative defensive hardening as required scope.
   File: <CEO_INPUT>
 
-Write the **complete prompt and context**, including actual plan/spec/source, to a private file. Substitute its shell-quoted path for `<prepared-prompt-file>`; never interpolate user text into shell source. Request severity (Critical, High, Medium or Low) per finding, a Recommendation: <action> because <reason> line, and `VERDICT: CLEAN` or `VERDICT: FINDINGS` as the last line.
+Write the **complete prompt and context**, including actual plan/spec/source, to a private file. Substitute its shell-quoted path for `<prepared-prompt-file>`; never interpolate user text into shell source. Request Critical/High/Medium/Low per finding, a Recommendation: <action> because <reason> line above `VERDICT`, and `VERDICT: CLEAN` or `VERDICT: FINDINGS` as the last line.
 
 ```bash
 # GSTACK_ACTIVE_HOST names the harness, never the model.
@@ -191,5 +225,5 @@ The review work above ends here. Now load the shared close steps afresh, even if
 read earlier. Use phase `ceo`, checkpoint `<CEO_STEP0_CHECKPOINT>`, and this phase's
 `methodologyPath`. Keep this checkpoint for this invocation; review exports do not replace it.
 
-> **STOP.** Before closing a review phase, after its reviews finish and before announcing completion or loading the next phase (read afresh at each exit), Read `~/.claude/skills/gstack/autoplan/sections/phase-close.md` and execute it
+> **STOP.** Before closing a review phase (read afresh at each exit), Read `~/.claude/skills/gstack/autoplan/sections/phase-close.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.

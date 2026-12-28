@@ -2,7 +2,7 @@
 name: design-consultation
 preamble-tier: 3
 version: 1.0.0
-description: "Design consultation: understands your product, researches the landscape, proposes a complete design system (aesthetic, typography, color, layout, spacing, motion), and generates font+color preview... (gstack)"
+description: "Design consultation: researches your space, proposes a complete design system, and previews fonts and colors. Use for: design system, create a brand. (gstack)"
 allowed-tools:
   - Bash
   - Read
@@ -46,7 +46,7 @@ gbrain:
 
 ## Shared preamble (load first)
 
-This skill follows gstack shared preamble `f8d13c870224` (Claims Need Evidence, ground rules, state root, completion status and AskUserQuestion pointer). A section or subsection here with a shared heading replaces the shared one. Unless the next line loaded that file: if your Read of that file, headed by this id, is still in context, do not read it again; otherwise Read `~/.claude/skills/gstack/design-consultation/sections/preamble.md` in full before the command below.
+This skill follows gstack shared preamble `45dd687aefbf` (Claims Need Evidence, ground rules, state root, completion status and AskUserQuestion pointer). A section or subsection here with a shared heading replaces the shared one. Unless the next line loaded that file: if your Read of that file, headed by this id, is still in context, do not read it again; otherwise Read `~/.claude/skills/gstack/design-consultation/sections/preamble.md` in full before the command below.
 
 !`~/.claude/skills/gstack/bin/gstack-skill-load preamble ~/.claude/skills/gstack/design-consultation/sections/preamble.md`
 
@@ -265,8 +265,8 @@ Phase 5: `DESIGN_READY` uses AI mockups on realistic product screens; `DESIGN_NO
 Search for relevant learnings from previous sessions:
 
 ```bash
-_CROSS_PROJ=$(~/.claude/skills/gstack/bin/gstack-config get cross_project_learnings 2>/dev/null || echo "unset")
-echo "CROSS_PROJECT: $_CROSS_PROJ"
+_CROSS_PROJ=$(~/.claude/skills/gstack/bin/gstack-config get cross_project_learnings 2>/dev/null || :)
+echo "CROSS_PROJECT: ${_CROSS_PROJ:-unset}"
 if [ "$_CROSS_PROJ" = "true" ]; then
   { _LE=$(~/.claude/skills/gstack/bin/gstack-learnings-search --limit 10 --cross-project 2>&1 >&3 3>&-); _LR=$?; } 3>&1
 else
@@ -428,7 +428,17 @@ Then Read the `SAVED=` file.
 
 If Aside is not `READY` but `$B` resolved, run `$B goto <url>`, `$B snapshot -i`, `$B screenshot <path>`; confirm URLs with AskUserQuestion first.
 
-Assess fonts, palette, layout, density and aesthetic from site screenshots and snapshots.
+For quantitative type, color, hover, and spacing measurements on any confirmed URL, bind the driver chosen above (`--engine aside` when Aside is `READY` and confirmed, or `--engine browse --browse-bin "$B"` when running headless; or `image <file> <out>` for a reference screenshot):
+
+```bash
+bun --no-env-file --config=/dev/null run ~/.claude/skills/gstack/bin/gstack-design-measure.ts site "https://example-site.com" "$(mktemp -d "${TMPDIR:-/tmp}/design-measure-XXXXXX")" --engine aside
+```
+
+When running headless (`$B`), replace `--engine aside` with `--engine browse --browse-bin "$B"`. Phone slices resize the CSS viewport without `mobile: true` emulation; use `$B device` on the fallback browser for true mobile/touch emulation.
+
+**Reference URL or screenshot taste extraction:** When the user gives a reference URL or screenshot to match or extract taste from (or invokes `/design-taste`), measure it with `gstack-design-measure.ts site|image`, build an interactive specimen canvas with `~/.claude/skills/gstack/design/assets/taste-canvas.js`, and verify fidelity with `gstack-design-measure.ts check <artifact> --digest <digest.json|palette.json>`.
+
+Assess fonts, palette, layout, density and aesthetic from site screenshots, snapshots, and measured digests.
 
 If a site shows a sign-in wall or a bot check, skip it and note why — never ask the user to sign in to a competitor's site for research.
 

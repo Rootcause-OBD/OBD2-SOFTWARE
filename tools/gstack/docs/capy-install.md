@@ -30,7 +30,9 @@ the root they checked.
 ## Reviewer machines: `--for review-voice`
 
 A dispatched reviewer (an /autoplan voice, a second opinion) reads a plan and
-reports; it runs no workflow. `--for review-voice` gives its machine a real
+reports; it runs no workflow (`--for first-use` and `--for gstack-first-use`
+are aliases for this profile in the bootstrapper, `bin/gstack-capy-install`
+and `bin/gstack-capy-session`). `--for review-voice` gives its machine a real
 trailer in seconds: a clone when absent (an existing checkout is used as it
 is, unless it is below the supported minimum), Bun at gstack's own supported
 minimum (the project's pins are not applied, since no repo tests run there; the
@@ -386,8 +388,13 @@ uses it to refuse a base merge under an open run
    the installer prints `the install verdict at <file> keeps for=<old> and adds
    <new> (for=<list>)`, and the trailer still names this run's workflow). A
    failing run, a new HEAD or another Bun replaces the verdict, and so does any
-   workflow install over a review-voice verdict. Each workflow install (and
-   `--check`) also writes that workflow's own verdict beside it, at
+   workflow install over a review-voice verdict; a failing `--check` only
+   writes a verdict when one already applies for this checkout (the keyed
+   verdict, the workflow's `<verdict>.for/<workflow>.json`, a legacy schema 1
+   verdict, or a same-checkout `GSTACK_INSTALL_VERDICT`), so checking a
+   non-Capy host with no prior verdict never creates a new failing file. Each
+   workflow install (and `--check`, except a failing `--check` when that file
+   is absent) also writes that workflow's own verdict beside it, at
    `<verdict>.for/<workflow>.json`, with only this run's result. When the shared
    verdict does not admit a workflow, admission and the pregate try the
    workflow's own record with the same checks, so a later install for another
@@ -514,7 +521,9 @@ records. `UBI_OWNER` and lane ownership records take the same full id.
 
 ## Browser
 
-The default install prints `SKIP browser (lazy; gstack-browser-ensure
+`bin/gstack-capy-install` passes `--pack full` to `./setup` on Capy cloud machines so opt-in skills such as `/browse` (`browser`), `/design-review` (`design`), and the Capy-only `/captain` (`ops`) are available automatically; on a standalone non-Capy install, bare `./setup` installs Core-10 only, so add opt-in skills with `./setup --add-include browse,design-review` (or set your active pack list with `./setup --pack browser,design`; `/captain` is only registered on Capy machines).
+
+The default Capy install prints `SKIP browser (lazy; gstack-browser-ensure
 installs on first use)` and downloads nothing. The first browser skill run
 (`/browse`, `/qa`, `/design-review`, ...) calls `bin/gstack-browser-ensure`
 from its preflight, which installs Chromium (~115 MiB, about 86 s on a Capy
@@ -545,7 +554,7 @@ PATH, so a non-Capy install never sees them.
 When the session starts from the Drive skill (a bootstrapper outside the
 checkout), the file also exports `GSTACK_PREFERENCES_FILE`, the path of
 `preferences.yaml` beside that skill's SKILL.md, which the `GSTACK_LAUNCH` line
-leaves out; `gstack-models resolve --role agent` reads it
+leaves out; `gstack-models resolve --role agent` and `--role ux_design` read it
 ([your model preference](model-policy.md#your-model-preference)), and
 `gstack-telemetry-tier` reads its Capy telemetry opt-in ([privacy](privacy.md)).
 The file is part of the ok verdict: a passing run that cannot write it exits 1

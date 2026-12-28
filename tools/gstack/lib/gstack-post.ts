@@ -33,6 +33,7 @@
 import { createHash } from "crypto";
 import { scan, type Finding, type RepoVisibility } from "./redact-engine";
 import { CI_RUN_WORD_BEFORE } from "./redact-patterns";
+import { isLabSession } from "./lab-provenance";
 import { agentNotesLines, splitAgentNotes } from "./agent-notes";
 import { checkTitle, loadPlainTitlePolicy, PLAIN_TITLE_POLICY_PATH, type PlainTitlePolicy } from "./plain-title";
 import { bodyFindingLine, checkBodyShape, foldSections, headingLines, keepFor, unfoldSections } from "./pr-body-shape";
@@ -44,6 +45,7 @@ import { parseChangelog } from "./changelog-check";
 import { versionWidth } from "./version-source";
 import { securityFingerprints } from "./security-findings";
 import { approvalsGrantStopSpans } from "./approval-record";
+import { guardVorfluxComment } from "./vorflux-guard";
 
 export const OPS = ["pr-comment", "issue-comment", "reply", "pr-title", "pr-body", "pr-create", "issue-create", "fold"] as const;
 export type Op = (typeof OPS)[number];
@@ -60,6 +62,8 @@ export interface PostEnv {
   hostPublish?(op: Op, target: string | undefined, parts: Array<[Part, string]>, dest: HostDest): string;
   /** GH_REPO: gh's PR and issue commands write there, but gh repo view ignores it, so the destination read names it. */
   ghRepo?: string;
+  /** Host environment passed by the CLI for host-specific write guards (e.g. GSTACK_HOST=vorflux). */
+  hostEnv?: NodeJS.ProcessEnv;
 }
 
 /** Where the gh write would have gone, so the host's PR tool can send the hand-off to the same place. */
@@ -815,6 +819,15 @@ export function runPost(argv: string[], env: PostEnv, configBin = "gstack-config
       env.out(folded.endsWith("\n") ? folded : folded + "\n");
       return plainBody({ ...env, out: env.err }, folded, policy, () => undefined) ? EXIT.posted : EXIT.plainTitle;
     }
+    const hostEnv = env.hostEnv ?? process.env;
+    if (isLabSession(hostEnv)) {
+      env.err(`gstack-post ${req.op}: LAB_PR_MUTATION_REFUSED: refusing remote GitHub/GitLab mutation from an experimental lab session; roll back to stable gstack before posting to shared PRs or issues\n`);
+      return EXIT.cliFailed;
+    }
+    if (req.op === "pr-create" && hostEnv.GSTACK_SESSION_KIND === "unattended") {
+      env.err("gstack-post pr-create: refused in unattended session (UNATTENDED_SHIP: no push, no new PR); hand off via Step 18-H so the parent opens the PR. Nothing was posted.\n");
+      return EXIT.refused;
+    }
     const remote = resolveRemote(env, req.host);
     if (req.op === "reply" && remote.kind !== "github") throw new UsageError("reply is supported on GitHub only");
     const n = req.target === undefined ? undefined : targetNumber(req.target, req.op, remote);
@@ -843,7 +856,7 @@ export function runPost(argv: string[], env: PostEnv, configBin = "gstack-config
     if (body !== undefined) parts.push(["body", body]);
     const leaked = parts.flatMap(([, text]) => securityFingerprints(text));
     if (leaked.length) {
-      env.err(`gstack-post: refused, the text names security finding ${[...new Set(leaked)].join(", ")}. GitHub text is public: write the security finding as the redacted line gstack prints (security finding, details recorded privately) and keep its location and reason in the private record (docs/troubleshooting.md#security-finding-in-body). Nothing was posted.\n`);
+      env.err(`gstack-post: refused, the text names security finding ${[...new Set(leaked)].join(", ")}. GitHub text is public: write the security finding as the redacted line gstack prints (security finding, details recorded privately) and keep its location and reason in the private record (crew/docs/troubleshooting.md#security-finding-in-body). Nothing was posted.\n`);
       return EXIT.refused;
     }
 
@@ -878,6 +891,53 @@ export function runPost(argv: string[], env: PostEnv, configBin = "gstack-config
           ? "gstack-post: the text, destination or findings changed since that token; nothing was posted. Ask about these findings again.\n"
           : "gstack-post: MEDIUM findings; nothing was posted. Ask the user about each finding; to post these exact bytes, rerun with --confirm <token>. Any edit needs a new scan.\n");
         return EXIT.confirm;
+      }
+    }
+    if (COMMENT_OPS.has(req.op) && remote.kind === "github" && body !== undefined && env.hostEnv) {
+      const probe = guardVorfluxComment({
+        source: "gstack-post",
+        op: req.op,
+        target: n,
+        to: req.to,
+        body,
+        env: env.hostEnv,
+      });
+      if (probe.refused) {
+        const ghRepo = env.ghRepo?.trim();
+        const origin = remote.segments.join("/");
+        let destRepo = "";
+        let destUrl = "";
+        const view = env.run("gh", ["repo", "view", ...(ghRepo ? [ghRepo] : []), "--json", "nameWithOwner,url"]);
+        if (view.status === 0) {
+          try {
+            const v = JSON.parse(view.stdout);
+            if (v && typeof v.nameWithOwner === "string" && v.nameWithOwner.trim()) destRepo = v.nameWithOwner.trim();
+            if (v && typeof v.url === "string" && v.url.trim()) destUrl = v.url.trim().replace(/\/+$/, "");
+          } catch {}
+        }
+        if (view.status !== 0 || !destRepo || !destUrl) {
+          env.err(`gstack-post: cannot resolve the repository gh would have written to (gh repo view${ghRepo ? ` ${ghRepo}` : ""} --json nameWithOwner,url: ${view.stderr.trim().split("\n")[0] || "no repository"}); nothing was posted\n`);
+          return EXIT.cliFailed;
+        }
+        if (req.target !== undefined && !/^[1-9][0-9]*$/.test(req.target) && origin.toLowerCase() !== destRepo.toLowerCase()) {
+          env.err(`gstack-post: target ${req.target} names ${origin}, but gh resolves ${destRepo} (gh repo set-default or GH_REPO); pass the number of the ${destRepo} pull request or issue; nothing was posted\n`);
+          return EXIT.usage;
+        }
+        const blocked = guardVorfluxComment({
+          source: "gstack-post",
+          op: req.op,
+          target: n,
+          to: req.to,
+          repo: destRepo,
+          repoUrl: destUrl,
+          body,
+          env: env.hostEnv,
+        });
+        if (blocked.refused) {
+          env.out(blocked.stdout);
+          env.err(blocked.stderr);
+          return EXIT.refused;
+        }
       }
     }
     if (env.hostPublish) {

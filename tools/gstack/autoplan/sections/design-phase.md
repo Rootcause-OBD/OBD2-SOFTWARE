@@ -4,9 +4,10 @@ Before dispatch, Read `methodologyPath` from `bun "<SNAPSHOT_TOOL>" methodology 
 
 **Override rules:**
 - Focus areas: all relevant dimensions (P1)
-- Structural issues (missing states, broken hierarchy): auto-fix (P5)
+- Structural issues (missing states, broken hierarchy, layout restructuring within the planned UI surface): auto-fix (P5); cross-surface scope changes stay USER CHALLENGE
 - Aesthetic/taste issues: mark TASTE DECISION
 - Design system alignment: auto-fix if DESIGN.md exists and fix is obvious
+- TODOS.md: never auto-write unsolicited TODOS.md entries for unrequested adjacent ideas; record only deferrals explicitly approved by the user (or note "None").
 - Dual voices: always run BOTH Claude subagent AND Codex if available (P6).
 
   **Bind phase input:** Run; use `snapshotPath` as `<DESIGN_INPUT>` for both voices:
@@ -49,9 +50,8 @@ IMPORTANT: Do NOT read or execute any SKILL.md files or paths containing skills/
   accessibility requirements (keyboard nav, contrast, touch targets) specified or
   aspirational? Does the plan describe specific UI decisions or generic patterns?
   What design decisions will haunt the implementer if left ambiguous?
-  Be opinionated. No hedging.
 
-Write the **complete prompt and context**, including actual plan/spec/source, to a private file. Substitute its shell-quoted path for `<prepared-prompt-file>`; never interpolate user text into shell source. Request severity (Critical, High, Medium or Low) per finding, a Recommendation: <action> because <reason> line, and `VERDICT: CLEAN` or `VERDICT: FINDINGS` as the last line.
+Write the **complete prompt and context**, including actual plan/spec/source, to a private file. Substitute its shell-quoted path for `<prepared-prompt-file>`; never interpolate user text into shell source. Request Critical/High/Medium/Low per finding, a Recommendation: <action> because <reason> line above `VERDICT`, and `VERDICT: CLEAN` or `VERDICT: FINDINGS` as the last line.
 
 ```bash
 # GSTACK_ACTIVE_HOST names the harness, never the model.
@@ -123,5 +123,5 @@ The review work above ends here. Now load the shared close steps afresh, even if
 read earlier. Use phase `design`, checkpoint `<DESIGN_INPUT>`, and this phase's
 `methodologyPath`. Keep this checkpoint for this invocation; review exports do not replace it.
 
-> **STOP.** Before closing a review phase, after its reviews finish and before announcing completion or loading the next phase (read afresh at each exit), Read `~/.claude/skills/gstack/autoplan/sections/phase-close.md` and execute it
+> **STOP.** Before closing a review phase (read afresh at each exit), Read `~/.claude/skills/gstack/autoplan/sections/phase-close.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.

@@ -218,7 +218,7 @@ Open:
 - Schedule `drain-can-traces` (every few minutes, owner database role) with the Task 5.2 jobs.
 - The daemon does not send `can_frames` yet. When it does, a batch rebuilt after a lost ack must keep its `batch_id`; a new id stores the same frames (and telemetry, as before this change) twice.
 - CAN trace objects are never deleted: no tier retention, and deleting a tenant or session drops the outbox rows but leaves the S3 objects. Add a lifecycle or delete path with the retention work.
-- The web recorder's audit `seq` (`Date.now()*10 + audit.length`) can collide across tabs; a collision is now a 409 instead of a lost record, but the client should use a per-session counter.
+- ~~The web recorder's audit `seq` can collide across tabs.~~ Fixed 2026-12-11: `syncBatch` stamps seqs from a high-water mark shared by every tab under a Web Lock (time-ordered, unique per origin), and on the server's seq-conflict 409 (nothing stored) re-stamps and resends, so a collision with another device is repaired rather than lost (`apps/web/tests/job-sync.test.ts`).
 
 ## Task 4.1 gate verification (2026-11-27)
 
@@ -267,7 +267,7 @@ Open:
 - Signing: create the `release` environment (required reviewers) and add its four secrets; the signing jobs have not run yet.
 - Before pinning a production cloud key: a code-paired session gets the machine lease and any machine immobilizer lease (`leases_for`), and neither installer sets `EDGE_DEVICE_ID`, so device-bound leases are not checked against the machine.
 - Windows: MSI repair or upgrade rewrites the allowed origins (Linux keeps a local edit); CI builds share version 0.1.0, so installing a newer CI build beside an older one leaves two products; the J2534 bridge loads vendor DLLs as the service account, which still holds SeImpersonate.
-- Linux: the package assumes a `dialout` group (Arch uses `uucp`).
+- ~~Linux: the package assumes a `dialout` group (Arch uses `uucp`).~~ Fixed 2026-12-11: `install.sh` uses `dialout`, else `uucp` (or `OBD2_SERIAL_GROUP`), for the sysusers membership, the unit's `SupplementaryGroups` and the udev rules, and refuses to install when neither exists. Only the Ubuntu path runs in CI.
 - Stopping or upgrading the service ends a live session without returning control to the ECU first; another local user can bind port 8765 while the service is stopped.
 
 ## Whole-site debug pass (2026-11-28)
@@ -324,6 +324,24 @@ Three fixes got it there:
 - a CI log that prints the failing action instead of the log's tail.
 
 The signing jobs are skipped on pull requests, as designed: they run only for `v*` tags, once certificates exist.
+
+## Deep-review remediations (2026-12-10)
+
+Actioned from the module/feature + Bugbot/security deep pass:
+
+| Item | Status |
+| --- | --- |
+| Battery freshness UI ↔ daemon | Done: web uses `max_speed_age_ms` for battery; null age fails closed; adapter `batterySeenAt` tracked |
+| Safety modal stuck while busy | Done: Cancel + Escape remain available during `busy` |
+| Token binding mismatch burn | Done: interlock keeps ISSUED on binding mismatch; architecture diagram updated |
+| KWP tier masking in web `tierFor` | Done: only UDS masks `0x7F` |
+| Native BT classic write guard | Done: Kotlin `SendGuard` mirrors `sendGuard.ts` before SPP write |
+| Session key split + revoke | Done: optional `SESSION_SIGNING_*` (a dedicated key needs its own `SESSION_SIGNING_KID`, fixed 2026-12-11); `users.token_version` + `POST /auth/logout`. 2026-12-11: dev sessions now carry the token version (they were born revoked after a sign-out); revoke and key-split tests added |
+| Schematic Celery enqueue | **Reverted 2026-12-11**: it never ran (`celery` isn't a cloud-api dependency, so the import failed inside a catch-all and nothing was queued), it parsed untrusted PDFs in the API request (against A-ENG-8), and nothing would ever have moved a row out of `PROCESSING`. Uploads are stored as `UPLOADED`; the pipeline waits on ADR-B |
+| Schematic → Neo4j upsert + READY | **Deferred**: worker sandbox blocks graph/DB egress by default; needs privileged drain + `AI_WORKER_ALLOWED_HOSTS` |
+| Interactive `WiringTopologyViewer` | **Deferred**: Copilot shows node IDs as text; no graph UI component yet |
+| Full D7 foreground recording | **Deferred**: AppState stop + partial CSV + buffer cap shipped as interim; Android foreground service still open |
+| Plan copy for clear-codes / recording | Done: LAN/workshop-PC wording; recording documents foreground-only interim |
 
 ## Repo sync (2026-12-03)
 

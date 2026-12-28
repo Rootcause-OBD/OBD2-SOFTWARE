@@ -3,9 +3,9 @@ name: browse
 preamble-tier: 1
 version: 2.0.0
 description: |
-  Drive a real browser through Aside: open a page, read it, click through a flow, take
-  screenshots, check console errors. Use when asked to open a site, test a page, take a
-  screenshot, or dogfood a flow. (gstack)
+  Drive a real browser via Aside: open pages, click flows, take screenshots,
+  check console. Reads page state and verifies console errors. Use when asked to
+  open a site, test a page, take a screenshot, or dogfood a flow. (gstack)
 voice-triggers:
   - "open the browser"
   - "look at this page"
@@ -123,5 +123,6 @@ Read the section below before using a `$B` command the table lacks.
 - `$B eval <file>` reads only files under the temp dir or the daemon's working dir.
 - Each git root gets its own daemon: after a `cd` into another repo (nested too), `$B`
   starts a new one without your session. Run `$B` from the project dir.
+- Opt-in multi-step headless script: `$B run-code [--out <dir>] [--json] '<js>'` runs one Playwright `async (page, { saveArtifact, snapshot, sleep, settle }) => { ... }` function over single-tab scoped CDP (local root headless only; discrete `$B` verbs remain the default fallback recipe).
 
 {{SECTION:command-list}}

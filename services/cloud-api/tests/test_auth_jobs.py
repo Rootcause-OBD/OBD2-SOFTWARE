@@ -290,6 +290,73 @@ def test_job_lifecycle_and_report(client: TestClient):
     assert rep["job"]["closeout"]["actual_fix"] == "Replaced split PCV hose"
 
 
+def test_recorded_live_data_comes_back_in_order_for_replay(client: TestClient):
+    _require_db()
+    _, a = _signup(client)
+    h = _auth(a["access_token"])
+    job = client.post("/api/v1/jobs", headers=h, json={}).json()
+    empty = client.get(f"/api/v1/jobs/{job['id']}/telemetry", headers=h)
+    assert empty.status_code == 200, empty.text
+    assert empty.json() == {"pids": [], "samples": [], "truncated": False}
+
+    edge = f"sess_{uuid.uuid4().hex[:12]}"
+    client.patch(f"/api/v1/jobs/{job['id']}", headers=h, json={"edge_session_id": edge})
+    rows = [
+        {
+            "time": "2026-12-14T10:00:01+00:00",
+            "pid": 12,
+            "name": "Engine RPM",
+            "unit": "rpm",
+            "value": 900,
+        },
+        {
+            "time": "2026-12-14T10:00:00+00:00",
+            "pid": 5,
+            "name": "Coolant",
+            "unit": "°C",
+            "value": 88,
+        },
+        {
+            "time": "2026-12-14T10:00:00+00:00",
+            "pid": 12,
+            "name": "Engine RPM",
+            "unit": "rpm",
+            "value": 850,
+        },
+    ]
+    synced = client.post(
+        "/api/v1/sessions/sync",
+        headers=h,
+        json={
+            "batch_id": f"b-{uuid.uuid4()}",
+            "session_id": edge,
+            "watermark_us": 1,
+            "telemetry_rows": rows,
+        },
+    )
+    assert synced.status_code == 200, synced.text
+
+    got = client.get(f"/api/v1/jobs/{job['id']}/telemetry", headers=h).json()
+    assert got["truncated"] is False
+    assert got["pids"] == [
+        {"pid": 5, "name": "Coolant", "unit": "°C"},
+        {"pid": 12, "name": "Engine RPM", "unit": "rpm"},
+    ]
+    t0 = 1_797_242_400_000  # 2026-12-14T10:00:00Z
+    assert got["samples"] == [[t0, 5, 88.0], [t0, 12, 850.0], [t0 + 1000, 12, 900.0]]
+
+    later = client.get(
+        f"/api/v1/jobs/{job['id']}/telemetry",
+        headers=h,
+        params={"after": "2026-12-14T10:00:00+00:00"},
+    ).json()
+    assert later["samples"] == [[t0 + 1000, 12, 900.0]]
+
+    _, b = _signup(client)
+    other = client.get(f"/api/v1/jobs/{job['id']}/telemetry", headers=_auth(b["access_token"]))
+    assert other.status_code == 404
+
+
 def test_jobs_are_tenant_isolated(client: TestClient):
     _require_db()
     _, a = _signup(client)
@@ -423,3 +490,58 @@ def test_unknown_vehicle_profile_falls_back_to_generic_obd():
     assert generic["make"].startswith("Universal OBD-II")
     assert get_vehicle_platform(None)["make"] == generic["make"]
     assert get_vehicle_platform(GENERIC_PROFILE)["make"] == generic["make"]
+
+
+# --- sign-out revokes every session (users.token_version, migration 019) -------
+
+
+def _require_token_version() -> None:
+    from app.config import get_settings
+
+    _require_db()
+    engine = create_engine(get_settings().database_url)
+    try:
+        with engine.connect() as c:
+            c.execute(text("SELECT token_version FROM users LIMIT 0"))
+    except Exception:  # noqa: BLE001
+        pytest.skip("needs Postgres migrated to 019")
+    finally:
+        engine.dispose()
+
+
+def test_logout_revokes_every_session_and_sign_in_still_works(client):
+    _require_token_version()
+    email, first = _signup(client)
+    second = client.post("/api/v1/auth/login", json={"email": email, "password": PASSWORD})
+    assert second.status_code == 200, second.text
+    a, b = first["access_token"], second.json()["access_token"]
+    assert client.get("/api/v1/auth/me", headers=_auth(a)).status_code == 200
+
+    out = client.post("/api/v1/auth/logout", headers=_auth(a))
+    assert out.status_code == 200, out.text
+    # Both outstanding tokens are dead, not just the one that signed out.
+    for token in (a, b):
+        res = client.get("/api/v1/auth/me", headers=_auth(token))
+        assert res.status_code == 401, res.text
+
+    again = client.post("/api/v1/auth/login", json={"email": email, "password": PASSWORD})
+    assert again.status_code == 200, again.text
+    fresh = again.json()["access_token"]
+    assert client.get("/api/v1/auth/me", headers=_auth(fresh)).status_code == 200
+
+
+def test_dev_session_after_logout_is_not_born_revoked(client, monkeypatch):
+    _require_token_version()
+    monkeypatch.setenv("AUTH_ALLOW_DEV_LOGIN", "true")
+    email = f"dev-{uuid.uuid4().hex[:10]}@example.com"
+    first = client.post("/api/v1/auth/dev-session", json={"email": email})
+    if first.status_code == 403:
+        pytest.skip("dev login disabled in this configuration")
+    assert first.status_code == 200, first.text
+    token = first.json()["access_token"]
+    assert client.post("/api/v1/auth/logout", headers=_auth(token)).status_code == 200
+
+    fresh = client.post("/api/v1/auth/dev-session", json={"email": email})
+    assert fresh.status_code == 200, fresh.text
+    res = client.get("/api/v1/auth/me", headers=_auth(fresh.json()["access_token"]))
+    assert res.status_code == 200, res.text

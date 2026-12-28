@@ -33,12 +33,17 @@ describe("send guard (allow-list, D2)", () => {
   });
 
   it("refuses OBD clear codes (mode 04) and on-board control (mode 08)", () => {
-    expect(checkCommand("04")).toMatchObject({ ok: false, reason: expect.stringContaining("desktop app") });
+    expect(checkCommand("04")).toMatchObject({ ok: false, reason: expect.stringContaining("workshop PC") });
     expect(checkCommand("0801")).toMatchObject({ ok: false });
   });
 
   it.each(["STPX H:7E0, D:0401", "STPX", "ATSH7E0", "ATMA", "ATBI", "ATCRA7E8", "ATPP0CSV01", "ATWS", "STSBR 115200", "ATD", "ATSP6"])(
     "refuses dongle command %s that could send raw frames or change setup",
+    (cmd) => expect(checkCommand(cmd).ok).toBe(false),
+  );
+
+  it.each(["01\r04", "01\n04", "0100\r04", "ATZ\r04", "0100\r", "01\t00", "01\u00a000"])(
+    "refuses %j, which could hold a second command",
     (cmd) => expect(checkCommand(cmd).ok).toBe(false),
   );
 

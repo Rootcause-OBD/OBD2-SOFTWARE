@@ -42,7 +42,10 @@ function obdShapeOk(hex: string): boolean {
 }
 
 export function checkCommand(raw: string): GuardResult {
-  const cmd = raw.replace(/\s+/g, "").toUpperCase();
+  // A line break ends a command on the dongle, so one inside the text would start a
+  // second command that nothing checked.
+  if (/[^\x20-\x7E]/.test(raw)) return { ok: false, reason: "Send one command at a time." };
+  const cmd = raw.replace(/ /g, "").toUpperCase();
   if (cmd.length === 0) return { ok: false, reason: "Empty command." };
   if (cmd.startsWith("AT") || cmd.startsWith("ST")) {
     return AT_ALLOWED.test(cmd)
@@ -52,7 +55,11 @@ export function checkCommand(raw: string): GuardResult {
   if (!/^([0-9A-F]{2})+$/.test(cmd)) return { ok: false, reason: "Not a valid request." };
   const service = Number.parseInt(cmd.slice(0, 2), 16);
   if (GATED_SERVICE_BYTES.has(service)) {
-    return { ok: false, reason: "That request changes the vehicle. Use the desktop app, which runs the safety checks first." };
+    return {
+      ok: false,
+      reason:
+        "That request changes the vehicle. Use a paired workshop PC (LAN), which runs the edge safety checks first.",
+    };
   }
   if (!obdShapeOk(cmd)) {
     return { ok: false, reason: `Request ${cmd} isn't a read the app allows.` };

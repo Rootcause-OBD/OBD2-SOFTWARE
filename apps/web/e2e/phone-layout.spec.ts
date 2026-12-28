@@ -26,11 +26,38 @@ for (const path of ["/home", "/jobs/j1", "/jobs/j1/modules", "/devices"]) {
 test("the job's scan and clear buttons are on screen on a phone", async ({ page, context }) => {
   await useStandIns(context);
   await connectDemoCar(page);
-  await page.goto("/jobs/j1");
+  await page.goto("/jobs/j1/scan");
   for (const name of [/scan all modules|scan again/i, /clear codes/i]) {
     const box = await page.getByRole("button", { name }).first().boundingBox();
     expect(box && box.x + box.width).toBeLessThanOrEqual(412);
   }
+});
+
+test("the phone menu covers the screen and shows what the top bar hides", async ({ page, context }) => {
+  await useStandIns(context);
+  await connectDemoCar(page);
+  await page.goto("/jobs/j1");
+  await page.getByRole("button", { name: "Open menu" }).click();
+  const menu = page.getByRole("dialog", { name: "Menu" });
+  // Rendered inside the blurred sticky header, the drawer was clipped to the
+  // header's height and the links drew over the page.
+  const box = await menu.boundingBox();
+  expect(box?.height).toBe(915);
+  for (const name of [/Jobs/, /Vehicles/, /plan.*AI \d+\/\d+/i, /Lease:/]) {
+    await expect(menu.getByRole("link", { name })).toBeVisible();
+  }
+});
+
+test("on a small phone the top bar fits and the DEMO badge doesn't cover the safety badge", async ({ page, context }) => {
+  await page.setViewportSize({ width: 360, height: 740 });
+  await useStandIns(context);
+  await connectDemoCar(page);
+  await page.goto("/jobs/j1");
+  await expect(page.getByRole("status", { name: /Safety mode/ })).toBeVisible();
+  const demo = await page.locator("header").getByText("DEMO", { exact: true }).first().boundingBox();
+  const safety = await page.getByRole("status", { name: /Safety mode/ }).boundingBox();
+  expect(demo && safety && demo.x + demo.width).toBeLessThanOrEqual(safety!.x);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
 });
 
 test("the menu opens as a full-height panel over the page", async ({ page, context }) => {
@@ -62,14 +89,14 @@ for (const width of [360, 412]) {
 test("the open job tab is on screen", async ({ page, context }) => {
   await useStandIns(context);
   await page.goto("/jobs/j1/closeout");
-  await expect(page.getByRole("link", { name: "Close out & report" })).toBeInViewport({ ratio: 1 });
+  await expect(page.getByRole("link", { name: "Close out", exact: true })).toBeInViewport({ ratio: 1 });
 });
 
 test("cleared codes say so without scrolling sideways", async ({ page, context }) => {
   await useStandIns(context);
   const cleared = { ...job, dtcs: [{ ...job.dtcs[0], status: "cleared" }] };
-  await context.route(/:8000\/api\/v1\/jobs\/j1$/, (r) => r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(cleared) }));
-  await page.goto("/jobs/j1");
+  await context.route(/\/api\/v1\/jobs\/j1$/, (r) => r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(cleared) }));
+  await page.goto("/jobs/j1/scan");
   const badge = page.locator("table").getByText(/^.?cleared$/).filter({ visible: true });
   await expect(badge).toHaveCount(1);
   const box = await badge.boundingBox();
@@ -83,9 +110,9 @@ test("the close-out write-up survives a tab switch, and closing asks first", asy
   await expect(page.getByLabel(/What you found/)).toHaveValue("");
   await page.getByLabel(/What you found/).fill("Split intake boot");
   await page.getByLabel(/Repair carried out/).fill("Replaced the boot");
-  await page.getByRole("link", { name: "Overview" }).click();
-  await expect(page.getByRole("heading", { name: "Diagnostic trouble codes" })).toBeVisible();
-  await page.getByRole("link", { name: "Close out & report" }).click();
+  await page.getByRole("link", { name: "Overview", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Codes on this job" })).toBeVisible();
+  await page.getByRole("link", { name: "Close out", exact: true }).click();
   await expect(page.getByLabel(/Repair carried out/)).toHaveValue("Replaced the boot");
   await expect(page.getByLabel(/What you found/)).toHaveValue("Split intake boot");
 
@@ -102,7 +129,7 @@ test("starting a job with a car connected puts the vehicle form on the first scr
   await useStandIns(context);
   await connectDemoCar(page);
   await page.getByRole("button", { name: "Open menu" }).click();
-  await page.getByRole("link", { name: "Vehicles & jobs" }).click();
+  await page.getByRole("dialog", { name: "Menu" }).getByRole("link", { name: "Jobs", exact: true }).click();
   await page.getByRole("link", { name: "Start a job" }).first().click();
   await expect(page.getByRole("heading", { name: "2. Vehicle and customer" })).toBeInViewport();
 });
@@ -110,7 +137,7 @@ test("starting a job with a car connected puts the vehicle form on the first scr
 test("a confirmed clear is still ticked after a reload, until a code comes back", async ({ page, context }) => {
   await useStandIns(context);
   let status = "cleared";
-  await context.route(/:8000\/api\/v1\/jobs\/j1$/, (r) =>
+  await context.route(/\/api\/v1\/jobs\/j1$/, (r) =>
     r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ...job, dtcs: [{ ...job.dtcs[0], status }] }) }),
   );
   const box = page.getByRole("checkbox", { name: /Codes were cleared/ });
@@ -129,7 +156,7 @@ test("a confirmed clear is still ticked after a reload, until a code comes back"
 test("a scan that reads a code ends an earlier confirmed clear for good", async ({ page, context }) => {
   await useStandIns(context);
   await connectDemoCar(page);
-  await page.goto("/jobs/j1");
+  await page.goto("/jobs/j1/scan");
   const flag = () => page.evaluate(() => sessionStorage.getItem("rootcause.cleared.j1"));
   await page.evaluate(() => sessionStorage.setItem("rootcause.cleared.j1", "1"));
   await page.getByRole("button", { name: /scan all modules|scan again/i }).first().click();
@@ -141,12 +168,12 @@ test("another scan can't start until the last one is saved", async ({ page, cont
   await useStandIns(context);
   let save = () => {};
   const held = new Promise<void>((done) => (save = done));
-  await context.route(/:8000\/api\/v1\/jobs\/j1$/, async (r) => {
+  await context.route(/\/api\/v1\/jobs\/j1$/, async (r) => {
     if (r.request().method() === "PATCH") await held;
     await r.fallback();
   });
   await connectDemoCar(page);
-  await page.goto("/jobs/j1");
+  await page.goto("/jobs/j1/scan");
   const saving = page.waitForRequest((r) => r.method() === "PATCH" && r.url().endsWith("/jobs/j1"));
   const scan = page.getByRole("button", { name: /scan all modules|scan again/i }).first();
   await scan.click();
@@ -168,7 +195,7 @@ test("closing still shows as closed when the browser refuses storage", async ({ 
     summary: "Split boot", actual_fix: "Replaced", parts_replaced: [], labour_notes: "", recommendations: "",
     dtcs_cleared: false, case_id: null, closed_at: new Date().toISOString(),
   };
-  await context.route(/:8000\/api\/v1\/jobs\/j1\/close$/, (r) =>
+  await context.route(/\/api\/v1\/jobs\/j1\/close$/, (r) =>
     r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ...job, status: "CLOSED", closeout }) }),
   );
   await page.goto("/jobs/j1/closeout");

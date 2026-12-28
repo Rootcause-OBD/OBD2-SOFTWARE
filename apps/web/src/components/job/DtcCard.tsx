@@ -13,7 +13,7 @@ import { hexId, udsStatusWords } from "@obd2/core/diag";
 import { describeDtc } from "@obd2/core/dtc-library";
 import { formatTime } from "@/lib/format";
 import { buildPlan, discover } from "@/lib/module-discovery";
-import { clearConfirmed, mergeJobDtcs, nothingAnswered, scanModule, type ModuleResult, type ScanTarget } from "@/lib/scan";
+import { clearConfirmed, emissionsAddress, mergeJobDtcs, nothingAnswered, scanModule, type ModuleResult, type ScanTarget } from "@/lib/scan";
 import type { JobDtc } from "@/lib/api";
 
 const STATUS_TONE: Record<string, Tone> = {
@@ -50,6 +50,8 @@ export function DtcCard() {
   const [saveError, setSaveError] = useState<string | null>(null);
   const [clearOpen, setClearOpen] = useState(false);
   const [clearBusy, setClearBusy] = useState(false);
+  const clearStop = useRef(false);
+  const [clearStopping, setClearStopping] = useState(false);
   const [clearError, setClearError] = useState<string | null>(null);
   const [clearResults, setClearResults] = useState<GatedResult[] | null>(null);
   // How many steps the clear was asked to run; the step list is rebuilt from the verification rescan.
@@ -75,7 +77,11 @@ export function DtcCard() {
       let list: ScanTarget[] = given ?? targets;
       let elsewhere: ModuleResult[] = [];
       const notes: string[] = [];
-      if (!given && !virtual) {
+      const elm = edge.link?.adapter?.kind === "STN_ELM" || (edge.link?.adapterId ?? "").startsWith("serial-");
+      if (!given && elm) {
+        list = [{ module: "ENGINE", ...emissionsAddress(edge.link?.protocol), protocol: null, obd: true }];
+        notes.push("This adapter is ELM/J1850: scan is OBD modes on the engine, not a UDS address sweep.");
+      } else if (!given && !virtual) {
         const plan = buildPlan({ family, registryModules, protocol: edge.link?.protocol });
         elsewhere = plan.elsewhere;
         notes.push(...plan.notes);
@@ -150,18 +156,27 @@ export function DtcCard() {
   const modules = [...new Set(clearSteps.map((s) => s.module))];
 
   const doClear = async () => {
+    clearStop.current = false;
+    setClearStopping(false);
     setClearBusy(true);
     setClearError(null);
     setClearExpected(clearSteps.length);
     const results = await run(
       clearSteps,
       `Clear diagnostic trouble codes on ${modules.join(", ")}. Freeze-frame data and readiness monitors reset.`,
+      () => clearStop.current,
     );
     setClearResults(results);
     setClearBusy(false);
     const failed = results.filter((r) => !r.ok);
     if (failed.length || results.length < clearSteps.length) {
-      setClearError(failed.map((f) => `${f.step.module}: ${f.message}`).join(" "));
+      const skipped = clearSteps.length - results.length;
+      setClearError(
+        [
+          ...failed.map((f) => `${f.step.module}: ${f.message}`),
+          ...(clearStop.current && skipped > 0 ? [`Stopped. ${skipped} of ${clearSteps.length} clear commands were not sent.`] : []),
+        ].join(" "),
+      );
       if (!results.some((r) => r.ok)) return;
     }
     setClearOpen(false);
@@ -171,7 +186,7 @@ export function DtcCard() {
     // Only the modules that were cleared must prove it: another one staying silent says nothing about them.
     const wasCleared = new Set(clearSteps.map((s) => `${s.tx}:${s.rx}`));
     setCleared(
-      failed.length === 0 && remaining.length === 0 &&
+      failed.length === 0 && results.length === clearSteps.length && remaining.length === 0 &&
         clearConfirmed(after.filter((r) => wasCleared.has(`${r.target.tx}:${r.target.rx}`))),
     );
   };
@@ -366,6 +381,11 @@ export function DtcCard() {
         error={clearError}
         confirmLabel={`Hold to clear ${modules.length} module${modules.length === 1 ? "" : "s"}`}
         onCancel={() => setClearOpen(false)}
+        onStop={() => {
+          clearStop.current = true;
+          setClearStopping(true);
+        }}
+        stopping={clearStopping}
         onConfirm={() => void doClear()}
       />
     </Card>

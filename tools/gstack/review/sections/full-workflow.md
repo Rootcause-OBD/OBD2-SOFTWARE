@@ -21,6 +21,8 @@ DIFF_BASE=$(git merge-base origin/<base> HEAD)
 git diff "$DIFF_BASE"
 ```
 
+If `origin/<base>` does not exist locally (offline or local-only repository), fall back to `git merge-base <base> HEAD`.
+
 1. Save the printed REVIEW_START for this core candidate before reading its diff.
 2. Each re-review captures a new token before reading, never at log time. After an
    edited pass, start the next with `--start review --fix-range`: it prints
@@ -122,8 +124,8 @@ the core review.
 Search for relevant learnings from previous sessions:
 
 ```bash
-_CROSS_PROJ=$(~/.claude/skills/gstack/bin/gstack-config get cross_project_learnings 2>/dev/null || echo "unset")
-echo "CROSS_PROJECT: $_CROSS_PROJ"
+_CROSS_PROJ=$(~/.claude/skills/gstack/bin/gstack-config get cross_project_learnings 2>/dev/null || :)
+echo "CROSS_PROJECT: ${_CROSS_PROJ:-unset}"
 if [ "$_CROSS_PROJ" = "true" ]; then
   { _LE=$(~/.claude/skills/gstack/bin/gstack-learnings-search --limit 10 --cross-project 2>&1 >&3 3>&-); _LR=$?; } 3>&1
 else
@@ -220,12 +222,18 @@ Use this host's installation, never the product tree. If missing or unreadable, 
 
 QA's `sections/...` and `templates/...` paths resolve from installed QA SKILL.md, not caller/product.
 
-Apply both checklist passes in order: CRITICAL, then INFORMATIONAL. Respect its suppressions.
-CRITICAL is the blocking floor (docs/review-policy.md): a finding that would fail a
-test, break production, or lose data or secrets. Everything else is INFORMATIONAL and
-never earns another pass. `NO FINDINGS` is a complete result from any reviewer.
+Apply both checklist passes in order and classify symmetrically across Pass 1 and Pass 2. Respect suppressions.
+Credible catastrophic or one-way defects with an on-disk `path:line`, concrete reachable trigger, and concrete failure mechanism (data/state corruption or loss, intrusion, security/privacy/authority breach, skipped auth/guard/validation/safety check, broken tests/install/invariants, crash/unhandled production outage, race/TOCTOU corrupting state, resource/process leak threatening availability, or broken API/CLI contract) ALWAYS hard-block shipment as `CRITICAL`. For bounded reversible non-security behavior bugs (such as isolated wrong output with a clean rollback), weigh impact, frequency, detectability, rollback, and delay vs `main`, record follow-up, and ship with known issues instead of imposing a release veto — severity words alone never block release when recorded as an authorized nonblocking note (`blocking: false`, `action: "noted"`).
+`INFORMATIONAL` covers lower-impact real defects, 5–6 medium-confidence code-traced caveats, docs/comment polish, and advisory simplification (never earns another pass); drop pure style/naming nits and unanchored guesses. Never mark speculative "consider adding", style nits, or unanchored claims `CRITICAL`, and run `gstack-review-precision gate` whenever `CRITICAL >= 1` (JSONL fields: `path`, `line`, `severity`, `summary`, `quote`, `trigger`, `executionTrace`, `caller_guard_checked: true`, `confidence`). `NO FINDINGS` is a complete result from any reviewer. Asking for a block or discretionary recheck requires explaining concretely (1) what can break for whom, (2) how this change causes it, and (3) evidence (test or code path) — or what specific unresolved risk the next check settles; speculation, duplicates, and preferences do not block or trigger automatic restarts.
 
-**Sideways sweep (every finding; reads code OUTSIDE the diff).** Grep the finding's pattern at every other ingress, command and call site, Read each match and rate severity on the worst sibling; a new enum value, status, tier or type constant is traced through every consumer the same way (checklist: Sideways sweep). Data loss, a trust-boundary bypass or uncapped spend is forced CRITICAL: no lane, specialist, dedup or saved decision downgrades it. Keep findings anchored to changed code.
+**Non-blocking Simplification Lens (`INFORMATIONAL`, `advisory:true` — never `CRITICAL`, note-only in Fix-First):**
+1. **Scope creep:** Flag files, helpers, fallbacks, or knobs outside the task's requirement.
+2. **Moving parts:** Before prescribing more code, ask whether deleting the cause resolves the finding more completely — inline or delete redundant wrappers, sync layers, flags, or retries without dropping real requirements, safety, or tests.
+3. **Complexity hotspot (optional deterministic check):** If a modified function exceeds cyclomatic complexity 10 (or grows sharply in nesting/branching), note `path:line` and CC so the author can split or simplify cleanly — zero blocking power; always emit with `advisory:true` so Step 5a keeps it note-only (never auto-applied, never an interactive ASK).
+
+**Stateful changes (advisory — no new gate):** Alongside normal local inspection, before drawing a handoff trace, name all three from source: (1) the changed handoff, (2) two actors or paths relying on the same outcome, and (3) one concrete consequence of disagreement (lost/duplicated work, wrong permission, incorrect durable result, or external effect). If you cannot name all three from source, skip the diagram silently; ordinary inspection stays. Read-only observations and local display caches alone do not qualify. When all three hold, trace one object from source (`file:line`), interrupt at each handoff, and check what survives and what resumes; require executable evidence (before/after handoff trace, full-repo writer check, disappearing failure path, safeguard-preserving trace, and executable check) before recommending deletion of safeguards or recovery paths. When handoff interleavings compose, flag missing externally observable invariants, a small independent code-level reference model (defined before patching), or deterministic virtual-time interleavings covering (a) conflict + expiry, (b) cancellation + retries, (c) starvation under continuous traffic, and (d) restart recovery as applicable. Wait for Step 5d approval before writing tests: minimize failing traces into permanent regression tests proven red on broken behavior and green on the fix, and on the first repeat failure class (the same invariant failing again after a fix), stop spot fixes and switch to comparing against the reference model.
+
+**Sideways sweep (every finding; reads code OUTSIDE the diff).** Grep the finding's pattern at every other ingress, command and call site, Read each match and rate severity on the worst sibling; a new enum value, status, tier or type constant is traced through every consumer the same way (checklist: Sideways sweep). Data loss, a trust-boundary violation or uncapped spend is forced CRITICAL: no lane, specialist, dedup or saved decision downgrades it. Keep findings anchored to changed code.
 
 **Gate Integrity reads Step 3.5's listing.** Carry the `GATE_SUMMARY:` line and every
 read-level hunk (`[<id>] <tag> <path> @<hunk>`) into the checklist's Gate Integrity
@@ -235,14 +243,7 @@ finding. A partial or UNAVAILABLE scan is missing coverage for this category, ne
 a clean result. Gate findings are ASK in Step 5 however mechanical the revert
 looks. A test-only flake fix (timeout, retry, looser assertion, skip) states `P(fail | regression)` before and after, from a forced probe; without both numbers it is RH-15.
 
-**Search-before-recommending:** Research proposed fixes through Aside, especially
-concurrency, caching, auth and framework behavior: current best practice for the
-installed version, built-ins that replace a workaround, and current API signatures.
-
-Prompt file text (write and send it with the Web research runs in the Aside blocks above): `{framework} {version} {pattern} current best practice and whether a built-in replaces it. Reply with up to 5 bullets, each with its source URL.`
-
-Without Aside `READY`, use WebSearch if available; with neither, disclose the gap
-and use existing knowledge. Research runs alongside specialist dispatch.
+**Search-before-recommending:** Research proposed fixes via Aside (concurrency, caching, auth, framework APIs/built-ins) alongside specialist dispatch using the "Web research runs in Aside" blocks above: `{framework} {version} {pattern} current best practice and whether a built-in replaces it. Reply with up to 5 bullets, each with its source URL.` Without Aside `READY`, use WebSearch; with neither, disclose the gap.
 
 ### Shared-code opportunities (core pass)
 Evaluate duplicated helpers and advisory reuse rules in `sections/shared-code-reuse.md`.
@@ -268,11 +269,11 @@ Verify evidence first, then score every finding (1-10) and apply its display rul
 
 | Score | Meaning | Display rule |
 |-------|---------|-------------|
-| 9-10 | Specific code verifies a concrete bug or exploit. | Show normally |
+| 9-10 | Specific code verifies a concrete bug or defect. | Show normally |
 | 7-8 | High-confidence pattern match; very likely correct. | Show normally |
 | 5-6 | Moderate; could be a false positive. | Show with caveat: "Medium confidence, verify this is actually an issue" |
 | 3-4 | Suspicious but may be fine. | Suppress from main report. Include in appendix only. |
-| 1-2 | Speculation. | Only report a suspected release-blocking catastrophe (widespread data loss, total outage or system-wide compromise); label it CRITICAL and explicitly speculative. |
+| 1-2 | Speculation. | Suppress. If a catastrophic risk is suspected, read the code and verify a reachable path first before reporting. |
 
 **Finding format:**
 
@@ -291,10 +292,7 @@ Flag new TODOs as informational and cite related items; otherwise skip silently.
 
 ### Documentation staleness check
 
-Read root `.md` files. When changed code affects a documented feature or workflow
-but its doc was not updated, flag an INFORMATIONAL finding naming the file and
-affected behavior. Propose `/document-release` for the parent's decision, never a
-critical finding or another writer during collection. Skip silently if no docs exist.
+Read root `.md` files. If changed code makes a doc stale, emit an INFORMATIONAL finding naming the file and affected behavior and propose `/document-release` (never CRITICAL or a writer during collection). Skip if no docs exist.
 
 ---
 
@@ -354,7 +352,7 @@ findings and decides completion.
 
 ---
 
-Before Step 5: run Step 4.5 (Review Army, `review/sections/review-army.md`) and Step 4.8 (Adversarial Review, `review/sections/adversarial.md`) as directed in `SKILL.md`.
+Before Step 5: run Step 4.5 (Review Army, `review/sections/review-army.md`) and Step 4.8 (Edge-Case Audit, `review/sections/edge-case-audit.md`) as directed in `SKILL.md`.
 
 ## Step 5: Fix-First Review
 
@@ -364,12 +362,12 @@ STOP without edits.
 Terminal failure does not block fixes from independent evidence. Missing required
 output still makes the pass incomplete, even after the reader is stopped.
 
-Combine core, specialist, Step 4.7 QA, Step 4.8 adversarial and VALID & ACTIONABLE review bot findings.
+Combine core, specialist, Step 4.7 QA, Step 4.8 edge-case audit and VALID & ACTIONABLE review bot findings.
 For QA findings, assign confidence (1–10) from replay/code evidence using Confidence
 Calibration; retain Step 4.7's severity, not a severity inferred from confidence.
 Run Step 5.0 severity/prior-skip dedup on all
 findings before Step 5a classification, then action every remaining finding.
-Structured approval does not waive advisory/test_stub ASK gates.
+Structured approval does not waive advisory note-only bounds or `test_stub` ASK gates.
 
 ### Step 5.0: Cross-review finding dedup
 
@@ -391,26 +389,30 @@ its fingerprint starts `shared-libs:`, or it has `evidence_paths` / `helper_targ
 Missing legacy metadata requires revalidation, not fallback to a line fingerprint.
 
 For each JSONL entry that has a `findings` array, for ordinary findings only:
-1. Collect all fingerprints where `action: "skipped"`
-2. Note the `commit` field from that entry
+1. Collect explicit `action: "skipped"` findings and their prior evidence, honoring later user decisions (never `fixed`, `auto-fixed`, or unanswered questions).
+2. Note the `commit` field from that entry; if it is missing or unresolvable (or `git diff` fails), treat prior evidence as unknown and reopen for a fresh decision.
 
-If skipped fingerprints exist, get the list of files changed since that review:
+If skipped fingerprints exist, shortlist files changed in committed, staged, and unstaged work since that review:
 
 ```bash
-git diff --name-only <prior-review-commit> HEAD
+git diff --name-only <prior-review-commit>
 ```
 
-For every combined finding, including core, specialist, exploratory QA, adversarial and valid actionable Greptile findings, check:
-- Does its fingerprint match a previously skipped finding?
-- Is the finding's file path NOT in the changed-files set?
-- Is it the same advisory/defect kind? Never use a skipped advisory to suppress a real defect, including a defect with a colliding supplied fingerprint.
+For every combined finding, including core, specialist, exploratory QA, edge-case audit and valid actionable Greptile findings, check:
+- Does its fingerprint match a previously skipped finding, with the same advisory/defect kind and scope? Never use a skipped advisory to suppress a real defect, including a defect with a colliding supplied fingerprint.
+- Compare supporting source and finding evidence with the saved decision, including
+  committed, staged, unstaged and non-ignored untracked source, not just HEAD.
+  For ordinary history, use `git diff --name-only <prior-review-commit>` as a
+  shortlist, not proof. Changed inputs, proposal, behavior, risk or new evidence
+  reopen the finding; unrelated edits do not. Missing proof or unknown comparisons
+  require a fresh decision, not suppression.
 
 Suppress only when all conditions hold: the user skipped the same unchanged finding.
 
 Matching explicitly skipped shared-code advice requires the complete procedure below.
 Failed/unknown eligibility requires fresh source review, never ordinary suppression.
 
-> **STOP.** Before reusing explicitly skipped shared-code advice (Step 5.0), Read `~/.claude/skills/gstack/review/sections/shared-code-reuse.md` and execute it
+> **STOP.** Before 5.0, Read `~/.claude/skills/gstack/review/sections/shared-code-reuse.md` and execute it
 > in full. Do not work from memory — that section is the source of truth for this step.
 
 If N > 0, print once: "Suppressed N findings from prior reviews (previously skipped by user)"; do not repeat the items. Otherwise skip the summary.
@@ -437,10 +439,16 @@ or missing-reviewer rules.
 
 ### Step 5a: Classify each finding
 
-For each finding, classify as AUTO-FIX or ASK per the Fix-First Heuristic in
-checklist.md. Critical findings lean toward ASK; informational toward AUTO-FIX.
+Classify each actionable defect as AUTO-FIX or ASK per `checklist.md`'s Fix-First Heuristic (critical leans ASK; mechanical `should` leans AUTO-FIX). Before prescribing more code for a defect, check whether deleting the cause resolves it more completely without weakening behavior, safety, or tests.
 
-**Advisory override:** After severity validation, `advisory:true` is ASK-only. Never auto-apply an optional extraction, even when mechanical. Show `[ADVISORY]`, helper, caller migration, tests and estimated total savings for approval or Skip. Handle real defects independently.
+**Move fast where you can recover (ETHOS.md §11):** At existing decision points, ask: *can you undo the harm to the user, not just revert the code?*
+- **Reversible speed:** Ship faster for bounded, detectable, genuinely reversible behavior bugs when the time saved warrants it instead of adding speculative ceremony.
+- **Irreversible protection:** Prevent catastrophic data loss, privacy, or security harm before shipping — a fast patch cannot unpublish a document or recover erased history.
+- **Epistemic discipline:** Unknown reversibility is not evidence (unproven != reversible); verify rollback, backups, and external side effects before treating harm as reversible.
+- **Plain English, controls intact:** Explain user consequences in plain English (no internal jargon or acronyms on owner cards) and preserve human decisions, existing mandatory controls, and requirements — no new gate and no skipping required approvals.
+- **In pre-landing review:** Keep verified CRITICAL defects blocking and mandatory controls intact; apply reversibility judgment when prioritizing fixes, framing ASK tradeoffs, and avoiding extra ceremony on bounded, recoverable behavior issues.
+
+**Advisory & nit override:** After severity validation, `advisory:true` and optional nits are note-only. Never auto-apply or ASK-prompt optional extractions, refactors, or style/naming/wording preferences, and never treat them as blockers or grounds for another pass. Show `[ADVISORY]` (helper, callers, tests, savings for shared-code advice) in review notes only; handle real defects independently.
 
 **Test stub override:** Any finding with a `test_stub` field, from a specialist or exploratory QA,
 is reclassified as ASK whatever its original classification. Show the proposed test
@@ -459,7 +467,7 @@ Retain the completed action in the invocation action list before any re-review.
 
 Present remaining ASK items in ONE AskUserQuestion (3 or fewer: individual calls are fine):
 
-- Number each item with its severity label (or `[ADVISORY]` for optional advice), problem and recommended fix
+- Number each actionable ASK defect with its severity label, problem and recommended fix (keep `[ADVISORY]` and optional nits in the note-only list, not in ASK prompts)
 - Options per item: A) Fix as recommended, B) Skip (describe only as: no code/index change; Skip recorded)
 - Include an overall RECOMMENDATION
 Retain each explicit Skip choice and its finding metadata in the invocation action list. Do not record an unanswered question as skipped or ask again about a decision already revalidated in this invocation.
@@ -494,6 +502,9 @@ For an approved defect regression, write the test and prove it fails for the ori
 defect before changing product code. Then require the regression, original probe and
 adjacent happy path to pass. If that proof cannot run, report the coverage gap and do
 not claim a verified repair. Healthy uncovered contracts need no invented failing bug.
+For stateful defects, on the first repeat failure class (the same invariant failing
+again after a fix), stop spot fixes and switch to comparing against a small
+independent reference model using minimized deterministic virtual-time traces.
 After applying the approved fix, retain its `fixed` action and the original finding metadata in the invocation action list, even if the changed blocks or helper callers are subsequently removed. Approval alone is not a completed fix.
 After verifying an approved regression and repair, output:
 `[FIXED + TEST] [file:line] Problem -> fix + test at [test_path]`
@@ -533,12 +544,17 @@ Before replying, run greptile-triage.md's **Escalation Detection** to pick Tier 
 
 ### 1. Re-review after edits
 
-1. A pass covers Steps 3–5, including all reviewers before fixes. Allow at most 3 fix cycles:
+1. A pass covers Steps 3–5, including all reviewers before fixes. Allow at most 3 fix cycles per invocation:
    - Edited: increment CYCLES once, then fill and save the record below with
      `converged:false`. Step 5.0 never treats this invocation's records as prior
-     reviews. Below 3, repeat Steps 3–5 with a new REVIEW_START. At 3, report
-     nonconvergence and coverage gaps, then STOP this invocation without a clean
-     summary or fourth pass.
+     reviews. Treat recurring defects as an engineering lead: when a defect class
+     repeats, test the shared premise and simplify the in-scope approach rather
+     than piling on patches, and stop immediately on an explicit user hold. Below
+     3, repeat Steps 3–5 with a new REVIEW_START. At 3, separate whether this
+     version can ship from whether the goal is worth pursuing — report
+     nonconvergence, unresolved blockers, and coverage gaps as a handoff (never
+     ship unverified), then STOP this invocation without a clean summary or
+     fourth pass.
    - No edits: after a full pass, fill the record below. A fix-range pass is never
      final: repeat Steps 3–5 with a full start.
 2. On a repeat, execute Steps 3–5 in order. At Step 4.7, an edited pass supersedes
@@ -564,7 +580,7 @@ Before replying, run greptile-triage.md's **Escalation Detection** to pick Tier 
 ### 2. Fill the record
 
 - `COMPLETED`: true only when the checklist, dispatched specialists and native
-  Step 4.8 adversarial pass finish, and every required Step 4.7 probe passes.
+  Step 4.8 edge-case audit pass finish, and every required Step 4.7 probe passes.
   Any failed, blocked, inconclusive or not-run required probe means false, as does
   a failed native review. `/gstack-ship` named-risk acceptance cannot complete `/review`.
 - `CONVERGED`: true only for a completed zero-edit pass; `CYCLES` counts editing
@@ -574,21 +590,21 @@ Before replying, run greptile-triage.md's **Escalation Detection** to pick Tier 
   zero counts and `completed:false`; explain the gap. Advice never blocks clean
   status or relaxes completion, convergence, start-token or missing-reviewer rules.
 
-Outside records cannot substitute for the native adversarial result, or vice versa,
+Outside records cannot substitute for the native edge-case audit result, or vice versa,
 and outside `unverified` or `unavailable` is missing coverage, never a pass. Step
 4.8's structured-review gate still applies.
 
 - Use Step 4.6's `specialists` object unchanged, including its small-diff map.
   If this host omits Review Army, use `specialists: {}` without claiming specialist coverage.
 - Build `findings` from Step 5's combined findings (core, specialist,
-  adversarial, actionable review bot, verified exploratory QA findings) and invocation actions. Retain `fingerprint`, `severity`
+  edge-case audit, actionable review bot, verified exploratory QA findings) and invocation actions. Retain `fingerprint`, `severity`
   (`CRITICAL|INFORMATIONAL`), `action`, and any `advisory`, `evidence_paths`,
   `helper_target`. Recheck source after fixes. The logger uses `sharedLibsFingerprint`,
   never supplied/model hashes.
   Actions: `auto-fixed` (Step 5b), `fixed` (approved **and completed** in Step 5d),
   `skipped` (explicit Skip in Step 5c),
-  `open` (any other defect, e.g. unanswered). Advice is never `auto-fixed`; pending
-  advice stays in the response, not the record. Exclude prior Step 5.0
+  `open` (any other defect, e.g. unanswered). Advice is never `auto-fixed` or ASK-prompted;
+  note-only optional nits and `[ADVISORY]` suggestions stay in the review notes without editing code. Exclude prior Step 5.0
   suppressions; include this invocation's revalidated decisions.
 - Gate findings additionally carry `gate` (the RH tag, e.g. `"RH-15"`), `gate_id`
   (the tool's hunk identity), `reason` (for `kept`) and one of the actions

@@ -68,7 +68,7 @@ async function openJob(page: Page) {
   // Phone-sized screens keep the navigation in the menu.
   const menu = page.getByRole("button", { name: "Open menu" });
   if (await menu.isVisible()) await menu.click();
-  await page.getByRole("link", { name: /vehicles & jobs/i }).filter({ visible: true }).first().click();
+  await page.getByRole("link", { name: "Jobs", exact: true }).filter({ visible: true }).first().click();
   await page.getByRole("link", { name: /2008 BMW 320i/ }).first().click();
   await expect(page.getByRole("heading", { level: 1, name: "2008 BMW 320i (E90)" })).toBeVisible();
 }
@@ -94,7 +94,7 @@ test("pairs with the daemon, streams live PIDs, and the safety modal blocks unti
   await openJob(page);
 
   await test.step("live PIDs render", async () => {
-    await page.getByRole("link", { name: "Live data" }).click();
+    await page.getByRole("link", { name: "Live data", exact: true }).click();
     await expect(page.getByText(/PIDs? streaming from Virtual: Ford Falcon BA/)).toBeVisible({ timeout: 15_000 });
     for (const name of ["Engine speed", "MAF air flow", "Coolant temperature", "Intake air temperature"]) {
       await expect(page.getByText(name, { exact: false }).first()).toBeVisible({ timeout: 10_000 });
@@ -107,7 +107,7 @@ test("pairs with the daemon, streams live PIDs, and the safety modal blocks unti
   });
 
   await test.step("the modal blocks until the hold completes", async () => {
-    await page.getByRole("link", { name: "Overview" }).click();
+    await page.getByRole("link", { name: "Scan", exact: true }).click();
     await page.getByRole("button", { name: /scan all modules|scan again/i }).click();
     await expect(page.getByText(/^Scanned /)).toBeVisible({ timeout: 30_000 });
     await page.getByRole("button", { name: "Clear codes" }).click();
@@ -141,6 +141,7 @@ test("unknown vehicle speed shows PRECONDITION_UNKNOWN and confirming stays bloc
   await useStandIns(context, { edgeMode: "daemon", edge: signer });
   await pairAndConnect(page, /Virtual: Ford Falcon BA/);
   await openJob(page);
+  await page.getByRole("link", { name: "Scan", exact: true }).click();
   await page.getByRole("button", { name: /scan all modules|scan again/i }).click();
   await expect(page.getByText(/^Scanned /)).toBeVisible({ timeout: 30_000 });
   await page.getByRole("button", { name: "Clear codes" }).click();
@@ -326,6 +327,7 @@ test("a phone pairs by QR code and clears codes through the PC's safety interloc
 
     await test.step("clearing codes from the phone goes through the hold-to-confirm and the daemon's audit", async () => {
       await openJob(p);
+      await p.getByRole("link", { name: "Scan", exact: true }).click();
       await p.getByRole("button", { name: /scan all modules|scan again/i }).click();
       await expect(p.getByText(/^Scanned /)).toBeVisible({ timeout: 30_000 });
       await p.getByRole("button", { name: "Clear codes" }).click();

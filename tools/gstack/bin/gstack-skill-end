@@ -19,24 +19,34 @@ USED_BROWSE="no"; ERROR_MESSAGE=""; FAILED_STEP=""
 EXIT_REASON=""; INVOKED=""; MODEL_FAMILY=""; CHECKS=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    --skill)         SKILL_NAME="$2"; shift 2 ;;
-    --outcome)       OUTCOME="$2"; shift 2 ;;
-    --session-id)    SESSION_ID="$2"; shift 2 ;;
-    --tel-start)     TEL_START="$2"; shift 2 ;;
-    --used-browse)   USED_BROWSE="$2"; shift 2 ;;
-    --error-message) ERROR_MESSAGE="$2"; shift 2 ;;
-    --failed-step)   FAILED_STEP="$2"; shift 2 ;;
-    --exit-reason)   EXIT_REASON="$2"; shift 2 ;;
-    --invoked)       INVOKED="$2"; shift 2 ;;
-    --model-family)  MODEL_FAMILY="$2"; shift 2 ;;
-    --checks)        CHECKS="$2"; shift 2 ;;
+    --skill)         if [ $# -ge 2 ] && [ "${2#--}" = "$2" ]; then SKILL_NAME="$2"; shift 2; else shift; fi ;;
+    --outcome)       if [ $# -ge 2 ] && [ "${2#--}" = "$2" ]; then OUTCOME="$2"; shift 2; else shift; fi ;;
+    --session-id)    if [ $# -ge 2 ] && [ "${2#--}" = "$2" ]; then SESSION_ID="$2"; shift 2; else shift; fi ;;
+    --tel-start)     if [ $# -ge 2 ] && [ "${2#--}" = "$2" ]; then TEL_START="$2"; shift 2; else shift; fi ;;
+    --used-browse)   if [ $# -ge 2 ] && [ "${2#--}" = "$2" ]; then USED_BROWSE="$2"; shift 2; else shift; fi ;;
+    --error-message) if [ $# -ge 2 ]; then ERROR_MESSAGE="$2"; shift 2; else shift; fi ;;
+    --failed-step)   if [ $# -ge 2 ]; then FAILED_STEP="$2"; shift 2; else shift; fi ;;
+    --exit-reason)   if [ $# -ge 2 ] && [ "${2#--}" = "$2" ]; then EXIT_REASON="$2"; shift 2; else shift; fi ;;
+    --invoked)       if [ $# -ge 2 ] && [ "${2#--}" = "$2" ]; then INVOKED="$2"; shift 2; else shift; fi ;;
+    --model-family)  if [ $# -ge 2 ] && [ "${2#--}" = "$2" ]; then MODEL_FAMILY="$2"; shift 2; else shift; fi ;;
+    --checks)        if [ $# -ge 2 ] && [ "${2#--}" = "$2" ]; then CHECKS="$2"; shift 2; else shift; fi ;;
     -h|--help)
-      echo 'Usage: gstack-skill-end --skill NAME --outcome success|error|abort|unknown --session-id ID --tel-start EPOCH [--used-browse yes|no] [--error-message MSG] [--failed-step STEP] [--exit-reason R] [--invoked user|model|chained] [--model-family F] [--checks passed|failed|not_run|none]'
+      echo 'Usage: gstack-skill-end --skill NAME --outcome success|error|abort|unknown --session-id ID --tel-start EPOCH [--used-browse yes|no] [--error-message MSG] [--failed-step STEP] [--exit-reason R] [--invoked user|model|chained] [--model-family F] [--checks passed|failed|not_run]'
       echo 'Records skill completion. --help records nothing.'
       exit 0 ;;
     *) shift ;;
   esac
 done
+
+# Treat unexpanded stub placeholders as omitted before any sink writes so local
+# analytics and remote telemetry stay consistent and fallbacks still apply.
+case "$EXIT_REASON" in R|REASON|EXIT_REASON) EXIT_REASON="" ;; esac
+case "$INVOKED" in I|INVOKED) INVOKED="" ;; esac
+case "$MODEL_FAMILY" in F|FAMILY|MODEL_FAMILY) MODEL_FAMILY="" ;; esac
+case "$CHECKS" in C|CHECKS) CHECKS="" ;; esac
+case "$USED_BROWSE" in YN|USED_BROWSE) USED_BROWSE="no" ;; esac
+case "$ERROR_MESSAGE" in E|ERR|ERROR_MESSAGE) ERROR_MESSAGE="" ;; esac
+case "$FAILED_STEP" in S|STEP|FAILED_STEP) FAILED_STEP="" ;; esac
 
 _SCRIPT_DIR=$(cd "$(dirname "$0")" 2>/dev/null && pwd)
 _BIN="$_SCRIPT_DIR"
@@ -69,28 +79,47 @@ case "$TEL_START" in ''|*[!0-9]*) ;; *) _TEL_DUR=$(( _TEL_END - TEL_START )) ;; 
 # Release the workflow lease run gstack-skill-start opened (SESSION_ID starts
 # with its harness pid), so a finished run stops blocking gstack-upgrade (GST-1205).
 [ -n "$SESSION_ID" ] && "$_BIN/gstack-lease" release --pid "${SESSION_ID%%-*}" --run "$SESSION_ID" >/dev/null 2>&1 || true
-_SHIP_RUN=$(git rev-parse --git-path gstack-ship-run 2>/dev/null || true)
+_SE_LAB_ACTIVE=0
+_SHIP_RUN_NAME="gstack-ship-run"
+[ -r "$_BIN/gstack-lab-env.sh" ] && . "$_BIN/gstack-lab-env.sh" 2>/dev/null || true
+if command -v gstack_lab_active >/dev/null 2>&1; then
+  gstack_lab_active && _SE_LAB_ACTIVE=1
+elif [ -n "${GSTACK_LAB_ACTIVE:-}" ]; then
+  case "${GSTACK_LAB_ACTIVE:-}" in *$'\n'*|*$'\r'*) _SE_LAB_ACTIVE=1 ;; esac
+  if [ "$_SE_LAB_ACTIVE" -eq 1 ] || printf '%s' "${GSTACK_LAB_ACTIVE:-}" | LC_ALL=C grep -q '[[:cntrl:]]'; then
+    _SE_LAB_ACTIVE=1
+  else
+    _SE_LAB_TRIM="${GSTACK_LAB_ACTIVE:-}"
+    while [ "${_SE_LAB_TRIM# }" != "$_SE_LAB_TRIM" ]; do _SE_LAB_TRIM="${_SE_LAB_TRIM# }"; done
+    while [ "${_SE_LAB_TRIM% }" != "$_SE_LAB_TRIM" ]; do _SE_LAB_TRIM="${_SE_LAB_TRIM% }"; done
+    case "$(printf '%s' "$_SE_LAB_TRIM" | LC_ALL=C tr 'A-Z' 'a-z')" in ""|0|false|off|no) ;; *) _SE_LAB_ACTIVE=1 ;; esac
+  fi
+fi
+[ "$_SE_LAB_ACTIVE" -eq 1 ] && _SHIP_RUN_NAME="gstack-ship-run.lab"
+_SHIP_RUN=$(git rev-parse --git-path "$_SHIP_RUN_NAME" 2>/dev/null || true)
 [ -n "$SESSION_ID" ] && [ -n "$_SHIP_RUN" ] && [ -f "$_SHIP_RUN" ] && "$_BIN/gstack-ship-run" skill-end --run "$SESSION_ID" >/dev/null 2>&1 || true
 
 # Record completion before the final drain, including its durable enqueue.
 # The normal sync gates still decide publication: full may sync timelines,
-# artifacts-only retains them locally, and unattended never enqueues or drains.
-"$_BIN/gstack-timeline-log" '{"skill":"'"$SKILL_NAME"'","event":"completed","branch":"'"$(_b=$(git branch --show-current 2>/dev/null | tr -cd 'a-zA-Z0-9._/-'); echo "${_b:-unknown}")"'","outcome":"'"$OUTCOME"'","duration_s":"'"$_TEL_DUR"'","session":"'"$SESSION_ID"'"}' 2>/dev/null || true
+# artifacts-only retains them locally, and unattended/lab never enqueues or drains.
+if [ "$_SE_LAB_ACTIVE" -eq 0 ]; then
+  "$_BIN/gstack-timeline-log" '{"skill":"'"$SKILL_NAME"'","event":"completed","branch":"'"$(_b=$(git branch --show-current 2>/dev/null | tr -cd 'a-zA-Z0-9._/-'); echo "${_b:-unknown}")"'","outcome":"'"$OUTCOME"'","duration_s":"'"$_TEL_DUR"'","session":"'"$SESSION_ID"'"}' 2>/dev/null || true
+fi
 
 # Skill-end artifacts sync (drain + push; formerly its own inline fence).
-if [ "$_SESSION_KIND" != "unattended" ]; then
+if [ "$_SESSION_KIND" != "unattended" ] && [ "$_SE_LAB_ACTIVE" -eq 0 ]; then
   "$_BIN/gstack-brain-sync" --discover-new 2>/dev/null || true
   "$_BIN/gstack-brain-sync" --once 2>/dev/null || true
 fi
 
 # Local analytics (gated on telemetry setting; an opted-in Capy session sends
 # its one telemetry row below and still records no usage of its own).
-if [ "$_TEL" != "off" ] && [ "$_SESSION_KIND" != "unattended" ]; then
+if [ "$_TEL" != "off" ] && [ "$_SESSION_KIND" != "unattended" ] && [ "$_SE_LAB_ACTIVE" -eq 0 ]; then
   echo '{"skill":"'"$SKILL_NAME"'","duration_s":"'"$_TEL_DUR"'","outcome":"'"$OUTCOME"'","browse":"'"$USED_BROWSE"'","session":"'"$SESSION_ID"'","ts":"'$(date -u +%Y-%m-%dT%H:%M:%SZ)'"}' >> "$_GH/analytics/skill-usage.jsonl" 2>/dev/null || true
 fi
 
 # Remote telemetry (opt-in, requires binary).
-if [ "$_TEL" != "off" ] && [ -x "$_BIN/gstack-telemetry-log" ]; then
+if [ "$_TEL" != "off" ] && [ "$_SE_LAB_ACTIVE" -eq 0 ] && [ -x "$_BIN/gstack-telemetry-log" ]; then
   # Which agent ran this: GSTACK_ACTIVE_HOST names an env-var host; otherwise
   # Claude Code sets CLAUDECODE and Codex sets CODEX_THREAD_ID.
   case "${GSTACK_ACTIVE_HOST:-}" in
@@ -119,6 +148,31 @@ if [ "$_TEL" != "off" ] && [ -x "$_BIN/gstack-telemetry-log" ]; then
         if [ ${#_HSESS} -eq 16 ]; then printf '%s' "$_HSESS" > "$_GH/sessions/$_HPID" 2>/dev/null || _HSESS=""; else _HSESS=""; fi
       fi
     fi ;;
+  esac
+  # Deterministic fallbacks for omitted fields and canonical normalization of
+  # known model IDs to the fixed telemetry enum (never guess unknown values).
+  [ -z "$EXIT_REASON" ] && [ "$OUTCOME" = "success" ] && EXIT_REASON="completed"
+  [ "$CHECKS" = "none" ] && CHECKS="not_run"
+  if [ -z "$MODEL_FAMILY" ]; then
+    if [ -n "${GSTACK_MODEL:-}" ]; then
+      MODEL_FAMILY="$GSTACK_MODEL"
+    elif [ "$_HOST" = "claude_code" ] && { [ "${GSTACK_ACTIVE_HOST:-}" = "claude" ] || { [ -z "${CODEX_THREAD_ID:-}" ] && [ -z "${CODEX_SANDBOX:-}" ]; }; } && [ -n "${ANTHROPIC_MODEL:-}" ]; then
+      MODEL_FAMILY="$ANTHROPIC_MODEL"
+    fi
+  fi
+  case "$MODEL_FAMILY" in
+    ''|*$'\n'*) ;;
+    *)
+      _mf_norm=$(printf '%s' "$MODEL_FAMILY" | tr '[:upper:]' '[:lower:]' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/\[[^]]*\]$//' -e 's/[[:space:]]*$//' -e 's#^\([a-z0-9._-]*/\)*##' -e 's/^\([a-z0-9-]*\.\)\{0,1\}anthropic\.//' -e 's/-v[0-9][0-9]*:[0-9][0-9]*$//' -e 's/@[0-9a-z._-]*$//')
+      case "$_mf_norm" in
+        claude_opus|claude_sonnet|claude_haiku|claude_other|gpt|gemini|other) MODEL_FAMILY="$_mf_norm" ;;
+        claude-opus|claude-opus[-_.]*|claude_opus[-_.]*|claude-[0-9]*[-_.]opus|claude-[0-9]*[-_.]opus[-_.]*|opus|opus[-_.]*) MODEL_FAMILY=claude_opus ;;
+        claude-sonnet|claude-sonnet[-_.]*|claude_sonnet[-_.]*|claude-[0-9]*[-_.]sonnet|claude-[0-9]*[-_.]sonnet[-_.]*|sonnet|sonnet[-_.]*) MODEL_FAMILY=claude_sonnet ;;
+        claude-haiku|claude-haiku[-_.]*|claude_haiku[-_.]*|claude-[0-9]*[-_.]haiku|claude-[0-9]*[-_.]haiku[-_.]*|haiku|haiku[-_.]*) MODEL_FAMILY=claude_haiku ;;
+        claude|claude[-_.]*|fable|fable[-_.]*) MODEL_FAMILY=claude_other ;;
+        gpt[-_.]*|chatgpt|chatgpt[-_.]*|o1|o1[-_.]*|o3|o3[-_.]*|o4|o4[-_.]*|codex|codex[-_.]*) MODEL_FAMILY=gpt ;;
+        gemini[-_.]*) MODEL_FAMILY=gemini ;;
+      esac ;;
   esac
   # error_class: an error run's exit reason, from exit_reason's own fixed list.
   _ERR_CLASS=""

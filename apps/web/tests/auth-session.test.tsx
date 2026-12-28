@@ -39,7 +39,9 @@ it("a retry queued while offline doesn't bring the account back after sign-out",
   act(() => screen.getByRole("button").click());
   await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
   expect(screen.getByRole("button").textContent).toBe("signed_out:nobody");
-  expect(fetchMock).toHaveBeenCalledTimes(1);
+  // The only other request is sign-out telling the server to end the session.
+  const paths = fetchMock.mock.calls.map(([url]) => String(url).replace(/^.*(?=\/api\/)/, ""));
+  expect(paths).toEqual(["/api/v1/auth/me", "/api/v1/auth/logout"]);
 });
 
 it("a reply still on its way at sign-out is ignored", async () => {

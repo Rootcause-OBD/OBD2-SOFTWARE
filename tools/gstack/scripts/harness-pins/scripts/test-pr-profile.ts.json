@@ -1,1 +1,1 @@
-{"blob":"77050cb1c16b5cb1e4e1e1d248fb3664a5b31ce2","since":8,"nonBehavioral":"classify weekly receipt-count workflow as free-lane only"}
+{"blob":"28b5e7793d03d962100779e56fec116b15eaf3d8","since":10,"nonBehavioral":"Classify standalone openclaw/skills/** as free-only in FREE_ONLY_PR_FILES; no paid eval case reads OpenClaw skills, so no case behavior or verdict can change"}

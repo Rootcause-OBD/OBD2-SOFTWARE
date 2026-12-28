@@ -16,6 +16,8 @@
 < STN2120 v5.6.19\r\r>
 > ATSP5\r
 < OK\r\r>
+> ATSTFF\r
+< OK\r\r>
 # StartCommunication: the first request triggers the fast init.
 > ATSH8012F1\r
 < OK\r\r>

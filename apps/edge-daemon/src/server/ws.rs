@@ -26,7 +26,7 @@
 use std::{
     collections::{HashMap, VecDeque},
     sync::{
-        atomic::{AtomicI64, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering},
         Arc, Mutex,
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -87,7 +87,7 @@ use crate::{
         addressing::{CanAddressing, OBD_ENGINE_RX, OBD_FUNCTIONAL},
         isotp::{IsoTpConfig, IsoTpLink},
         nrc_name,
-        obd::Obd,
+        obd::{decode_pid, Obd},
         DiagChannel, DiagError, DiagRequest, DiagTransport,
     },
     safety::{
@@ -1129,6 +1129,8 @@ struct Connected {
     adapter_id: String,
     bus: BusHandle,
     bus_lock: Arc<tokio::sync::Mutex<()>>,
+    /// PID poller yields while a technician DiagCommand holds the bus.
+    pause_pids: Arc<AtomicBool>,
     tasks: Vec<JoinHandle<()>>,
     channels: HashMap<(u32, u32), DiagChannel>,
     /// Channel keys, least recently used first (see [`MAX_DIAG_CHANNELS`]).
@@ -1293,6 +1295,23 @@ fn stn_protocol_for(protocol: BusProtocol) -> StnProtocol {
         BusProtocol::Iso14230Fast => StnProtocol::KwpFast,
         BusProtocol::J1850Pwm => StnProtocol::J1850Pwm,
         BusProtocol::J1850Vpw => StnProtocol::J1850Vpw,
+    }
+}
+
+/// The wire name of a protocol the chip's search found.
+fn bus_protocol_for(protocol: StnProtocol) -> BusProtocol {
+    match protocol {
+        StnProtocol::Auto => BusProtocol::Auto,
+        StnProtocol::Can11_500 => BusProtocol::Iso1576511500,
+        StnProtocol::Can29_500 => BusProtocol::Iso1576529500,
+        StnProtocol::Can11_250 => BusProtocol::Iso1576511250,
+        StnProtocol::Can29_250 => BusProtocol::Iso1576529250,
+        StnProtocol::MsCan125 => BusProtocol::MsCan125,
+        StnProtocol::Iso9141 => BusProtocol::Iso91412,
+        StnProtocol::Kwp5Baud => BusProtocol::Iso142305baud,
+        StnProtocol::KwpFast => BusProtocol::Iso14230Fast,
+        StnProtocol::J1850Pwm => BusProtocol::J1850Pwm,
+        StnProtocol::J1850Vpw => BusProtocol::J1850Vpw,
     }
 }
 
@@ -1796,13 +1815,13 @@ impl Session {
                             return refusal_response(rid, &refusal);
                         }
                         let found = match adapter.detect().await {
-                            Ok(p) => p.can_bitrate(),
+                            Ok(p) => p,
                             Err(e) => return err(rid, ErrorCode::AdapterError, &e.to_string()),
                         };
-                        if let Some((rate, extended)) = found {
+                        if let Some((rate, _)) = found.can_bitrate() {
                             bitrate = rate;
-                            protocol = can_protocol(rate, extended).unwrap_or(protocol);
                         }
+                        protocol = bus_protocol_for(found);
                     }
                     Box::new(adapter)
                 }
@@ -1853,10 +1872,14 @@ impl Session {
             };
             let shared = match SharedBus::open(boxed, bitrate).await {
                 Ok(s) => s,
-                Err(e) => return err(rid, ErrorCode::AdapterError, &e.to_string()),
+                Err(e) => {
+                    tracing::warn!(adapter = %adapter_id, path, error = %e, "physical adapter open failed");
+                    return err(rid, ErrorCode::AdapterError, &e.to_string());
+                }
             };
             let bus = BusHandle::Physical(shared.clone());
             let bus_lock = Arc::new(tokio::sync::Mutex::new(()));
+            let pause_pids = Arc::new(AtomicBool::new(false));
             if protocol == BusProtocol::Auto {
                 let width = detect_id_width(&bus, bitrate, &self.interlock, &bus_lock).await;
                 if let Some(found) = width.and_then(|ext| can_protocol(bitrate, ext)) {
@@ -1883,6 +1906,7 @@ impl Session {
                     Arc::clone(&self.interlock),
                     self.tx.clone(),
                     self.stream_period,
+                    Arc::clone(&pause_pids),
                 ))),
                 Err(e) => tracing::warn!("no OBD poller on physical adapter: {e}"),
             }
@@ -1911,6 +1935,7 @@ impl Session {
                 adapter_id: adapter_id.to_owned(),
                 bus,
                 bus_lock,
+                pause_pids,
                 tasks,
                 channels: HashMap::new(),
                 channel_lru: VecDeque::new(),
@@ -1959,6 +1984,7 @@ impl Session {
         }
         let bus_handle = BusHandle::Virtual(bus.clone());
         let bus_lock = Arc::new(tokio::sync::Mutex::new(()));
+        let pause_pids = Arc::new(AtomicBool::new(false));
         let mut tasks = vec![tokio::spawn(stream_can(
             frames,
             self.tx.clone(),
@@ -1979,6 +2005,7 @@ impl Session {
                 Arc::clone(&self.interlock),
                 self.tx.clone(),
                 self.stream_period,
+                Arc::clone(&pause_pids),
             ))),
             Err(e) => tracing::warn!("no OBD poller: {e}"),
         }
@@ -2014,6 +2041,7 @@ impl Session {
             adapter_id: adapter_id.to_owned(),
             bus: bus_handle,
             bus_lock,
+            pause_pids,
             tasks,
             channels: HashMap::new(),
             channel_lru: VecDeque::new(),
@@ -2130,6 +2158,7 @@ impl Session {
             }
         }
         let conn = self.conn.as_mut().expect("checked above");
+        conn.pause_pids.store(true, Ordering::SeqCst);
         conn.touch_channel(key);
         let ch = conn.channels.get_mut(&key).expect("inserted above");
         let token = r.safety_token.as_ref().map(|t| t.as_str());
@@ -2140,6 +2169,9 @@ impl Session {
                 safety_token: token,
             })
             .await;
+        if let Some(conn) = self.conn.as_ref() {
+            conn.pause_pids.store(false, Ordering::SeqCst);
+        }
         match result {
             Ok(resp) => {
                 let negative = resp.first() == Some(&0x7F);
@@ -2341,6 +2373,7 @@ async fn stream_pids(
     interlock: Arc<SafetyInterlock>,
     tx: mpsc::Sender<Outbound>,
     period: Duration,
+    pause: Arc<AtomicBool>,
 ) {
     let mut tick = tokio::time::interval(period);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -2352,7 +2385,10 @@ async fn stream_pids(
     // supported, never as a value). If the bitmap can't be read, or reads as
     // empty, ask for all: an ECU leaves out PIDs it doesn't support.
     let supported = match Obd(&mut ch).supported_pids().await {
-        Ok(s) if !s.is_empty() => Some(s),
+        Ok(s) if !s.is_empty() => {
+            tracing::info!(count = s.len(), "ECU supported PID bitmap");
+            Some(s)
+        }
         Ok(_) => {
             tracing::warn!("ECU reported no supported PIDs; polling the full live set");
             None
@@ -2369,8 +2405,13 @@ async fn stream_pids(
             .collect()
     };
     let (fast, slow) = (keep(&FAST_PIDS), keep(&SLOW_PIDS));
+    let mut warned: std::collections::HashSet<u8> = std::collections::HashSet::new();
+    let mut single_pid = false;
     loop {
         tick.tick().await;
+        if pause.load(Ordering::SeqCst) {
+            continue;
+        }
         cycle = cycle.wrapping_add(1);
         let mut values = Vec::new();
         let slow_due = cycle % SLOW_EVERY == 1;
@@ -2381,9 +2422,36 @@ async fn stream_pids(
             if group.is_empty() {
                 continue;
             }
-            match Obd(&mut ch).read_pids(group).await {
-                Ok(v) => values.extend(v),
-                Err(e) => tracing::debug!("PID poll failed: {e}"),
+            if !single_pid {
+                match Obd(&mut ch).read_pids_raw(group).await {
+                    Ok(raw) if group.iter().all(|p| raw.iter().any(|(r, _)| r == p)) => {
+                        values.extend(raw.iter().filter_map(|(p, d)| decode_pid(*p, d)));
+                        continue;
+                    }
+                    // Multi-PID requests are CAN-only (SAE J1979). J1850 and
+                    // K-line answer one PID per request, so poll one at a time.
+                    Ok(_) | Err(_) if group.len() > 1 => {
+                        tracing::info!(
+                            "multi-PID request not fully answered; polling one PID per request"
+                        );
+                        single_pid = true;
+                    }
+                    Ok(_) => continue,
+                    Err(e) => {
+                        tracing::debug!("PID poll failed: {e}");
+                        continue;
+                    }
+                }
+            }
+            for &pid in group.iter() {
+                match Obd(&mut ch).read_pids(&[pid]).await {
+                    Ok(v) => values.extend(v),
+                    Err(e) => {
+                        if warned.insert(pid) {
+                            tracing::warn!(pid, error = %e, "PID poll failed");
+                        }
+                    }
+                }
             }
         }
         if values.is_empty() {

@@ -70,6 +70,8 @@ export interface LinkState {
   adapterId: string;
   state: "CONNECTED" | "DISCONNECTED" | "ERROR" | "CONNECTING";
   batteryV: number | null;
+  /** When adapter/status last reported battery_v (for Tier B freshness). */
+  batterySeenAt: number | null;
   safetyMode: SafetyMode;
   /** The protocol in use: what the daemon found for AUTO, else what was requested. */
   protocol: BusProtocol;
@@ -293,7 +295,10 @@ export function EdgeProvider({ children }: { children: React.ReactNode }) {
             saveLink(null); // unplugged: don't reconnect it on the next load
             return null;
           }
-          return { ...prev, state: m.state, batteryV: m.battery_v ?? prev.batteryV };
+          const nextV = m.battery_v ?? prev.batteryV;
+          const batterySeenAt =
+            m.battery_v != null ? Date.now() : prev.batterySeenAt;
+          return { ...prev, state: m.state, batteryV: nextV, batterySeenAt };
         });
       }),
     ];
@@ -376,13 +381,23 @@ export function EdgeProvider({ children }: { children: React.ReactNode }) {
       setAlerts([]);
       latestRef.current = new Map();
       pidHistory.current = new Map();
-      setLink({ adapter, adapterId, state: "CONNECTING", batteryV: null, safetyMode, protocol, requestedProtocol: protocol, since: Date.now() });
+      setLink({
+        adapter,
+        adapterId,
+        state: "CONNECTING",
+        batteryV: null,
+        batterySeenAt: null,
+        safetyMode,
+        protocol,
+        requestedProtocol: protocol,
+        since: Date.now(),
+      });
       const attempt = ++linkIntent.current;
       try {
         const res = await client.request(
           { type: "ConnectRequest", adapter_id: adapterId, protocol, baud_rate: null, safety_mode: safetyMode },
-          // An ELM's automatic search tries every bus, slow ones included.
-          protocol === "AUTO" ? 30_000 : 20_000,
+          // An ELM's automatic search tries nine protocols, up to 8 s each.
+          protocol === "AUTO" ? 90_000 : 20_000,
         );
         // Disconnected (or reconnected elsewhere) while this connect was in flight: drop it.
         if (attempt !== linkIntent.current) return;
@@ -394,7 +409,18 @@ export function EdgeProvider({ children }: { children: React.ReactNode }) {
             "Check the cable and ignition, then try again.",
           );
         }
-        setLink({ adapter, adapterId, state: "CONNECTED", batteryV: res.battery_v, safetyMode, protocol: res.protocol ?? protocol, requestedProtocol: protocol, since: Date.now() });
+        const now = Date.now();
+        setLink({
+          adapter,
+          adapterId,
+          state: "CONNECTED",
+          batteryV: res.battery_v,
+          batterySeenAt: res.battery_v != null ? now : null,
+          safetyMode,
+          protocol: res.protocol ?? protocol,
+          requestedProtocol: protocol,
+          since: now,
+        });
         saveLink({ adapterId, protocol });
       } catch (e) {
         if (attempt !== linkIntent.current) return;
@@ -484,7 +510,7 @@ export function EdgeProvider({ children }: { children: React.ReactNode }) {
           payload_hex: req.payloadHex,
           safety_token: req.safetyToken ?? null,
         },
-        req.timeoutMs ?? 10_000,
+        req.timeoutMs ?? (req.protocol === "OBD" ? 25_000 : 8_000),
       );
     },
     [client],

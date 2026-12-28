@@ -10,16 +10,13 @@ export interface LiveReadings {
   batteryAgeMs?: number | null;
 }
 
-/** Battery voltage changes slowly; a reading this old is still usable. */
-const BATTERY_MAX_AGE_MS = 10_000;
-
-
 /** `reading` names the signal itself ("road speed"), for sentences about a missing reading. */
 export type Check = { label: string; reading: string; state: "ok" | "fail" | "unknown"; value: string };
 
 /**
  * One precondition. Like the daemon (Rule 5), it fails closed: a missing
- * reading, or one older than the policy allows, counts as unknown and blocks.
+ * reading, a missing sample age, or one older than the policy allows, blocks.
+ * Battery uses the same max age as speed/RPM (`max_speed_age_ms`).
  */
 function check(
   label: string,
@@ -31,7 +28,8 @@ function check(
   show: (v: number) => string,
 ): Check {
   if (value === null) return { label, reading, state: "unknown", value: "no reading" };
-  if (ageMs != null && ageMs > maxAgeMs) {
+  if (ageMs == null) return { label, reading, state: "unknown", value: "no fresh reading" };
+  if (ageMs > maxAgeMs) {
     return { label, reading, state: "unknown", value: `stale (${Math.round(ageMs / 1000)} s old)` };
   }
   return { label, reading, state: pass(value) ? "ok" : "fail", value: show(value) };
@@ -50,7 +48,7 @@ export function liveChecks(tier: "A" | "B", live: LiveReadings): Check[] {
   }
   if (req.min_battery_v !== null) {
     const minV = req.min_battery_v;
-    checks.push(check(`Battery at least ${minV} V`, "battery voltage", live.batteryV, live.batteryAgeMs, BATTERY_MAX_AGE_MS,
+    checks.push(check(`Battery at least ${minV} V`, "battery voltage", live.batteryV, live.batteryAgeMs, maxAge,
       (v) => v >= minV, (v) => `${v.toFixed(1)} V`));
   }
   return checks;

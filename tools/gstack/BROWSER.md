@@ -83,13 +83,15 @@ What exists inside `aside repl` (Aside CLI 1.26, verified by running it):
 `annotatedScreenshot(pg)` → `{ base64Image }`, the page surface
 `goto/url/title/evaluate/fill/click/locator/getByRole/getByLabel/getByText/
 screenshot/pdf/waitForSelector/waitForURL/waitForLoadState/reload/goBack/content`,
-raw CDP via `pg._sendToTarget(method, params)`, locators with
+`pg.console.logs()` (console calls on the current document), `setViewportSize`,
+`emulateMedia`, `mouse.move`, locators with
 `click/fill/check/selectOption/press/hover/textContent/innerText/isVisible/
 count/screenshot/waitFor`, `saveArtifact` (added by `gstack-aside-repl`), and the globals `fs` (promises, session dir only),
 `path`, `Buffer`, `pwd`, `fetch` (user's cookies), `sleep`. Nothing else: no
-`process`, `require`, `import`, no viewport setter (use CDP
-`Emulation.setDeviceMetricsOverride`), no console event hook (install one
-through CDP before `goto`, as the cookbook does), and no `file://` navigation.
+`process`, `require`, `import`, no raw CDP (`pg._sendToTarget` throws "Browser protocol methods are private" on Aside 1.26.1107.24+ / 2.x), no
+touch emulation, no console event hook (read `pg.console.logs()` and add error
+listeners right after `goto` commits, as the cookbook does), and no `file://`
+navigation.
 
 ### What each skill does in Aside
 
@@ -97,7 +99,7 @@ through CDP before `goto`, as the cookbook does), and no `file://` navigation.
 |-------|----------|
 | `/browse` | The base skill and the home of the cookbook. Open a page, read it, click through a flow, take screenshots, check console errors. |
 | `/qa`, `/qa-only` | Read the git diff, open the affected routes in their own tabs, run the QA methodology, capture before/after evidence. `/qa` fixes; `/qa-only` reports. |
-| `/design-review` | The 80-item visual audit plus responsive captures (CDP device metrics), then the fix loop with before/after screenshots. |
+| `/design-review` | The 80-item visual audit plus responsive captures (`setViewportSize`), then the fix loop with before/after screenshots. |
 | `/canary` | One `aside repl` script per page per cycle: console errors, `performance` entries, screenshots against the pre-deploy baseline. |
 | `/benchmark` | Navigation and resource timings read from the page's own `performance` entries on a real load. |
 | `/scrape` | Prototype the extraction with `aside repl`, hand back the table, list, or prices as structured data. Read-only. |
@@ -128,7 +130,7 @@ is Aside, through two thin wrappers:
   ```
 
   `ENGINE=aside|browse` first (the engine that actually rendered: if Aside's
-  CLI cannot start, or its private CDP bridge is missing, the render retries
+  CLI cannot start, or its private CDP bridge is missing or blocked ("Browser protocol methods are private"), the render retries
   once on gstack's own browser and this line says `browse`; a page failure or
   a timed-out script is never retried), then one `OK <path>` line
   per artifact, then `EVAL <i>: …` for inline evals and `PAGE_ERRORS=[…]` when
@@ -152,15 +154,16 @@ never listed. One `aside repl` script does the whole job
 (open, wait, run the steps in order, close the tab) because nothing persists
 between CLI calls. Artifacts come back over stdout as base64 `ARTIFACT` lines,
 because the per-run session directory (the only writable place) is deleted
-when the script ends. PDFs
-go through raw CDP `Page.printToPDF` so header/footer templates, tagged PDF,
-and the document outline keep working; sized screenshots use CDP
-`Emulation.setDeviceMetricsOverride`. The CLI exit code is 0 even when the
+when the script ends. On Aside versions that expose raw CDP, PDFs
+go through `Page.printToPDF` so header/footer templates, tagged PDF,
+and the document outline keep working, and sized screenshots use
+`Emulation.setDeviceMetricsOverride` (on Aside 1.26.1107.24+ / 2.x, where raw
+CDP is private, those calls trigger the automatic fallback below). The CLI exit code is 0 even when the
 script throws, so the wrappers trust only the `GSTACK_RENDER_OK` sentinel on
 stdout.
 
 When `probeAside()` says `NEEDS_ASIDE` or `ASIDE_NOT_RUNNING`, the same
-wrappers render through the fallback engine: the same loopback server, then one daemon call per action — `newtab --json`, `goto <loopback URL>`, `js` polling for readiness, `pdf --from-file`, `viewport` + `screenshot [--selector]`, `js --out`, and `closetab` in a finally. Same CLI flags, same `OK <path>` lines; `ENGINE=aside|browse` names the engine that actually rendered (when Aside was chosen but its CLI could not start, or its private CDP bridge is gone mid-run, `render()` retries the same spec once on this path; a page failure, or a timeout of a script that was already running, is never retried). Not mirrored on the fallback: sized screenshots come out at 1x (Aside defaults to 2x), JPEG `--quality` and `pageRanges`/`scale` are Aside-only, `--landscape` is emulated by swapping the paper dimensions, and `--wait-pagedjs` maps to the daemon's `toc` wait.
+wrappers render through the fallback engine: the same loopback server, then one daemon call per action — `newtab --json`, `goto <loopback URL>`, `js` polling for readiness, `pdf --from-file`, `viewport` + `screenshot [--selector]`, `js --out`, and `closetab` in a finally. Same CLI flags, same `OK <path>` lines; `ENGINE=aside|browse` names the engine that actually rendered (when Aside was chosen but its CLI could not start, or its private CDP bridge is gone or blocked ("Browser protocol methods are private") mid-run, `render()` retries the same spec once on this path; a page failure, or a timeout of a script that was already running, is never retried). Not mirrored on the fallback: sized screenshots come out at 1x (Aside defaults to 2x), JPEG `--quality` and `pageRanges`/`scale` are Aside-only, `--landscape` is emulated by swapping the paper dimensions, and `--wait-pagedjs` maps to the daemon's `toc` wait.
 
 Never point the renderer at a website: it serves a local directory and nothing
 else. Site work is the driver contract above.
@@ -454,7 +457,11 @@ for the full design + decision trail.
    alive is busy, not dead. The CLI gives `/health` a bounded ~8s to recover,
    then reports busy with a nonzero exit — it never kills an alive pid.
    Only an explicit `--force-restart` replaces a live-but-unresponsive
-   daemon (tabs, cookies, and logins are lost). `browse stop` against a
+   daemon (tabs, cookies, and logins are lost). When a reply is lost after
+   the command may already have reached the daemon (connection reset rather
+   than refused), the CLI replays it only for an allowlist of read-only
+   commands; anything else fails with "outcome unknown" and is never
+   replayed, even with `--force-restart`. `browse stop` against a
    daemon that already died is success: the desired end state holds, so it
    cleans the stale state file instead of booting a daemon just to stop it —
    and attempts to reap a surviving headless Chromium child when the state
@@ -472,7 +479,7 @@ cookie stores; headed sessions still share the default Chromium profile.
 Headless startup, stop, disconnect, and shutdown leave that profile's locks
 and their holder alone. Headed launches retain stale-lock cleanup, and
 headed-versus-headed arbitration is unchanged. State lives at
-`<project>/.gstack/browse.json`.
+`<project>/.gstack/browse.json`. When the project sits inside a cloud-synced folder (iCloud Drive, OneDrive, Dropbox, Google Drive, Box and similar, including symlinks into them), browse instead keeps its state file, logs and Chromium profile in an owner-only local directory under `<gstack state root>/browse-state/<project-key>/` (`~/.gstack` by default) and prints a one-time notice; `BROWSE_STATE_FILE` overrides it.
 
 | Workspace | State file | Port |
 |-----------|-----------|------|
@@ -507,9 +514,9 @@ from `snapshot`, or `@c` refs from `snapshot -C`. Full table:
 | `css <sel> <prop>` | Computed CSS value |
 | `attrs <sel\|@ref>` | Element attributes as JSON |
 | `is <prop> <sel\|@ref>` | State check: visible, hidden, enabled, disabled, checked, editable, focused |
-| `console [--clear\|--errors]` | Captured console messages |
-| `network [--clear]` | Captured network requests |
-| `dialog [--clear]` | Captured dialog messages |
+| `console [--clear\|--errors] [--all-tabs]` | Captured console messages, including uncaught page exceptions and unhandled promise rejections (`[pageerror]`). Active tab only by default; `--all-tabs` reads (or with `--clear`, clears) every tab |
+| `network [--clear] [--all-tabs]` | Captured network requests; failed requests show `FAILED`. Active tab only by default; `--all-tabs` reads (or with `--clear`, clears) every tab |
+| `dialog [--clear] [--all-tabs]` | Captured dialog messages. Active tab only by default; `--all-tabs` reads (or with `--clear`, clears) every tab |
 | `cookies` | All cookies as JSON |
 | `storage` / `storage set <key> <val>` | Read both localStorage + sessionStorage; set localStorage |
 | `perf` | Page load timings |
@@ -608,6 +615,7 @@ Run `$B cookie-import-browser` with no flags to see which browsers were detected
 |---|---|---|
 | `not_installed` | No supported cookie database for that browser or profile; the message lists every path checked and, off-platform, which OS supports the browser | Pick a browser listed as available on this OS, or pass an existing `--profile` |
 | `profile_required` | Several profiles qualify, none has cookies for the domain, or a profile could not be read | Retry with `--profile "<dir>"` as the message suggests, or run `$B cookie-import-browser <browser>` to use the picker |
+| `no_target_page` | A scoped `--domain` import ran while the active tab is not an HTTP(S) page (for example `about:blank`) | Open the target site first (`$B goto https://<host>`), then retry |
 | `native_unsupported_browser` | Internal guard; not expected in normal use | Sign in manually with `$B handoff` |
 
 The picker shows receipt messages verbatim; detailed `not_installed` and `profile_required` explanations appear in CLI output.
@@ -628,7 +636,7 @@ Storage stays intact by default. With explicit approval on a Chromium target, `-
 | `tab <id>` | Switch to tab |
 | `newtab [url] [--json]` | Open new tab; `--json` returns `{tabId, url}` for programmatic use |
 | `closetab [id]` | Close tab |
-| `tab-each <command> [args...]` | Fan out a command across every open tab; returns JSON |
+| `tab-each <command> [args...]` | Fan out a command across every open tab; returns a JSON object inside untrusted-content markers |
 | `frame <sel\|@ref\|--name n\|--url pattern\|main>` | Switch to iframe context (or back to main); clears refs |
 
 **A busy tab is not a busy daemon.** `/health` `status` is daemon liveness
@@ -690,7 +698,7 @@ This is Chromium emulating a phone on one tab, not Safari; a real device still g
 | `disconnect` | Close headed Chrome, return to headless |
 | `focus [@ref]` | Bring headed Chrome to foreground (macOS); `@ref` also scrolls into view |
 | `state save\|load <name>` | Save or load browser state (cookies + URLs) |
-| `memory [--json]` | Snapshot Bun heap + per-tab JS heap + Chromium process tree + bounded buffer sizes. Use `--json` for programmatic consumers; text mode renders sorted top-10 tabs with "and N more" tail. |
+| `memory [--json]` | Snapshot Bun heap + per-tab JS heap + Chromium process tree + bounded buffer sizes. Use `--json` for programmatic consumers (raw JSON); text mode renders sorted top-10 tabs with "and N more" tail inside untrusted-content markers. |
 
 The daemon's own stdout/stderr persists to `<project>/.gstack/browse-daemon.log`
 (append mode, rotated to `.log.1` at the size cap, single generation), with
@@ -926,7 +934,9 @@ with your tabs and bookmarks stays untouched.
 - **Pair-agent** sessions (the remote agent drives your local browser)
 
 Headed browse keeps one Chromium profile per project, at
-`<project>/.gstack/chromium-profile` (`CHROMIUM_PROFILE` still wins). The first
+`<project>/.gstack/chromium-profile` (`CHROMIUM_PROFILE` still wins; a project
+inside a cloud-synced folder uses `chromium-profile` in its relocated local
+state directory, see [Multi-workspace isolation](#multi-workspace-isolation)). The first
 headed start copies your logins from `~/.gstack/chromium-profile` when no browser
 is using it, and otherwise starts fresh and prints how to import. If a live
 browser already holds the project's profile, browse names it and stops instead
@@ -1241,7 +1251,6 @@ The "Send to Code" button injects a description into the Claude PTY.
 | Background SW | `extension/background.js` | Manages tab events, port management |
 | Content script | `extension/content.js` | Page overlays, `gstack` pill |
 | Terminal agent | `browse/src/terminal-agent.ts` | PTY spawn, lifecycle, auth |
-| Sidebar utilities | `browse/src/sidebar-utils.ts` | URL sanitization, helpers |
 
 Before modifying any of these, read the comment block in `CLAUDE.md` under
 "Sidebar architecture" — silent failures here usually trace to not understanding
@@ -1464,9 +1473,9 @@ eight eMudhra intermediate CAs by CRLSet on 2026-10-17, the day their key
 compromise was reported, and removed their root, emSign ECC Root CA - G3, from
 the Chrome Root Store. Playwright 1.64.1 (Chromium 156) still trusted that root,
 so gstack's headless browser accepted certificates those intermediates issued.
-gstack now pins Playwright 1.65.0, whose Chromium 158.0.8127.18 no longer
-carries the root, so the headless shell and the full Chromium both refuse those
-certificates. `./setup` downloads that Chromium on an upgraded install. A
+gstack moved to Playwright 1.65.0 (Chromium 158.0.8127.18) and now pins
+Playwright 1.65.2 (Chromium 159.0.8154.6), neither of which carries the root,
+so the headless shell and the full Chromium both refuse those certificates. `./setup` downloads that Chromium on an upgraded install. A
 `GSTACK_CHROMIUM_PATH` build older than 158.0.8115.0, the first Chrome for
 Testing build measured to refuse them, still trusts the root.
 
@@ -1633,7 +1642,14 @@ Deleting the whole `.gstack/` folder instead also deletes your cookies and
 browser skills.
 
 The `console`, `network`, and `dialog` commands read from the in-memory
-buffers (not disk) so capture is real-time even when disk is slow.
+buffers (not disk) so capture is real-time even when disk is slow. Each
+entry records the tab it came from: the commands (and `--clear`) cover the
+active tab by default and end with an `N entries on other tabs; pass
+--all-tabs` line when other tabs have entries. `console` also captures
+uncaught page exceptions and unhandled promise rejections as `[pageerror]`
+errors, and `network` matches each response to its own request, so
+concurrent requests to the same URL stay separate and failed requests show
+`FAILED` instead of staying `pending`.
 
 Dialogs (alert, confirm, prompt) are auto-accepted by default to prevent
 browser lockup. `dialog-accept <text>` controls prompt response text.
@@ -1677,7 +1693,12 @@ $B tab-each "text"               # run "text" on every tab, return JSON
 ```
 
 `tab-each <command>` fans out a command across every open tab and returns a
-JSON array — handy for "give me the text of every tab I have open."
+JSON object `{command,args,total,results}` — handy for "give me the text of
+every tab I have open." Tab titles and URLs come from the pages, so the object
+is wrapped in `--- BEGIN/END UNTRUSTED EXTERNAL CONTENT ---` lines. A script
+parses only the text between the `--- BEGIN UNTRUSTED EXTERNAL CONTENT` line
+and the `--- END UNTRUSTED EXTERNAL CONTENT ---` line, because a session notice
+or tab-recovery warning can come before the opening marker.
 
 ### Frames
 
@@ -1847,7 +1868,7 @@ the global `~/.gstack/browser-skills/foo/` only inside project-a.
 |----------|---------|-------------|
 | `BROWSE_PORT` | 0 (random 10000–49151) | Fixed port for the HTTP server (debug override) |
 | `BROWSE_IDLE_TIMEOUT` | 1800000 (30 min) | Idle shutdown timeout in ms |
-| `BROWSE_STATE_FILE` | `.gstack/browse.json` | Path to state file. Its parent dir gets owner-only (0700) hardening only when gstack owns it — shared sticky dirs (`/tmp`, `/var/tmp`), foreign-owned dirs, symlinked dirs, and (under root) any world-writable dir are left untouched with a one-time warning (v1.72.0.0+) |
+| `BROWSE_STATE_FILE` | `.gstack/browse.json` (`<gstack state root>/browse-state/<project-key>/browse.json` when the project is in a cloud-synced folder) | Path to state file. Its parent dir gets owner-only (0700) hardening only when gstack owns it — shared sticky dirs (`/tmp`, `/var/tmp`), foreign-owned dirs, symlinked dirs, and (under root) any world-writable dir are left untouched with a one-time warning (v1.72.0.0+) |
 | `BROWSE_SERVER_SCRIPT` | auto-detected | Path to `server.ts` |
 | `BROWSE_CDP_URL` | (none) | Set to `channel:chrome` for real-browser mode |
 | `BROWSE_CDP_PORT` | 0 | CDP port (used internally) |
@@ -1861,6 +1882,7 @@ the global `~/.gstack/browser-skills/foo/` only inside project-a.
 | `BROWSE_MAX_SESSIONS` | 16 | Daemon side: most sessions at once; the least recently used idle one is closed to make room |
 | `CHROMIUM_PROFILE` | unset | Explicit headed Chromium profile directory (used by gbrowser's gbd per-workspace); honored by headed launch and profile-lock cleanup, not used by headless sessions |
 | `GSTACK_DISABLE_GPU` | unset | On macOS, headless Chromium starts with a GPU-taming flag set (it stops runaway GPU-process spin) that also disables WebGL: `getContext('webgl')`/`'webgl2'` return `null`, so WebGL pages (three.js, Mapbox GL, sigma.js) show their fallback. Set `GSTACK_DISABLE_GPU=off` to enable WebGL (`off` is the only recognized value). |
+| `GSTACK_BROWSE_AUDIO` | unset | Headless Chromium launches with `--mute-audio` by default so automated QA and visual checks do not play sound through host speakers. Set `GSTACK_BROWSE_AUDIO=1` (or `true`/`on`) to enable audio playback (read at daemon launch; stop a running daemon to switch). |
 | `GSTACK_BROWSE_MAX_HTML_BYTES` | 52428800 (50MB) | `load-html` size cap |
 | `GSTACK_SECURITY_OFF` | unset | Emergency kill switch — disable ML classifier |
 | `GSTACK_STEALTH` | unset | Set to `extended` (also accepts `1`/`true`) to layer six aggressive patches (WebGL spoof, faked plugins, mediaDevices) on top of Layer C. Actively lies; can break sites. |
@@ -1923,7 +1945,6 @@ browse/
 │   ├── security-sidecar-entry.ts # Sidecar subprocess entrypoint hosting the ONNX classifier
 │   ├── security-sidecar-client.ts # server.ts-side client that drives the sidecar
 │   ├── terminal-agent.ts        # Side Panel Claude PTY manager (auth + lifecycle)
-│   ├── sidebar-utils.ts         # Sidebar URL sanitization + helpers
 │   ├── cookie-import-browser.ts # Decrypt + import cookies from real Chromium browsers
 │   ├── cookie-database.ts       # Read-only Bun/Node SQLite with integer-safe cookie timestamps
 │   ├── cookie-import-operation.ts # Shared source selection, target policy, import receipts

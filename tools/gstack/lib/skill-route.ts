@@ -45,7 +45,7 @@ export const SWITCH_ENV: Record<SwitchName, string> = {
 /** Each switch's one default. setup, gstack-config and gstack-skill-route read it through `gstack-skill-route --default <switch>`; the hooks read it here. */
 export const SWITCH_DEFAULT: Record<SwitchName, 'on' | 'off'> = {
   skill_routing: 'off',
-  skill_contracts: 'on',
+  skill_contracts: 'off',
   destructive_guard: 'on',
   ceo_review_gate: 'off',
   autoplan_gate: 'off',
@@ -132,6 +132,19 @@ const SKILL_NAME = /^[A-Za-z0-9_][A-Za-z0-9_:-]{0,63}$/;
 export const MAX_ROUTES = 2;
 const GSTACK_ROOT = path.resolve(import.meta.dir, '..');
 
+/** Source checkout behind an install root: follows a copied runtime root's .source-path (setup _link_runtime_dists) so Windows Codex installs find source SKILL.md triggers and contracts. */
+export function resolveGstackSourceRoot(root: string = GSTACK_ROOT): string {
+  const marker = path.join(root, '.source-path');
+  try {
+    const st = fs.lstatSync(marker);
+    if (st.isFile() && !st.isSymbolicLink()) {
+      const line = fs.readFileSync(marker, 'utf8').split(/\r?\n/, 1)[0]?.trim();
+      if (line && path.isAbsolute(line) && fs.statSync(line).isDirectory()) return line;
+    }
+  } catch { /* no .source-path or unreadable: stay on root */ }
+  return root;
+}
+
 /** gstack is true when the skill's directory holds .gstack-owned or its SKILL.md resolves into gstack's checkout. */
 export interface InstalledSkill { name: string; file: string; frontmatter: string; triggers: string[]; gstack?: boolean }
 
@@ -145,9 +158,10 @@ let templateNames: Set<string> | null = null;
 function gstackSkillNames(): Set<string> {
   if (templateNames) return templateNames;
   templateNames = new Set(GSTACK_ALIASES);
+  const srcRoot = resolveGstackSourceRoot();
   try {
-    for (const d of fs.readdirSync(GSTACK_ROOT)) if (fs.existsSync(path.join(GSTACK_ROOT, d, 'SKILL.md.tmpl'))) templateNames.add(d);
-    if (fs.existsSync(path.join(GSTACK_ROOT, 'SKILL.md.tmpl'))) templateNames.add('gstack');
+    for (const d of fs.readdirSync(srcRoot)) if (fs.existsSync(path.join(srcRoot, d, 'SKILL.md.tmpl'))) templateNames.add(d);
+    if (fs.existsSync(path.join(srcRoot, 'SKILL.md.tmpl'))) templateNames.add('gstack');
   } catch { /* no checkout beside this file */ }
   return templateNames;
 }
@@ -158,8 +172,12 @@ export const isGstackSkill = (s: InstalledSkill) => s.gstack === true || gstackS
 function ownedByGstack(dir: string, file: string): boolean {
   if (fs.existsSync(path.join(dir, '.gstack-owned'))) return true;
   try {
-    const rel = path.relative(fs.realpathSync(GSTACK_ROOT), fs.realpathSync(file));
-    return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel);
+    const realFile = fs.realpathSync(file);
+    for (const candidate of [GSTACK_ROOT, resolveGstackSourceRoot()]) {
+      const rel = path.relative(fs.realpathSync(candidate), realFile);
+      if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) return true;
+    }
+    return false;
   } catch {
     return false;
   }
@@ -216,6 +234,7 @@ export function scanInstalledSkills(dir: string): { skills: InstalledSkill[]; pr
  */
 export function scanCodexSkills(dir: string): { skills: InstalledSkill[]; problems: string[] } {
   const { skills, problems } = scanInstalledSkills(dir);
+  const srcRoot = resolveGstackSourceRoot();
   return {
     problems,
     skills: skills.map(s => {
@@ -224,7 +243,7 @@ export function scanCodexSkills(dir: string): { skills: InstalledSkill[]; proble
       let triggers = s.triggers;
       if (!triggers.length) {
         try {
-          const fm = readFrontmatter(path.join(GSTACK_ROOT, entry.slice('gstack-'.length), 'SKILL.md'));
+          const fm = readFrontmatter(path.join(srcRoot, entry.slice('gstack-'.length), 'SKILL.md'));
           if (fm && /^triggers:/m.test(fm)) triggers = frontmatterList(`---\n${fm}\n---`, 'triggers');
         } catch { /* no Claude render beside this file: the skill routes on nothing */ }
       }
@@ -322,8 +341,8 @@ export function splitCode(prompt: string, keep?: RegExp): { prose: string; code:
 
 const PASTED_TAG_NAME = 'pr[-_](?:title|body|description|diff|summary)|pull[-_]request|commit[-_]message|commits?|blockquote|quoted?|diff|patch|pr';
 const PASTED_TAG_TOKEN = new RegExp(`<(\\/?)(${PASTED_TAG_NAME})(?:\\s[^<>\\n]{0,200})?>`, 'gi');
-const SYSTEM_WRAPPER_TAG = 'system[-_](?:instruction|reminder)';
-const SYSTEM_WRAPPER_TOKEN = new RegExp(`<(\\/?)(${SYSTEM_WRAPPER_TAG})(?:\\s[^<>\\n]{0,200})?>`, 'gi');
+const SYSTEM_WRAPPER_TAG = 'system[-_](?:instruction|reminder)|side[-_]sessions[-_]event';
+const SYSTEM_WRAPPER_TOKEN = new RegExp(`<(?:(\\/)(${SYSTEM_WRAPPER_TAG})(?:\\s[^<>\\n]{0,200})?|(${SYSTEM_WRAPPER_TAG})(?:\\s[^<>\\n]{0,200}|\\/)?)>`, 'gi');
 const SYSTEM_WRAPPER_CLOSER = new RegExp(`(?:</(?:${SYSTEM_WRAPPER_TAG})(?:\\s[^<>\\n]{0,200})?>|<(?:${SYSTEM_WRAPPER_TAG})(?:\\s[^<>\\n]{0,200})?/>)`, 'i');
 const BLOCKQUOTE_LINE = /^ {0,3}>/;
 const HR_LINE = /^ {0,3}(?:---+|===+|\*\*\*+)\s*$/;
@@ -590,8 +609,9 @@ function stripInlineQuoted(prose: string): string {
 
 /**
  * Strip host-injected system wrapper blocks (<system_instruction>, <system-instruction>, <system-reminder>,
- * <system_reminder>) in strict linear time via stack-based tag pairing while respecting CommonMark code fences
- * and inline code spans, leaving unclosed tags intact and preserving all user text outside the blocks (#4971).
+ * <system_reminder>, <side-sessions-event>, <side_sessions_event>) in strict linear time via stack-based tag
+ * pairing while respecting CommonMark code fences and inline code spans, leaving unclosed tags intact and
+ * preserving all user text outside the blocks (#4971, #4990).
  */
 export function stripSystemWrappers(prompt: string): string {
   if (!prompt.includes('<') || !SYSTEM_WRAPPER_CLOSER.test(prompt)) return prompt;
@@ -615,7 +635,7 @@ export function stripSystemWrappers(prompt: string): string {
         for (const m of line.matchAll(SYSTEM_WRAPPER_TOKEN)) {
           const idx = m.index!;
           if (inCode(idx)) continue;
-          const tag = m[2].toLowerCase();
+          const tag = (m[2] ?? m[3]).toLowerCase();
           const kind = m[1] ? 'close' : m[0].endsWith('/>') ? 'self' : 'open';
           const lineStart = (prevEnd === 0 || prevWasClose) && !line.slice(prevEnd, idx).trim();
           prevEnd = idx + m[0].length;
@@ -818,7 +838,7 @@ export function scorePrompt(prompt: string, skills: InstalledSkill[]): RouteCand
  * installed skill that lists triggers routes too (GST-3123): no host but gstack reads `triggers:`, so a skill
  * that writes them is asking gstack to route it.
  */
-export const ROUTED_SKILLS = ['review', 'qa', 'build-check'];
+export const ROUTED_SKILLS = ['review', 'qa', 'build-check', 'digital-twin'];
 const isRouted = (s: InstalledSkill) => !isGstackSkill(s) || ROUTED_SKILLS.includes(baseName(s.name));
 
 /**
@@ -954,20 +974,50 @@ export function promptKind(prompt: string): PromptKind {
 }
 
 /**
- * A request for the work, not a mention of it (#4802, #4971). A trigger that is only a noun phrase (every word a content word: "code
- * review", "pre-landing review"), a trigger whose words appear only out of order ("pr review", "the checks already run"), or any
- * non-bug match in a prompt longer than PROMPT_HEAD_CHARS names the work without necessarily asking for it. Such a match routes only
- * when a sentence that holds the match asks (ASK_CUE: please, can you, let's, I need, or a request verb first), opens with the
- * trigger as a command does ("fix lint errors in src": the phrase, then nothing or an object word), or says nothing else ("code
- * review", "pr review?").
+ * A request for the work, not a mention or past-tense report of it (#4802, #4971, #4990). A trigger that is only a noun
+ * phrase ("code review", "pre-landing review"), a trigger whose words appear only out of order ("pr review", "the checks
+ * already run"), a non-bug trigger whose leading imperative word is a stopword ("make the tests pass") without a live
+ * literal phrase, a non-bug match whose action verb only appears in past-tense or inflected form ("load test (65 of 65)
+ * passed", "I reviewed my changes", "CI runs a check"), or any non-bug match in a prompt longer than PROMPT_HEAD_CHARS
+ * names or reports the work without necessarily asking for it. Such a match routes only when a clause holding a live
+ * (non-past-tense) match asks for the work (ASK_CUE in the same segment, opening with the trigger as a command, or a bare
+ * noun-phrase shorthand like "code review" or "pr review?").
  */
 const nounPhrase = (trigger: string) => words(trigger).every(w => !STOPWORDS.has(w));
+const leadingStopword = (trigger: string) => {
+  const first = words(trigger)[0];
+  return !!first && STOPWORDS.has(first);
+};
+const isPastEd = (w: string, base: string) => w.length > 4 && w.endsWith('ed') && !base.endsWith('ed');
+const isInflectedVerb = (w: string, base: string) => w !== base && (/(?:ing|ed)$/.test(w) || (w.endsWith('s') && !w.endsWith('ss')));
 const ASK_CUE = new RegExp(String.raw`\bplease\b(?!\s+(?:do\s+not|don'?t|never)\b)|\b(?:can|could|would|will) (?:you|we)\b|\blet'?s\b|\b(?:i|we) (?:really )?(?:need|want|would like)\b`
-  + String.raw`|\b(?:i|we)'d like\b|^(?:(?:ok(?:ay)?|now|then|so|and|also|hey|hi|first|next),? )*(?:do|run|give|start|begin|perform|get|kick off|request)\b(?!n't| not\b)`);
-const LEAD_IN = /^(?:(?:ok(?:ay)?|now|then|so|and|also|hey|hi|first|next|finally|after\s+that|once\s+done),?\s+)+/i;
+  + String.raw`|\b(?:i|we)'d like\b|^(?:(?:ok(?:ay)?|now|then|so|and|also|hey|hi|first|next|help (?:me|us)),? )*(?:do|run|give|start|begin|perform|get|kick off|request)\b(?!n't| not\b)`
+  + String.raw`|^(?:can|could|would)\s+(?:(?!not\b|never\b)\S+\s+){1,5}be\s+[a-z]{3,}ed\b`);
+const LEAD_IN = /^(?:(?:ok(?:ay)?|now|then|so|and|also|hey|hi|first|next|finally|after\s+that|once\s+done|help\s+(?:me|us)),?\s+)+/i;
 const THANKS = new Set(['thanks', 'thank', 'thx', 'pls', 'plz']);
 const OBJECT_WORDS = new Set(['in', 'on', 'for', 'of', 'at', 'to', 'from', 'with', 'across', 'this', 'that', 'these', 'those', 'the', 'a', 'an',
   'my', 'our', 'your', 'it', 'all', 'please', 'now', 'before', 'after', 'yet']);
+const STOPWORD_PAST: Record<string, string> = { make: 'made', get: 'got', do: 'did', is: 'was', are: 'were' };
+const PAST_OR_STATE_AUX = new Set(['was', 'were', 'been', 'has', 'had', 'got', 'is', 'are', "haven't", "hasn't", "hadn't", "isn't", "aren't", "wasn't", "weren't", 'already', 'never', 'just', 'previously', 'recently', 'earlier']);
+const PASSIVE_SCAN_STOP = new Set(['why', 'how', 'whether', 'because', 'since', 'although', 'though', 'if', 'which', 'what', 'that', 'who', 'when', 'where', 'was', 'were', 'has', 'had', 'been', 'is', 'are', 'got', 'did', 'made', 'and', 'or', 'to', "haven't", "hasn't", "hadn't", "isn't", "aren't", "wasn't", "weren't"]);
+const PASSIVE_SUBJECT_PRONOUNS = new Set(['i', 'we', 'he', 'she', 'they']);
+const PASSIVE_OBJ_PRONOUNS = new Set(['it', 'this', 'that', 'them', 'these', 'those']);
+const PASSIVE_DET = new Set(['the', 'a', 'an', 'this', 'that', 'these', 'those', 'my', 'our', 'your', 'its', 'their', 'his', 'her', 'all', 'every', 'each']);
+const PASSIVE_PREP = new Set(['before', 'after', 'to', 'for', 'on', 'in', 'at', 'by', 'with', 'from', 'into', 'onto', 'out', 'off', 'up', 'down']);
+const PASSIVE_ADVERBS = new Set(['also', 'already', 'just', 'never', 'really', 'definitely', 'still', 'actually', 'probably', 'quickly', 'soon', 'now', 'only', 'even', 'always', 'often']);
+const PASSIVE_CAUSATIVE_GOV = new Set(['get', 'have', 'need', 'want']);
+const PASSIVE_TO_BE_GOV = new Set(['need', 'want']);
+const MODAL_BE_GOV = new Set(['can', 'could', 'would', 'should']);
+const COORD_ASK_CUE = new RegExp(
+  String.raw`\b(?:please|pls|plz|let's|lets|can you|could you|would you|will you|can we|could we|should we|help (?:me|us)|go ahead|time to)\b`
+  + String.raw`|^(?:(?:ok(?:ay)?|now|then|so|and|also|hey|hi|first|next|help (?:me|us)),? )*(?:do|run|give|start|begin|perform|get|kick off|request)\b(?!n't| not\b)`
+  + String.raw`|^(?:can|could|would)\s+(?:(?!not\b|never\b)\S+\s+){1,5}be\s+[a-z]{3,}ed\b`);
+const NEGATION_BEFORE_PHRASE = new Set(["don't", "didn't", 'never', 'not', 'cannot', "can't", "won't", "wouldn't", "shouldn't"]);
+const PAST_INF_BEFORE_PHRASE = new Set(['had', 'used', 'needed', 'wanted', 'tried', 'managed', 'decided']);
+const DECLARATIVE_BEFORE_LEAD = new Set(['i', 'we', 'they', 'he', 'she', 'it', 'this', 'that', 'these', 'those', 'which', 'who', 'will', 'would', 'should', 'could', 'might', 'may', 'must']);
+const SUBORDINATE_BREAK = /[\s:,]+(?:why|how|whether|because|since|although|though|now\s+that)\b|\b(?:explain(?:ing|ed)?|not(?:e|ed|ing)|remember(?:ed|ing)?|mention(?:ed|ing)?|summariz(?:e|ed|ing)|understand(?:ing)?|know(?:ing)?|knew|hear(?:d|ing)?|notic(?:e|ed|ing)|saw|found|say(?:s|ing)?|said|stat(?:e|ed|ing)|report(?:s|ed|ing)?)\s+that\b/i;
+const ADJACENT_PLEASE = /^(?:please|pls|plz)[.!?]*$/i;
+const PAST_NARRATIVE_FRAME = /\b(?:had|used|needed|wanted|tried|managed|decided)\s+to\b/i;
 
 /** Like holdsWords, anchored at index 0 of said; returns the token index right after the match, or -1. */
 function holdsWordsAtStart(said: string[], phrase: string): number {
@@ -993,6 +1043,137 @@ function holdsWordsAtStart(said: string[], phrase: string): number {
   return j;
 }
 
+/** True when an -ed verb at verbIdx is a live passive causative request ("get my code reviewed", "can it be deployed"), not past tense. */
+function isPassiveCausative(rawWords: string[], toks: string[], verbIdx: number, verbStem: string, wantSet: Set<string>): boolean {
+  if (verbIdx === 0) return false;
+  const prev = rawWords[verbIdx - 1];
+  if (PAST_OR_STATE_AUX.has(prev)) return false;
+  const needToBe = prev === 'be' && verbIdx >= 2 && rawWords[verbIdx - 2] === 'to';
+  const needModalBe = prev === 'be' && !needToBe;
+  const isGetPassive = prev === 'get' || prev === 'gets';
+  const objEnd = needToBe ? verbIdx - 2 : (needModalBe || isGetPassive) ? verbIdx - 1 : verbIdx;
+  if (objEnd < 2) return false;
+  if ((needModalBe || needToBe) && (rawWords[objEnd - 1] === 'not' || rawWords[objEnd - 1] === 'never')) return false;
+  for (let k = objEnd - 1; k >= 0; k--) {
+    const w = rawWords[k];
+    if (PASSIVE_SCAN_STOP.has(w)) return false;
+    const isWouldLike = (!needModalBe && !isGetPassive)
+      && w === 'like' && k > 0 && (rawWords[k - 1] === 'would' || rawWords[k - 1].endsWith("'d"));
+    const isMakeSure = isGetPassive && ((w === 'sure' && k > 0 && rawWords[k - 1] === 'make') || w === 'ensure');
+    const isGov = isGetPassive ? isMakeSure
+      : needToBe ? (PASSIVE_TO_BE_GOV.has(w) || isWouldLike)
+      : needModalBe ? MODAL_BE_GOV.has(w)
+      : (PASSIVE_CAUSATIVE_GOV.has(w) || isWouldLike);
+    if (!isGov) continue;
+    const spanLen = objEnd - k - 1;
+    if (spanLen < 1 || spanLen > 5) return false;
+    let hasWantObj = false;
+    let hasPronObj = false;
+    let hasDetNounObj = false;
+    const startsWithDet = PASSIVE_DET.has(rawWords[k + 1]);
+    for (let m = k + 1; m < objEnd; m++) {
+      const mw = rawWords[m];
+      if (PASSIVE_SUBJECT_PRONOUNS.has(mw)) return false;
+      if (toks[m] !== verbStem && wantSet.has(toks[m])) hasWantObj = true;
+      else if (PASSIVE_OBJ_PRONOUNS.has(mw)) hasPronObj = true;
+      else if (startsWithDet && m > k + 1 && !STOPWORDS.has(mw) && !PASSIVE_DET.has(mw) && !mw.endsWith('ly') && !PASSIVE_ADVERBS.has(mw)) hasDetNounObj = true;
+    }
+    if (!hasWantObj && !hasPronObj && !hasDetNounObj) return false;
+    if (!hasWantObj && verbIdx + 1 < rawWords.length
+      && toks[verbIdx + 1] !== verbStem && wantSet.has(toks[verbIdx + 1])
+      && !PASSIVE_PREP.has(rawWords[verbIdx + 1])) return false;
+    const negCheckIdx = (isWouldLike || (isMakeSure && w === 'sure')) ? k - 1 : k;
+    if (negCheckIdx > 0 && NEGATION_BEFORE_PHRASE.has(rawWords[negCheckIdx - 1])) return false;
+    for (let m = k + 1; m < verbIdx; m++) {
+      if (NEGATION_BEFORE_PHRASE.has(rawWords[m])) return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+/** True when a single clause or segment holds a trigger match that does not rely on past-tense verb forms (#4990). */
+function holdsLiveTriggerMatch(text: string, trigger: string, want: string[], lead: string[], threshold: number): boolean {
+  const rawWords = words(text);
+  if (!rawWords.length) return false;
+  const toks = rawWords.map(w => concept(stem(w)));
+  const tw = words(trigger);
+  const firstTrigger = tw[0] ?? '';
+  const stopwordLed = STOPWORDS.has(firstTrigger);
+  if (want.length <= 1) {
+    for (let p = 0; p <= toks.length - lead.length; p++) {
+      if (lead.every((w, k) => toks[p + k] === w)
+        && tw.every((w, k) => !isPastEd(rawWords[p + k], w))
+        && (!stopwordLed || rawWords[p] === firstTrigger)) return true;
+    }
+    return false;
+  }
+  const wantSet = new Set(want);
+  const isNoun = nounPhrase(trigger);
+  const leadVerbStem = !stopwordLed && !isNoun && firstTrigger ? concept(stem(firstTrigger)) : '';
+  const baseForToken = new Map<string, string>();
+  for (const w of tw) {
+    if (!STOPWORDS.has(w)) baseForToken.set(concept(stem(w)), w);
+  }
+  const pastOfLead = stopwordLed ? STOPWORD_PAST[firstTrigger] : undefined;
+  for (let i = 0; i < toks.length; i++) {
+    if (!wantSet.has(toks[i])) continue;
+    if (stopwordLed) {
+      let governedByPast = false;
+      for (let k = Math.max(0, i - 3); k < i; k++) {
+        const w = rawWords[k];
+        if (w === firstTrigger || (firstTrigger === 'make' && w === 'get')) { governedByPast = false; continue; }
+        if (w === pastOfLead || (firstTrigger === 'make' && w === 'got')) governedByPast = true;
+      }
+      if (governedByPast) continue;
+    }
+    const end = Math.min(toks.length, i + EVERYDAY_SPAN);
+    const liveShared: string[] = [];
+    for (const tok of want) {
+      const base = baseForToken.get(tok) ?? tok;
+      let hasLive = false;
+      for (let j = i; j < end; j++) {
+        if (toks[j] !== tok) continue;
+        if (!isPastEd(rawWords[j], base)
+          || (!stopwordLed && (isNoun || tok === leadVerbStem) && isPassiveCausative(rawWords, toks, j, tok, wantSet))) {
+          hasLive = true;
+          break;
+        }
+      }
+      if (hasLive) liveShared.push(tok);
+    }
+    if (!liveShared.length) continue;
+    if (liveShared.length < want.length && !liveShared.some(w => w !== 'bug' && SPECIFIC_WORD.test(w))) continue;
+    if (Math.round((liveShared.length / want.length) * 100) / 100 >= threshold) return true;
+  }
+  return false;
+}
+
+/** True when a clause holds a trigger's literal base-form phrase outside negation, past narrative, or declarative subject framing. */
+function hasLiteralBasePhrase(window: string, trigger: string): boolean {
+  const tw = words(trigger);
+  const lead = tokens(trigger);
+  if (!tw.length) return false;
+  return window.split(CLAUSE_BREAK).some(raw => {
+    const clause = lowered(raw).trim();
+    if (!clause) return false;
+    return clause.split(/,\s+/).some(seg => {
+      const main = seg.split(SUBORDINATE_BREAK)[0]?.trim() ?? '';
+      if (!main) return false;
+      const rawWords = words(main);
+      const toks = rawWords.map(w => concept(stem(w)));
+      for (let p = 0; p <= toks.length - lead.length; p++) {
+        if (!lead.every((w, k) => toks[p + k] === w)) continue;
+        if (rawWords[p] !== tw[0] || !tw.every((w, k) => !isPastEd(rawWords[p + k], w))) continue;
+        if (p > 0 && (NEGATION_BEFORE_PHRASE.has(rawWords[p - 1]) || DECLARATIVE_BEFORE_LEAD.has(rawWords[p - 1]))) continue;
+        if (p >= 2 && rawWords[p - 1] === 'to' && PAST_INF_BEFORE_PHRASE.has(rawWords[p - 2])) continue;
+        return true;
+      }
+      return false;
+    });
+  });
+}
+
 function holdsTriggerMatch(text: string, want: string[], lead: string[], threshold: number): boolean {
   const sentSeq = ` ${tokens(text).join(' ')} `;
   if (sentSeq.includes(` ${lead.join(' ')} `)) return true;
@@ -1004,14 +1185,29 @@ function holdsTriggerMatch(text: string, want: string[], lead: string[], thresho
 }
 
 function startsWithCommand(clause: string, trigger: string, lead: string[]): boolean {
-  const said = words(clause.trim().replace(LEAD_IN, ''));
+  const trimmed = clause.trim().replace(LEAD_IN, '');
+  const said = words(trimmed);
   const head = said[0];
   if (!head) return false;
   if (!nounPhrase(trigger)) {
     const firstTrigger = words(trigger)[0];
+    const assigned = /^(?:you're|you\s+are)\s+(?:(?:now|currently)\s+)?([a-z]+ing)\b/i.exec(trimmed);
+    if (assigned && firstTrigger && !STOPWORDS.has(firstTrigger)
+      && concept(stem(assigned[1])) === concept(stem(firstTrigger))) return true;
     if (head !== firstTrigger && /(?:ing|ed|s)$/.test(head) && !/ss$/.test(head)) return false;
-    return lead.every((w, k) => said[k] !== undefined && concept(stem(said[k])) === w)
-      || holdsWordsAtStart(said, trigger) > 0;
+    if (lead.every((w, k) => said[k] !== undefined && concept(stem(said[k])) === w)) return true;
+    if (holdsWordsAtStart(said, trigger) > 0) return true;
+    if (head === firstTrigger && STOPWORDS.has(firstTrigger)) {
+      const firstContent = contentTokens(trigger)[0];
+      if (!firstContent) return false;
+      let idx = 1;
+      while (idx < said.length && STOPWORDS.has(said[idx])) idx++;
+      for (let mods = 0; idx < said.length && mods <= 2; idx++, mods++) {
+        if (STOPWORDS.has(said[idx])) break;
+        if (concept(stem(said[idx])) === firstContent) return true;
+      }
+    }
+    return false;
   }
   return lead.every((w, k) => said[k] !== undefined && concept(stem(said[k])) === w)
     && (said.length === lead.length || OBJECT_WORDS.has(said[lead.length]));
@@ -1021,15 +1217,54 @@ function asksForWork(window: string, trigger: string, threshold = ROUTE_THRESHOL
   const want = contentTokens(trigger);
   const wantSet = new Set(want);
   const lead = tokens(trigger);
+  const stopwordLed = leadingStopword(trigger);
+  const isBareShorthand = (seg: string) => {
+    if (stopwordLed) return false;
+    const rw = words(seg);
+    return rw.length > 0 && rw.every(w => wantSet.has(concept(stem(w))) || THANKS.has(w));
+  };
+  const isNounTrigger = nounPhrase(trigger);
+  const checkCoordinated = (text: string, inSubordinate: boolean): boolean => {
+    if (PAST_NARRATIVE_FRAME.test(text)) return false;
+    return text.split(/\s+and\s+/).slice(1).some(part =>
+      holdsLiveTriggerMatch(part, trigger, want, lead, threshold)
+      && (inSubordinate
+        ? (COORD_ASK_CUE.test(part) || (!isNounTrigger && startsWithCommand(part, trigger, lead)))
+        : (ASK_CUE.test(part) || startsWithCommand(part, trigger, lead))));
+  };
+  const asksInSegment = (seg: string, adjacentPlease: boolean): boolean => {
+    const subParts = seg.split(SUBORDINATE_BREAK).map(s => s.trim());
+    if (subParts.length > 1) {
+      const mainPart = subParts[0];
+      if (mainPart && holdsLiveTriggerMatch(mainPart, trigger, want, lead, threshold)) {
+        if (isBareShorthand(mainPart)) return true;
+        if (ASK_CUE.test(mainPart) || adjacentPlease) return true;
+        if (startsWithCommand(mainPart, trigger, lead)) return true;
+        return checkCoordinated(mainPart, false);
+      }
+      return subParts.slice(1).some(p => !!p && checkCoordinated(p, true));
+    }
+    if (isBareShorthand(seg)) return true;
+    if (ASK_CUE.test(seg) || adjacentPlease) return true;
+    if (startsWithCommand(seg, trigger, lead)) return true;
+    return checkCoordinated(seg, false);
+  };
   return window.split(CLAUSE_BREAK).some(raw => {
     const clause = lowered(raw).trim();
-    if (!clause || !holdsTriggerMatch(clause, want, lead, threshold)) return false;
-    const content = contentTokens(clause);
-    if (content.every(w => wantSet.has(w) || THANKS.has(w))) return true;
-    if (ASK_CUE.test(clause)) return true;
-    if (startsWithCommand(clause, trigger, lead)) return true;
-    return clause.split(/,\s+/).slice(1).some(sub =>
-      holdsTriggerMatch(sub, want, lead, threshold) && startsWithCommand(sub, trigger, lead));
+    if (!clause || !holdsLiveTriggerMatch(clause, trigger, want, lead, threshold)) return false;
+    const segs = clause.split(/,\s+/).map(s => s.trim()).filter(Boolean);
+    if (segs.length > 1) {
+      let anySegMatched = false;
+      for (let i = 0; i < segs.length; i++) {
+        if (!holdsLiveTriggerMatch(segs[i], trigger, want, lead, threshold)) continue;
+        anySegMatched = true;
+        const adjPlease = (i > 0 && ADJACENT_PLEASE.test(segs[i - 1]))
+          || (i + 1 < segs.length && ADJACENT_PLEASE.test(segs[i + 1]));
+        if (asksInSegment(segs[i], adjPlease)) return true;
+      }
+      if (anySegMatched) return false;
+    }
+    return asksInSegment(clause, false);
   });
 }
 
@@ -1060,7 +1295,8 @@ export function routePrompt(prompt: string, skills: InstalledSkill[], threshold 
   const findsOnly = (c: RouteCandidate) => !asks() && defect && c.gstack && ['review', 'qa'].includes(baseName(c.skill));
   const reported = bugReport(parts.request);
   const longPrompt = parts.prose.length > PROMPT_HEAD_CHARS;
-  const clauses = window.split(CLAUSE_BREAK).map(tokens).filter(s => s.length > 0);
+  const rawClauses = window.split(CLAUSE_BREAK).map(raw => lowered(raw).trim()).filter(Boolean);
+  const clauses = rawClauses.map(tokens).filter(s => s.length > 0);
   const sentenceSeq = ` ${window.split(SENTENCE_BREAK).map(tokens).filter(s => s.length > 0).map(s => s.join(' ')).join(' \0 ')} `;
   const promptSet = new Set(contentTokens(window));
   const isBugMatch = (trigger: string) => reported && contentTokens(trigger).includes('bug') && promptSet.has('bug');
@@ -1070,13 +1306,36 @@ export function routePrompt(prompt: string, skills: InstalledSkill[], threshold 
     if (sentenceSeq.includes(` ${tokens(trigger).join(' ')} `)) return false;
     return !bestWindowMatch(clauses, content, EVERYDAY_SPAN).ordered;
   };
+  const missingLeadingStopword = (trigger: string) =>
+    !isBugMatch(trigger) && leadingStopword(trigger) && !hasLiteralBasePhrase(window, trigger);
+  const hasPastTenseOnlyMatch = (trigger: string) => {
+    if (isBugMatch(trigger)) return false;
+    const want = contentTokens(trigger);
+    const lead = tokens(trigger);
+    return !rawClauses.some(c => holdsLiveTriggerMatch(c, trigger, want, lead, threshold));
+  };
+  const hasInflectedOnlyVerb = (trigger: string) => {
+    if (nounPhrase(trigger) || isBugMatch(trigger) || leadingStopword(trigger)) return false;
+    const first = words(trigger)[0];
+    if (!first) return false;
+    const verbStem = concept(stem(first));
+    const want = contentTokens(trigger);
+    if (!want.includes(verbStem)) return false;
+    const lead = tokens(trigger);
+    const matching = rawClauses.filter(c => holdsTriggerMatch(c, want, lead, threshold));
+    if (!matching.length) return false;
+    return matching.every(c => !words(c).some(w => concept(stem(w)) === verbStem && !isInflectedVerb(w, first)));
+  };
   const mentionOnly = (trigger: string) =>
-    (nounPhrase(trigger) || outOfOrder(trigger) || (longPrompt && !isBugMatch(trigger)))
+    (nounPhrase(trigger) || outOfOrder(trigger) || (longPrompt && !isBugMatch(trigger))
+      || missingLeadingStopword(trigger) || hasPastTenseOnlyMatch(trigger) || hasInflectedOnlyVerb(trigger))
     && !asksForWork(window, trigger, threshold);
-  const mentioned = candidates.filter(c => c.score >= threshold && !findsOnly(c) && mentionOnly(c.trigger));
+  const nonTestTwin = (c: RouteCandidate) =>
+    c.gstack && baseName(c.skill) === 'digital-twin' && !/\b(?:tests?|testing|e2e|end[- ]to[- ]end|twins?|fakes?|verify|verifying)\b/i.test(window);
+  const mentioned = candidates.filter(c => c.score >= threshold && !findsOnly(c) && !nonTestTwin(c) && mentionOnly(c.trigger));
   const rescored = (s: InstalledSkill) => mentioned.some(c => c.skill === s.name && c.file === s.file) ? { ...s, triggers: s.triggers.filter(t => !mentionOnly(t)) } : s;
   const asked = mentioned.length ? scoreRequest(parts, routed.map(rescored)) : candidates;
-  const routes = asked.filter((c, i) => c.score >= threshold && !findsOnly(c) && asked.findIndex(o => o.skill === c.skill) === i)
+  const routes = asked.filter((c, i) => c.score >= threshold && !findsOnly(c) && !nonTestTwin(c) && asked.findIndex(o => o.skill === c.skill) === i)
     .slice(0, MAX_ROUTES);
   if (routes.length) return { route: routes[0], routes, candidates };
   return { route: null, reason: mentioned.length ? 'mention' : 'below-threshold', candidates };

@@ -53,7 +53,7 @@ export function Menu({
         aria-controls={id}
         onClick={() => setOpen((o) => !o)}
         className={cx(
-          "inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-line bg-raised px-2.5 text-xs font-semibold hover:border-muted",
+          "inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-line bg-raised px-1.5 text-xs font-semibold hover:border-muted sm:px-2.5",
           buttonClassName,
         )}
       >

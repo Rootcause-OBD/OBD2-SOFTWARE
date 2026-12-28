@@ -247,6 +247,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   );
 
   const signOut = useCallback(() => {
+    const current = token;
     let sso = false;
     try {
       sso = window.localStorage.getItem(SSO_FLAG) === "1";
@@ -255,13 +256,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       /* private mode */
     }
     clear();
+    // Best-effort server revoke so stolen copies of this JWT stop working.
+    if (current) {
+      void api("/api/v1/auth/logout", { method: "POST", token: current }).catch(() => undefined);
+    }
     if (sso) {
       // Without this the provider's own session would sign the next person straight back in.
       void loadAuthConfig().then((c) => {
         if (c.oidc.logout_url) window.location.assign(c.oidc.logout_url);
       });
     }
-  }, [clear]);
+  }, [clear, token]);
 
   const refresh = useCallback(async () => {
     if (token) await load(token);

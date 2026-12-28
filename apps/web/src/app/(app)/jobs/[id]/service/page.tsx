@@ -163,7 +163,6 @@ export default function ServicePage() {
     setPhase({ kind: "exiting", fn });
     const exit = await exitSession(fn);
     void record([{
-      seq: Date.now() * 10,
       at: new Date().toISOString(),
       ecu: `${p.module} ${hexId(p.tx_id)}`,
       service: "UDS 0x10",

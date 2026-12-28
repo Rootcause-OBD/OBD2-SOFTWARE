@@ -21,7 +21,7 @@ import type { Page, Frame, Locator } from 'playwright';
 import type { TabSession, RefEntry } from './tab-session';
 import * as Diff from 'diff';
 import { TEMP_DIR, isPathWithin } from './platform';
-import { escapeEnvelopeSentinels } from './content-security';
+import { escapeEnvelopeSentinels, wrapUntrustedPageContent } from './content-security';
 import { stripLoneSurrogates } from './sanitize';
 import { guardScreenshotPath } from './screenshot-size-guard';
 import { reassertDevice } from './device-emulation';
@@ -37,7 +37,7 @@ const INTERACTIVE_ROLES = new Set([
   'treeitem',
 ]);
 
-interface ParsedNode {
+export interface ParsedNode {
   indent: number;
   role: string;
   name: string | null;
@@ -70,6 +70,143 @@ export function parseSnapshotArgs(args: string[]): SnapshotOptions {
   return opts;
 }
 
+function unwrapYamlQuotedKey(str: string): { key: string; rest: string } | null {
+  const quote = str[0];
+  if (quote === "'") {
+    let key = '';
+    for (let i = 1; i < str.length; i++) {
+      if (str[i] === "'") {
+        if (str[i + 1] === "'") {
+          key += "'";
+          i++;
+          continue;
+        }
+        return { key, rest: str.slice(i + 1) };
+      }
+      key += str[i];
+    }
+    return null;
+  }
+
+  if (quote === '"') {
+    let key = '';
+    for (let i = 1; i < str.length; i++) {
+      const ch = str[i];
+      if (ch === '\\') {
+        if (i + 1 >= str.length) return null;
+        const next = str[++i];
+        switch (next) {
+          case '"': key += '"'; break;
+          case '\\': key += '\\'; break;
+          case '/': key += '/'; break;
+          case ' ': key += ' '; break;
+          case 'a': key += '\x07'; break;
+          case 'b': key += '\b'; break;
+          case 'e': key += '\x1b'; break;
+          case 'f': key += '\f'; break;
+          case 'n': key += '\n'; break;
+          case 'r': key += '\r'; break;
+          case 't': key += '\t'; break;
+          case 'v': key += '\v'; break;
+          case '0': key += '\0'; break;
+          case 'x': {
+            const hex = str.slice(i + 1, i + 3);
+            if (!/^[0-9a-fA-F]{2}$/.test(hex)) return null;
+            key += String.fromCharCode(parseInt(hex, 16));
+            i += 2;
+            break;
+          }
+          case 'u': {
+            const hex = str.slice(i + 1, i + 5);
+            if (!/^[0-9a-fA-F]{4}$/.test(hex)) return null;
+            key += String.fromCharCode(parseInt(hex, 16));
+            i += 4;
+            break;
+          }
+          case 'U': {
+            const hex = str.slice(i + 1, i + 9);
+            if (!/^[0-9a-fA-F]{8}$/.test(hex)) return null;
+            const cp = parseInt(hex, 16);
+            if (cp > 0x10ffff) return null;
+            key += String.fromCodePoint(cp);
+            i += 8;
+            break;
+          }
+          default:
+            return null;
+        }
+        continue;
+      }
+      if (ch === '"') {
+        return { key, rest: str.slice(i + 1) };
+      }
+      key += ch;
+    }
+    return null;
+  }
+
+  return null;
+}
+
+function parseAriaKey(
+  input: string,
+  allowTrailingColon: boolean,
+): { role: string; name: string | null; props: string; children: string } | null {
+  const roleMatch = input.match(/^(\w+)/);
+  if (!roleMatch) return null;
+  const role = roleMatch[1];
+  let pos = role.length;
+
+  let name: string | null = null;
+  const nameWsMatch = input.slice(pos).match(/^(\s+)"/);
+  if (nameWsMatch) {
+    const startQuote = pos + nameWsMatch[1].length;
+    let endQuote = -1;
+    for (let i = startQuote + 1; i < input.length; i++) {
+      if (input[i] === '\\') {
+        i++;
+        continue;
+      }
+      if (input[i] === '"') {
+        endQuote = i;
+        break;
+      }
+    }
+    if (endQuote === -1) return null;
+    const rawJsonString = input.slice(startQuote, endQuote + 1);
+    const jsonSafe = rawJsonString.replace(
+      /[\x00-\x1f]/g,
+      (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`,
+    );
+    try {
+      name = JSON.parse(jsonSafe);
+    } catch {
+      name = input.slice(startQuote + 1, endQuote);
+    }
+    pos = endQuote + 1;
+  }
+
+  let props = '';
+  const propsMatch = input.slice(pos).match(/^\s+(\[[^\]]+\](?:\s+\[[^\]]+\])*)/);
+  if (propsMatch) {
+    props = propsMatch[1];
+    pos += propsMatch[0].length;
+  }
+
+  const tail = input.slice(pos);
+  if (allowTrailingColon) {
+    if (/^\s*$/.test(tail)) {
+      return { role, name, props, children: '' };
+    }
+    const colonMatch = tail.match(/^\s*:\s*(.*)$/);
+    if (!colonMatch) return null;
+    return { role, name, props, children: colonMatch[1].trim() };
+  }
+
+  if (!/^\s*$/.test(tail)) return null;
+  return { role, name, props, children: '' };
+}
+
 /**
  * Parse one line of ariaSnapshot output.
  *
@@ -77,25 +214,115 @@ export function parseSnapshotArgs(args: string[]): SnapshotOptions {
  *   - heading "Test" [level=1]
  *   - link "Link A":
  *     - /url: /a
- *   - textbox "Name"
+ *   - 'textbox "Which colour: dark OR light?"'
+ *   - 'link "Step 1: start"':
  *   - paragraph: Some text
  *   - combobox "Role":
  */
-function parseLine(line: string): ParsedNode | null {
-  // Match: (indent)(- )(role)( "name")?( [props])?(: inline)?
-  const match = line.match(/^(\s*)-\s+(\w+)(?:\s+"([^"]*)")?(?:\s+(\[.*?\]))?\s*(?::\s*(.*))?$/);
-  if (!match) {
-    // Skip metadata lines like "- /url: /a"
-    return null;
+export function parseLine(line: string): ParsedNode | null {
+  const cleanLine = line.endsWith('\r') ? line.slice(0, -1) : line;
+  const prefixMatch = cleanLine.match(/^(\s*)-\s+(.*)$/);
+  if (!prefixMatch) return null;
+
+  const indent = prefixMatch[1].length;
+  const rest = prefixMatch[2];
+
+  if (rest[0] === "'" || rest[0] === '"') {
+    const unwrapped = unwrapYamlQuotedKey(rest);
+    if (!unwrapped) return null;
+
+    let children = '';
+    if (!/^\s*$/.test(unwrapped.rest)) {
+      const colonMatch = unwrapped.rest.match(/^\s*:\s*(.*)$/);
+      if (!colonMatch) return null;
+      children = colonMatch[1].trim();
+    }
+
+    const parsed = parseAriaKey(unwrapped.key, false);
+    if (!parsed) return null;
+
+    return {
+      indent,
+      role: parsed.role,
+      name: parsed.name,
+      props: parsed.props,
+      children,
+      rawLine: line,
+    };
   }
+
+  const parsed = parseAriaKey(rest, true);
+  if (!parsed) return null;
+
   return {
-    indent: match[1].length,
-    role: match[2],
-    name: match[3] ?? null,
-    props: match[4] || '',
-    children: match[5]?.trim() || '',
+    indent,
+    role: parsed.role,
+    name: parsed.name,
+    props: parsed.props,
+    children: parsed.children,
     rawLine: line,
   };
+}
+
+export interface SnapshotViewDescriptor {
+  interactive: boolean;
+  compact: boolean;
+  depth: number | null;
+  selector: string | null;
+  cursorInteractive: boolean;
+  frame: string;
+}
+
+const frameViewKeys = new WeakMap<object, string>();
+let nextFrameViewId = 1;
+
+function resolveFrameViewKey(session: TabSession): string {
+  const frame = session.getFrame();
+  if (!frame) return 'main';
+  const cached = frameViewKeys.get(frame);
+  if (cached) return cached;
+  const id = nextFrameViewId++;
+  const rawName = typeof frame.name === 'function' ? frame.name() : '';
+  const name = rawName.replace(/[\x00-\x1f\x7f]/g, '').slice(0, 64);
+  const key = name ? `frame:${name}#${id}` : `frame:#${id}`;
+  frameViewKeys.set(frame, key);
+  return key;
+}
+
+export function buildSnapshotViewKey(opts: SnapshotOptions, frameKey = 'main'): string {
+  const interactive = Boolean(opts.interactive);
+  const compact = Boolean(opts.compact);
+  // -i auto-enables cursor scan (-C), so -i and -i -C share one view key
+  const cursorInteractive = Boolean(opts.cursorInteractive || opts.interactive);
+  const desc: SnapshotViewDescriptor = {
+    interactive,
+    compact,
+    depth: opts.depth ?? null,
+    selector: opts.selector ?? null,
+    cursorInteractive,
+    frame: frameKey,
+  };
+  return JSON.stringify(desc);
+}
+
+export function formatSnapshotView(viewKey: string): string {
+  try {
+    const desc = JSON.parse(viewKey) as Partial<SnapshotViewDescriptor>;
+    const flags: string[] = [];
+    if (desc.interactive) flags.push('-i');
+    if (desc.compact) flags.push('-c');
+    if (desc.depth !== null && desc.depth !== undefined) flags.push(`-d ${desc.depth}`);
+    if (desc.selector !== null && desc.selector !== undefined) flags.push(`-s ${JSON.stringify(desc.selector)}`);
+    if (desc.cursorInteractive && !desc.interactive) flags.push('-C');
+    const base = flags.length > 0 ? `snapshot ${flags.join(' ')}` : 'snapshot (full)';
+    if (desc.frame && desc.frame !== 'main') {
+      const safeFrame = desc.frame.replace(/[\x00-\x1f\x7f]/g, '');
+      return `${base} [${safeFrame}]`;
+    }
+    return base;
+  } catch {
+    return viewKey || 'unknown view';
+  }
 }
 
 /**
@@ -111,6 +338,8 @@ export async function handleSnapshot(
   // Frame-aware target for accessibility tree
   const target = session.getActiveFrameOrPage();
   const inFrame = session.getFrame() !== null;
+  const frameKey = resolveFrameViewKey(session);
+  const viewKey = buildSnapshotViewKey(opts, frameKey);
 
   // Get accessibility tree via ariaSnapshot
   let rootLocator: Locator;
@@ -123,15 +352,14 @@ export async function handleSnapshot(
   }
 
   const ariaText = await rootLocator.ariaSnapshot();
-  if (!ariaText || ariaText.trim().length === 0) {
-    session.setRefMap(new Map());
-    return '(no accessible elements found)';
-  }
-
-  // Parse the ariaSnapshot output
-  const lines = ariaText.split('\n');
   const refMap = new Map<string, RefEntry>();
   const output: string[] = [];
+  const hasAriaText = Boolean(ariaText && ariaText.trim().length > 0);
+  let emptyLabel: string | null = null;
+
+  if (hasAriaText) {
+  // Parse the ariaSnapshot output
+  const lines = ariaText.split('\n');
   let refCounter = 1;
 
   // Track role+name occurrences for nth() disambiguation
@@ -204,6 +432,7 @@ export async function handleSnapshot(
 
     output.push(outputLine);
   }
+  }
 
   // ─── Cursor-interactive scan (-C, or auto with -i) ────────
   // Auto-enable cursor scan when interactive mode is on — agents asking for
@@ -213,13 +442,20 @@ export async function handleSnapshot(
   }
   if (opts.cursorInteractive) {
     try {
-      const cursorElements = await target.evaluate(() => {
+      const scanCursor = (roots: Element[]) => {
         const STANDARD_INTERACTIVE = new Set([
           'A', 'BUTTON', 'INPUT', 'SELECT', 'TEXTAREA', 'SUMMARY', 'DETAILS',
         ]);
 
         const results: Array<{ selector: string; text: string; reason: string }> = [];
-        const allElements = document.querySelectorAll('*');
+        const seen = new Set<Element>();
+        const allElements: Element[] = [];
+        for (const root of roots) {
+          if (!seen.has(root)) { seen.add(root); allElements.push(root); }
+          for (const child of root.querySelectorAll('*')) {
+            if (!seen.has(child)) { seen.add(child); allElements.push(child); }
+          }
+        }
 
         for (const el of allElements) {
           // Skip standard interactive elements (already in ARIA tree)
@@ -230,7 +466,8 @@ export async function handleSnapshot(
           const style = getComputedStyle(el);
           const hasCursorPointer = style.cursor === 'pointer';
           const hasOnclick = el.hasAttribute('onclick');
-          const hasTabindex = el.hasAttribute('tabindex') && parseInt(el.getAttribute('tabindex')!, 10) >= 0;
+          const parsedTabindex = el.hasAttribute('tabindex') ? parseInt(el.getAttribute('tabindex')!, 10) : NaN;
+          const hasTabindex = !Number.isNaN(parsedTabindex) && parsedTabindex >= 0;
           const hasRole = el.hasAttribute('role');
 
           // Check if element is inside a floating container (portal/popover/dropdown)
@@ -283,14 +520,19 @@ export async function handleSnapshot(
           if (isInFloating) reasons.push('popover-child');
           if (hasCursorPointer) reasons.push('cursor:pointer');
           if (hasOnclick) reasons.push('onclick');
-          if (hasTabindex) reasons.push(`tabindex=${el.getAttribute('tabindex')}`);
-          if (hasRole) reasons.push(`role=${el.getAttribute('role')}`);
+          if (hasTabindex) reasons.push(`tabindex=${parsedTabindex}`);
+          if (hasRole) {
+            const safeAttrRole = (el.getAttribute('role') || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32);
+            if (safeAttrRole) reasons.push(`role=${safeAttrRole}`);
+          }
 
           results.push({ selector, text, reason: reasons.join(', ') });
         }
         return results;
-      });
-
+      };
+      const cursorElements = typeof (rootLocator as any).evaluateAll === 'function'
+        ? await rootLocator.evaluateAll(scanCursor)
+        : await target.evaluate((_scopeSel: string | null) => [] as Array<{ selector: string; text: string; reason: string }>, opts.selector ?? null);
       if (cursorElements.length > 0) {
         output.push('');
         output.push('── cursor-interactive (not in ARIA tree) ──');
@@ -310,14 +552,15 @@ export async function handleSnapshot(
     }
   }
 
+  if (output.length === 0) {
+    emptyLabel = hasAriaText ? '(no interactive elements found)' : '(no accessible elements found)';
+  }
+
   // Store ref map on BrowserManager
   session.setRefMap(refMap);
 
-  if (output.length === 0) {
-    return '(no interactive elements found)';
-  }
-
   const snapshotText = output.join('\n');
+  const displayText = emptyLabel ?? snapshotText;
 
   // `-o` only means something to the two modes that PRODUCE an image. Passed
   // alone it used to be silently ignored: exit 0, no file, no explanation —
@@ -328,12 +571,12 @@ export async function handleSnapshot(
   const outputIgnoredWarning = (opts.outputPath && !opts.annotate && !opts.heatmap)
     ? `[warning] -o/--output was ignored: it names the output file for an annotated (-a/--annotate) or heatmap (-H/--heatmap) screenshot. For a plain screenshot use: browse screenshot ${opts.outputPath}`
     : '';
-  if (outputIgnoredWarning) {
+  if (outputIgnoredWarning && emptyLabel === null) {
     output.push(outputIgnoredWarning);
   }
 
   // ─── Annotated screenshot (-a) ────────────────────────────
-  if (opts.annotate) {
+  if (opts.annotate && emptyLabel === null) {
     const screenshotPath = opts.outputPath || `${TEMP_DIR}/browse-annotated.png`;
     // Validate output path — resolve symlinks to prevent symlink traversal attacks
     {
@@ -464,7 +707,7 @@ export async function handleSnapshot(
   }
 
   // ─── Heatmap mode (-H) ──────────────────────────────────────
-  if (opts.heatmap) {
+  if (opts.heatmap && emptyLabel === null) {
     const heatmapPath = opts.outputPath || `${TEMP_DIR}/browse-heatmap.png`;
     // Validate output path
     {
@@ -586,13 +829,29 @@ export async function handleSnapshot(
   // ─── Diff mode (-D) ───────────────────────────────────────
   if (opts.diff) {
     const lastSnapshot = session.getLastSnapshot();
-    if (!lastSnapshot) {
-      session.setLastSnapshot(snapshotText);
-      return snapshotText + '\n\n(no previous snapshot to diff against — this snapshot stored as baseline)'
-        + (outputIgnoredWarning ? '\n' + outputIgnoredWarning : '');
+    if (lastSnapshot === null) {
+      session.setLastSnapshot({ viewKey, text: snapshotText });
+      const baseline = stripLoneSurrogates(
+        displayText + '\n\n(no previous snapshot to diff against — this snapshot stored as baseline)'
+          + (outputIgnoredWarning ? '\n' + outputIgnoredWarning : ''),
+      );
+      return securityOpts?.splitForScoped ? wrapUntrustedPageContent(baseline, 'snapshot') : baseline;
     }
 
-    const changes = Diff.diffLines(lastSnapshot, snapshotText);
+    if (lastSnapshot.viewKey !== viewKey) {
+      const prevView = formatSnapshotView(lastSnapshot.viewKey);
+      const currView = formatSnapshotView(viewKey);
+      session.setLastSnapshot({ viewKey, text: snapshotText });
+      const mismatch = stripLoneSurrogates(
+        displayText
+          + `\n\n(snapshot view mismatch: previous baseline used ${prevView}, current used ${currView}`
+          + ' — cannot diff across different views; current snapshot stored as new baseline)'
+          + (outputIgnoredWarning ? '\n' + outputIgnoredWarning : ''),
+      );
+      return securityOpts?.splitForScoped ? wrapUntrustedPageContent(mismatch, 'snapshot') : mismatch;
+    }
+
+    const changes = Diff.diffLines(lastSnapshot.text, snapshotText);
     const diffOutput: string[] = ['--- previous snapshot', '+++ current snapshot', ''];
 
     for (const part of changes) {
@@ -603,13 +862,21 @@ export async function handleSnapshot(
       }
     }
 
-    session.setLastSnapshot(snapshotText);
-    return stripLoneSurrogates(diffOutput.join('\n')
+    session.setLastSnapshot({ viewKey, text: snapshotText });
+    const diffResult = stripLoneSurrogates(diffOutput.join('\n')
       + (outputIgnoredWarning ? '\n' + outputIgnoredWarning : ''));
+    return securityOpts?.splitForScoped ? wrapUntrustedPageContent(diffResult, 'snapshot') : diffResult;
   }
 
-  // Store for future diffs
-  session.setLastSnapshot(snapshotText);
+  // Store for future diffs (including empty "" baselines, distinct from null)
+  session.setLastSnapshot({ viewKey, text: snapshotText });
+
+  if (emptyLabel !== null) {
+    const emptyOut = stripLoneSurrogates(
+      emptyLabel + (outputIgnoredWarning ? '\n' + outputIgnoredWarning : ''),
+    );
+    return securityOpts?.splitForScoped ? wrapUntrustedPageContent(emptyOut, 'snapshot') : emptyOut;
+  }
 
   // Add frame context header when operating inside an iframe
   if (inFrame) {
@@ -627,11 +894,12 @@ export async function handleSnapshot(
       const refMatch = line.match(/^(\s*)@(e\d+|c\d+)\s+\[([^\]]+)\]\s*(.*)/);
       if (refMatch) {
         const [, indent, ref, role, rest] = refMatch;
-        // Truncate element name/content to 50 chars for trusted section
-        const nameMatch = rest.match(/^"(.+?)"/);
-        let truncName = nameMatch ? nameMatch[1] : rest.trim();
+        const entry = refMap.get(ref);
+        const safeRole = escapeEnvelopeSentinels((entry?.role || role).replace(/[\r\n]+/g, ' ').slice(0, 50));
+        let truncName = (entry?.name ? entry.name : rest.trim()).replace(/[\r\n]+/g, ' ');
         if (truncName.length > 50) truncName = truncName.slice(0, 47) + '...';
-        trustedRefs.push(`${indent}@${ref} [${role}] "${truncName}"`);
+        truncName = escapeEnvelopeSentinels(truncName);
+        trustedRefs.push(`${indent}@${ref} [${safeRole}] "${truncName}"`);
       }
       // All lines go to untrusted section (full content)
       untrustedLines.push(line);

@@ -4,8 +4,8 @@
 multi-agent wave kept paying remote gates to find (stale generated files, a
 scratch script at the repo root, a nightly-only test still asserting an old
 constant, a Windows-only change merged with its lane unrun, a `| tail`-hidden
-failure). Plan: `docs/designs/MULTI_AGENT_WAVE_2026_10_10.md` C4, C6, C8.
-Result codes: [docs/troubleshooting.md](troubleshooting.md#pre-gate-generated-file-registry-gstack-pregate-issue-links).
+failure). Plan: `docs/archive/MULTI_AGENT_WAVE_2026_10_10.md` C4, C6, C8.
+Result codes: [docs/troubleshooting.md](../crew/docs/troubleshooting.md#pre-gate-generated-file-registry-gstack-pregate-issue-links).
 
 Three bins, all over `lib/`:
 
@@ -31,7 +31,7 @@ when the base has none): a new `dependencies` glob with at least one test, or
 more tests on a glob the trusted policy already maps. A removed or shrunk glob,
 a new `[]` declaration, or any other key that differs (runner, guards, warn,
 allowlist, timeouts, the remote gate, ...) refuses the run with
-[`PREGATE_HEAD_POLICY_LOOSENS`](troubleshooting.md#pregate-head-policy-loosens).
+[`PREGATE_HEAD_POLICY_LOOSENS`](../crew/docs/troubleshooting.md#pregate-head-policy-loosens).
 A branch behind its base is measured from the copy at its merge base and runs
 the base tip's policy plus its additions. With no trusted policy at all, the
 head file is a bootstrap and runs as written. `.gstack/generated.json` is still
@@ -39,7 +39,7 @@ read from the branch under `--policy-from head`. So an allowlist entry or a
 `[]` declaration a branch adds counts only once it is on the base, and a lane it
 adds counts on the base policy only once it lands; `PREGATE_NO_LANE`'s fix line
 says so when the branch edits the file
-([troubleshooting](troubleshooting.md#pregate-no-lane-own-policy)).
+([troubleshooting](../crew/docs/troubleshooting.md#pregate-no-lane-own-policy)).
 <a id="accept-head-policy"></a>/gstack-ship's reruns on the final tree (`gstack-ship-release accept`, and `finish`
 when it reruns the whole pregate on the stamped tree) choose the policy themselves
 (GST-1595). When the branch's `pregate.json` differs from the copy it forked from
@@ -91,21 +91,22 @@ the byte-pinned `/gstack-ship` renders in `test/fixtures/golden/`).
 
 | Key | Meaning |
 |---|---|
-| `runner` | the local test command with `{files}` (gstack: `bun test --timeout=30000 {files}`, the 30 s per-test timeout CI uses); set, the local lane gives it only the selected files its tool runs, judged by extension (JS/TS files for `bun test`, `node --test`, `deno test`, vitest, jest, mocha, ava or playwright; `.py` files for pytest; each matched as a whole word, so `npx vitest run` counts and `tests/node/run.sh` does not; every file for any other command, such as a `node scripts/run-tests.js` dispatcher, or one naming both), and the lanes detail names each file it cannot run as not run and not counted as covered, so a `*_test.py` never reaches a local `bun test` (no Python lane runs beside a declared runner; the remote gate and `test_backend` commands still receive the whole selection, a declared test tree's tests included, since that exclusion is local-only); unset, it is detected (bun, vitest or jest for JS/TS files, pytest when python3 can import it (else `pytest` or `python3` is named missing), `node --test`, and `flutter test`/`dart test` per Dart package root, through fvm when that package or an ancestor pins it with `.fvmrc` or `.fvm/fvm_config.json` and fvm is on PATH; `cargo test -p <name>` per Rust crate, run from the root of the workspace the crate is a member of (Cargo's `members` globs, `exclude` and `package.workspace`), else the crate directory; a JS/TS test whose nearest package.json is a nested package declaring vitest or jest (a dependency or its `test` script) runs from that package, with package-relative paths, through the package manager its `packageManager` field or the nearest lockfile up to the repo root names: `pnpm exec`, `yarn`, `bun x`, else `npx`; a JS/TS test file that imports `@playwright/test` at the start of a line, or takes `test` from a repo module that takes `test` from it (Playwright's fixtures pattern, followed through named and `export *` re-exports and `index` modules up to 8 deep, never outside the repo; only the module `test` comes from), runs as `playwright test --reporter=list` from its nearest package through that same package manager, whatever the unit runner is, a type-only import (`import type …`, or one whose every specifier is `type X`) does not count, file arguments are passed as escaped regexes anchored to the path (Playwright reads them as regexes), and a run where every test fails and Playwright says its browser is not installed is `PREGATE_ENVIRONMENT` (a partial install, where some tests pass, stays the diff's failure); a `.js`, `.mjs` or `.cjs` test that loads `node:test` in a statement starting a line, and loads neither vitest nor `@jest/globals`, runs through `node --test` from the repo root even when the repo or its package declares vitest or jest (which find no suite in such a file), while a bun repo keeps `bun test` for it; every other test keeps the root detection, split by language when no one runner fits them all, so `.mjs` and `.py` root tests each get their own runner); nothing detected, a Dart SDK, cargo or package manager missing from PATH, a `.dart` file with no `pubspec.yaml` above it, a `.rs` file outside any crate, or one in a crate whose name Cargo would reject (anything but letters, digits, `_` and `-`), is `incomplete` (the runnable groups still run, so a real failure still fails) |
+| `runner` | the local test command with `{files}` (gstack: `bun test --timeout=30000 {files}`, the 30 s per-test timeout CI uses); set, the local lane gives it only the selected files its tool runs, judged by extension (JS/TS files for `bun test`, `node --test`, `deno test`, vitest, jest, mocha, ava or playwright; `.py` files for pytest; each matched as a whole word, so `npx vitest run` counts and `tests/node/run.sh` does not; every file for any other command, such as a `node scripts/run-tests.js` dispatcher, or one naming both), and the lanes detail names each file it cannot run as not run and not counted as covered, so a `*_test.py` never reaches a local `bun test` (no Python lane runs beside a declared runner; `gstack-checks` marks the `tests` check `INCOMPLETE` when the declared runner cannot run any selected file, and surfaces unsupported files in `NOT_COVERED` / `not_covered` alongside runnable files without claiming CI owns them; the remote gate and `test_backend` commands still receive the whole selection, a declared test tree's tests included, since that exclusion is local-only); unset, it is detected (bun, vitest or jest for JS/TS files, pytest when python3 can import it (else `pytest` or `python3` is named missing), `node --test`, and `flutter test`/`dart test` per Dart package root, through fvm when that package or an ancestor pins it with `.fvmrc` or `.fvm/fvm_config.json` and fvm is on PATH; `cargo test -p <name>` per Rust crate, run from the root of the workspace the crate is a member of (Cargo's `members` globs, `exclude` and `package.workspace`), else the crate directory; a JS/TS test whose nearest package.json is a nested package declaring vitest or jest (a dependency or its `test` script) runs from that package, with package-relative paths, through the package manager its `packageManager` field or the nearest lockfile up to the repo root names: `pnpm exec`, `yarn`, `bun x`, else `npx`; a JS/TS test file that imports `@playwright/test` at the start of a line, or takes `test` from a repo module that takes `test` from it (Playwright's fixtures pattern, followed through named and `export *` re-exports and `index` modules up to 8 deep, never outside the repo; only the module `test` comes from), runs as `playwright test --reporter=list` from its nearest package through that same package manager, whatever the unit runner is, a type-only import (`import type …`, or one whose every specifier is `type X`) does not count, file arguments are passed as escaped regexes anchored to the path (Playwright reads them as regexes), and a run where every test fails and Playwright says its browser is not installed is `PREGATE_ENVIRONMENT` (a partial install, where some tests pass, stays the diff's failure); a `.js`, `.mjs` or `.cjs` test that loads `node:test` in a statement starting a line, and loads neither vitest nor `@jest/globals`, runs through `node --test` from the repo root even when the repo or its package declares vitest or jest (which find no suite in such a file), while a bun repo keeps `bun test` for it; every other test keeps the root detection, split by language when no one runner fits them all, so `.mjs` and `.py` root tests each get their own runner); nothing detected, a Dart SDK, cargo or package manager missing from PATH, a `.dart` file with no `pubspec.yaml` above it, a `.rs` file outside any crate, or one in a crate whose name Cargo would reject (anything but letters, digits, `_` and `-`), is `incomplete` (the runnable groups still run, so a real failure still fails) |
 | `dependencies` | glob → test files for subprocess targets, runtime reads and generated inputs the import graph cannot see; `[]` declares "no lane needed" (docs, licences). A `[]` on a folder inside a test directory (`test/`, `tests/`, `spec/` or `__tests__/`, as in `"tests/live/**": []`; never the whole directory, so `"test/**": []` changes nothing) is the repo's statement that the tests under it run in their own tier, not in /gstack-ship's local lane: pregate keeps every selected test under that glob out of the local lane, whether touched or picked through an import (a test `.gstack/always-run.json` names still runs; the remote side is unchanged: the remote gate, `test_backend` and any remote platform lane that selects the test still owe it; and only a base-branch or user-owned policy's `[]` counts, never a bootstrap head file read under `--policy-from` head when neither exists), and prints `declared test tree <glob>: N test file(s) not run in the local lane` in the `lanes` lines it records; tests outside the glob still run, and a `[]` on any other glob never skips a test. A `[]` that matches a deleted test does not skip it: the deleted test still runs its owning suite, and a file naming it that `[]` covers (a durations list) counts as covered. With this key present, even empty, the policy [declares lanes](#lane-requirements). For a test tree outside those four folders, such as a Playwright suite that needs servers, see `local_skip` |
 | `local_skip` | folder globs whose Playwright specs stay out of the local lane, for an end-to-end tree outside `test/`, `tests/`, `spec/` and `__tests__/` that needs servers only CI starts (as in `"local_skip": ["apps/web/e2e/**"]`; #4709). Each entry ends in `/**` and names at least one literal folder, so `**`, `*/**` and a file glob such as `apps/web/e2e/*.spec.ts` are refused. Only a file Playwright plainly owns is left out: a JS/TS file under a `package.json` whose own `test` comes from `@playwright/test` (an `import`, or a repo fixture module that takes it from there) and that loads no unit runner (vitest, `@jest/globals`, `bun:test`, `node:test`); an import written inside a template string or a comment does not count. Every other test under the glob keeps its runner and is named on a `local_skip <glob>: N selected test file(s) under it are not Playwright specs, so local_skip keeps them in the local lane` line, so an over-wide glob such as `apps/web/**`, or a unit test that borrows a Playwright helper such as `expect`, never skips a unit test, and the key stays Playwright-only (a wider skip would be a new key). A spec that takes `test` through `require` or a tsconfig path alias is not recognised and still runs. Skipped specs print `declared test tree <glob>: N test file(s) not run in the local lane (listed in local_skip in <policy>; …)`; a test `.gstack/always-run.json` names still runs, a glob that is also a `[]` test tree keeps that wording, and `--explain` names a glob matching no test file. The remote side is unchanged: the remote gate, `test_backend` and any remote platform lane that selects the spec still owe it, and with none of those the repo's own CI is what runs it. The key does not [declare lanes](#lane-requirements), and only a base-branch or user-owned policy's `local_skip` counts: under `--policy-from head` a branch that adds or changes it is refused as loosening, and a bootstrap head file's drops nothing. Older gstack refuses the unknown key, so a repo adopting it should set `min_gstack_version` in `.gstack/ship-policy.json` (an older install then says to upgrade) |
-| `empty_lanes` | extra globs for the docs/no-tests empty lane. Any Markdown file already qualifies with no pin file when no test depends on it (the same import graph as other files: a quoted path, a `join()` of path segments, an import, or a `dependencies` entry). reStructuredText and AsciiDoc count as Markdown here. README, CHANGELOG, CONTRIBUTING, LICENSE, AGENTS and CLAUDE qualify even without `.md`, and so does licence text under any vendored name (`roboto-LICENSE.txt`, `LICENSE-MIT`, `licenses/*.txt`). Source code and files under a test directory never qualify. A test that reads the file still selects that test |
+| `empty_lanes` | extra globs for the docs/no-tests empty lane. Any Markdown file already qualifies with no pin file when no test depends on it (the same import graph as other files: a quoted path, a `join()` of path segments, an import, or a `dependencies` entry). reStructuredText and AsciiDoc count as Markdown here. README, CHANGELOG, CONTRIBUTING, LICENSE, AGENTS and CLAUDE qualify even without `.md`, root `CITATION.cff` qualifies by exact case, and so does licence text under any vendored name (`roboto-LICENSE.txt`, `LICENSE-MIT`, `licenses/*.txt`). Source code and files under a test directory never qualify. A test that reads the file still selects that test |
 | `selection` | `workflow.yml/job` → a command printing the lane's file list, for matrices a planner computes (gstack: `scripts/test-free-shards.ts --list`) |
 | `warn` | check ids downgraded to warn; `secrets` and required lanes never. `"lanes"` downgrades only a touched file with no lane: the selected tests still run, a red lane stays `fail` (`PREGATE_LANE_FAILED`) and an unfinished one `incomplete`; a green run is `warn` `PREGATE_NO_LANE` naming the unmapped files |
 | `strays.allow` | intentional root files or new top-level directories |
+| `diff_guard` | `{ allow?: [globs], guardrail_globs?: [globs], guardrail_mode?: "warn" \| "fail" }`: base-branch path allowlist, extra guardrail globs beyond the built-ins, and whether unwaived guardrail edits warn (default) or fail without a `Guardrail-Change-Reason` commit trailer (see [diff-guard](#diff-guard)) |
 | `local` | `workflow.yml/job` lanes a local run satisfies: a platform-agnostic toolchain (an `ubuntu-latest` suite that runs the same on a Mac), or a repo whose CI is off. Their tests run here instead of becoming `requires-remote`, except that on a machine under 8 cores with a `remote_gate` or a remote `test_backend` the small-machine rule still records the test tier as a `requires-remote` obligation. `--explain` notes an id that matches no workflow lane |
 | `guards` | `[{ id, when: [globs], command, fix?, timeout_s? }]`: repo commands a lane must pass when a touched file matches `when` (manifest checks, subprocess goldens the import graph cannot see); see [guards](#guards) |
 | `serial_patterns` | test-file globs the `lanes` check runs one process per file, apart from the unit files (default `**/*.serial.test.*`) |
 | `sealed` | sealed or eval output that must never reach a public destination; read by the pre-push hook and `gstack-pregate sealed` (see [sealed output](#sealed)) |
 | `price_file` | repo-relative path of the paid gate's call-plan data file (`GSTACK_EVAL_CALLS v1`); `gstack-eval-plan price-gate` prices from it and never executes anything ([docs/eval-calls.md](eval-calls.md)) |
 | `stall_timeout_s` | seconds a test command may print nothing while using under a tenth of one CPU before its process group is killed and the check is `incomplete` (`PREGATE_STALLED`); default 300, `0` disables; `--stall-timeout` overrides; the `--remote` gate is exempt (see [supervision](#supervision)) |
-| `timeout_s` | seconds each runner process may take (the unit-file group, each serial file, each guard without its own `timeout_s`, and the remote gate's deadline) when `--timeout` is not passed; 1 to 3600, default 600. `gstack-ship-preflight` forwards its own `--timeout`; without it, and in the `finish` fallback, this is how a repo with long lanes sets theirs. The whole pregate run under a /gstack-ship step has a separate budget, `step_timeout_s` below |
-| `step_timeout_s` | seconds the whole pregate run under one /gstack-ship step may take, every check and lane together (`gstack-ship-preflight` Step 5; `gstack-ship-release` `finish`, `accept` and `push`), when that command's `--step-timeout` is not passed; 1 to 86400, default 3600. Read from the base branch only; pregate itself never uses it. A run stopped at it prints `PREGATE: time limit hit` (see [the step budget](#step-timeout)) |
+| `timeout_s` | seconds each runner process may take (the unit-file group, each serial file, each guard without its own `timeout_s`, and the remote gate's deadline) when `--timeout` is not passed; 1 to 3600, default 600 (`--step-timeout`, or a trusted base `step_timeout_s` above it, replaces the default; see [supervision](#supervision)). `gstack-ship-preflight` forwards its own `--timeout`; without it, and in the `finish` fallback, this is how a repo with long lanes sets theirs. The whole pregate run under a /gstack-ship step has a separate budget, `step_timeout_s` below |
+| `step_timeout_s` | seconds the whole pregate run under one /gstack-ship step may take, every check and lane together (`gstack-ship-preflight` Step 5; `gstack-ship-release` `finish`, `accept` and `push`), when that command's `--step-timeout` is not passed; 1 to 86400, default 3600. Read from the base branch only; pregate itself uses it only as the per-runner timeout of a local run when the base policy sets no `timeout_s`, `--timeout` and `--step-timeout` are not passed, and it exceeds 600 s. A run stopped at it prints `PREGATE: time limit hit` (see [the step budget](#step-timeout)) |
 | `remote_gate` | the repo's remote test gate command; under 8 cores the local test tier becomes a `requires-remote` obligation naming it, and `--remote` runs it (see [remote gate](#remote-gate)) |
 | `run_profiles` | a map from each profile name to `{ workflow, events, jobs, artifact, max_age_hours?, os?, skippable?, tree_log_step? }`: the GitHub Actions runs `clear --run` verifies as evidence on the identical tree; a profile named after a lane (`free-tests.yml/macos-named-regressions`) clears that lane (see [run evidence](#run-evidence)). `--from-run` and the reuse job verify runs against them too ([from-run](#from-run), [CI reuse](#ci-reuse)) |
 | `remote_gate_runs` | `{ profiles, inventory, skipped? }`: the run profiles that together clear `pregate.json/remote_gate`, the command that prints the remote gate's test files, one per line, which their runs must cover, and an optional command that prints which selected files the gate itself never runs (see [run evidence](#run-evidence)) |
@@ -195,7 +196,7 @@ The list lives in its own file, not in `pregate.json`, because older pregate rea
 
 ```
 gstack-pregate [--stage preflight|tests|guards|all] [--only <check,..>] [--allow-repo-commands] [--policy-from base|head]
-               [--timeout <s>] [--stall-timeout <s>] [--remote --spend-cap <usd>] [--run <id>] [--from-run <id|url>] [--no-ci-carry] [--explain] [--json]
+               [--timeout <s>] [--step-timeout <s>] [--stall-timeout <s>] [--remote --spend-cap <usd>] [--run <id>] [--from-run <id|url>] [--no-ci-carry] [--explain] [--json]
 gstack-pregate verify | clear --remote <workflow.yml/job> --run-url <url> | lanes | validate | init
 ```
 
@@ -240,12 +241,14 @@ Two stages with separate clocks, both printed:
   pointer files scan as text. A merge-base diff git does not finish
   (an error, a kill or a full buffer) is `PREGATE_ENVIRONMENT`, never a pass.
   The pass line names the files read: `12 added lines clean in 3 files (1 binary)`.
-- `strays`: a new file at the repository root, a new top-level directory, or a
+- `strays`: a new file at the repository root (outside conventional root files such as `README`, `LICENSE`, `CITATION.cff`, and standard manifests), a new top-level directory, or a
   scratch name (`zz-*`, or `tmp` or `scratch` as the whole name stem, optionally
   numbered: `tmp.js`, `tmp2.js`, `tmp_1.txt`, `scratch.md`, but not
   `tmp-watch.js`, `tmpfs-mount.js`, `scratchpad.ts` or `tmp-repro.ts`) or editor leftover (`*.orig`,
   `*.rej`, `*.swp`, `*.swo`, `*.bak`, `*.tmp`, `*~`, `.DS_Store`, `Thumbs.db`)
-  anywhere.
+  anywhere, or a cache artifact (a file under `__pycache__/`, `.pytest_cache/`,
+  `.mypy_cache/`, `.ruff_cache/` or a root `.bun/`, or any `*.pyc`/`*.pyo`)
+  anywhere. Delete, move or ignore it (`.gitignore` or `.git/info/exclude`).
 - `literals`: for every changed exported constant or named timeout/retry
   literal (a named literal the branch only adds, such as `limit: 300` in a new
   object, is not a change), the whole test tree (nightly- and Heavy-only files included) is
@@ -338,6 +341,12 @@ Two stages with separate clocks, both printed:
   `TIMING_ASSERTION: <file>:<line> <pattern>` and a
   `TIMING_ASSERTIONS: found=<n> escaped=<n> files=<n>` summary. It warns
   (`PREGATE_TIMING_ASSERTION`); it does not block. See [timing](#timing).
+- `diff-guard`: inspects the branch diff from merge-base to the working tree
+  for test hollowing or unconditional skipping, weakened lint/type suppression
+  directives, and unwaived edits to guardrail files (`PREGATE_DIFF_GUARD`).
+  Test hollowing and lint/type disables fail closed by default; guardrail edits
+  warn by default or fail when the base policy sets
+  `diff_guard.guardrail_mode: "fail"`. See [diff-guard](#diff-guard).
 
 - `guards`: each guard in the active policy (`.gstack/pregate.json`, or the
   user-owned file) whose `when` globs match a
@@ -374,7 +383,9 @@ Two stages with separate clocks, both printed:
   runs a crate's tests, not a file, so the lane is the crate; a crate with no tests still has
   no lane, and a workspace-only Cargo.toml or Cargo.lock needs a `dependencies` entry),
   transitively through
-  non-test files; deleted and renamed files select the tests that named them.
+  non-test files; deleted and renamed files select the tests that named them,
+  and a rename whose old or new path matches a `.gstack/generated.json` input
+  or output seeds that entry's outputs too.
   A removed test (a deleted one, or a rename's old name) that no remaining
   test selects owes no lane, and prints `removed (no lane owed): <path> —
   <why>` (the `lanes` detail adds `N removed path(s)`), when it is a JS, TS,
@@ -386,7 +397,25 @@ Two stages with separate clocks, both printed:
   the tests of each remaining non-Markdown file that mentions its name
   without the final extension anywhere (`alpha.test`, `test_alpha`:
   a path with or without the extension, or a dotted module), such as a curation list (`files naming it run: …`), and fails closed when
-  such a file has no test (`still named by …, which no test covers`). A removed
+  such a file has no test (`still named by …, which no test covers`). A
+  runner config that invokes the removed test directly — a `package.json`
+  `scripts` string value (including JSON Unicode escapes, or an
+  unreadable/malformed `package.json`), executable lines of a Makefile
+  (`Makefile`, `makefile`, `GNUmakefile`, or `*.mk`), or non-comment,
+  non-`on:` sections of a GitHub Actions workflow under `.github/workflows/`
+  (`.yml`/`.yaml`) — always fails closed (`still named by …, a runner config`)
+  even when a test or generator covers that config file, because version,
+  format, wiring, or regen checks do not run that script, target, or workflow
+  step; remove the stale reference, or declare `[]` in `dependencies` covering
+  the removed test path when no remaining test maps it (`package.json` mentions
+  only in non-script fields such as `files`, `exports`, or `description`,
+  Makefile comments, and workflow comments or `on:` trigger filters keep the
+  ordinary namer rule; #3537). A
+  Markdown file counts only when a rendered link points to the test (`[alpha](../test/alpha.test.js)`,
+  a `[label]: …` definition, or an HTML `href`/`src`, ignoring code spans and fences), resolved against
+  its own directory (or the repository root for a leading `/`, stripping trailing `:line` ranges and
+  rejecting paths that escape the repository): the tests that read that doc, such as a link checker,
+  run too, while bare mentions, external URLs, and linking docs no test reads neither run nor refuse (#3538). A removed
   test that a remaining test already selects (through a `dependencies` entry, or a
   test that names its path) runs those files' tests too and fails closed the
   same way. A `dependencies` key in `.gstack/pregate.json`, or a listed test
@@ -489,7 +518,8 @@ Two stages with separate clocks, both printed:
   that step's `working-directory`, else the job's or workflow's
   `defaults.run.working-directory`): local ones run through the runner under
   `set -o pipefail`, judged on the runner's summary line (zero tests ran is a
-  failure, a `| tail`-hidden exit is still an exit; cargo's `test result:` lines, one per
+  failure, a counted failure in the runner's summary fails the lane even when a
+  teardown command leaves the shell exiting 0, a `| tail`-hidden exit is still an exit; cargo's `test result:` lines, one per
   test binary and doc-tests included, are summed); a platform lane this
   machine cannot run becomes a `requires-remote` obligation naming
   `workflow.yml/job`, unless `local` names that lane. `--explain` prints each test's provenance and every
@@ -506,8 +536,8 @@ Two stages with separate clocks, both printed:
   the project's `engines.bun` (the row prints `runtime: bun <v> from <dir>`),
   so a Capy host's older image Bun cannot flip the verdict.
 - Every test-tier command (the lanes runner, each guard, the `--remote` gate)
-  runs supervised: see [supervision](#supervision). `--timeout` (else the
-  policy's `timeout_s`, else 600 s) bounds each runner process (the unit-file
+  runs supervised: see [supervision](#supervision). `--timeout` (else `--step-timeout`, else the
+  policy's `timeout_s`, else a larger trusted base `step_timeout_s` on a local run, else 600 s) bounds each runner process (the unit-file
   group, each serial file, each guard without its own `timeout_s`), not their total; the stall timeout catches a hung or
   silent one sooner.
 - Under 8 cores, a `remote_gate` in the active policy or a remote `test_backend`
@@ -528,7 +558,7 @@ the machine's), every `requires-remote` obligation carries a receipt
 `gstack-pregate clear --remote <workflow.yml/job> --run-url <url>`), and it holds
 every registered check. The `PREGATE:` line prints `checks=N of M`. A record
 from a `--only` or `--stage preflight|tests` run that is missing checks is
-`PREGATE_INCOMPLETE` ("pregate.json holds checks=1 of 8 (missing: …)"): run
+`PREGATE_INCOMPLETE` ("pregate.json holds checks=1 of 9 (missing: …)"): run
 `gstack-pregate --allow-repo-commands` with neither flag at that tree. The ship
 receipt then carries `pregate` and `requires_remote`. `gstack-pregate verify`
 runs the same check standalone; with `--base <branch>` it also refuses a record
@@ -617,15 +647,15 @@ test-tier command:
   gate that waits on CI is quiet by design, so only its timeout bounds it, and
   its heartbeats add `; last output: <the gate's last line>`;
 - is killed as **timed out** when that runner process reaches its timeout
-  (`--timeout <s>`, else `timeout_s`, else 600; per runner process, so many
+  (`--timeout <s>`, else `--step-timeout <s>`, else `timeout_s`, else a trusted base `step_timeout_s` above 600 on a local run, else 600; per runner process, so many
   serial files that each fit still pass): the check is `incomplete`, its detail
-  names which of the three set the timeout, and the next serial file still runs.
+  names which of these set the timeout, and the next serial file still runs.
 
 A stall or timeout kill is SIGTERM to the process group of every tree member,
 then SIGKILL to the same groups after 5 s (a group that ignores SIGTERM still
 dies, and a worker in its own session is not left running). After a normal exit
-only the command's own group is killed. SIGINT or SIGTERM to `gstack-pregate`
-itself SIGKILLs every running tree, writes no `pregate.json` and exits 130 or 143. Windows has no
+only the command's own group is killed. SIGINT, SIGTERM or SIGHUP to `gstack-pregate`
+itself (or a closed output pipe, or the exit of a parent that launched it with the parent-lifetime guard, as `gstack-ship-preflight` and `gstack-ship-release` do) sends SIGTERM to every running tree, SIGKILLs survivors after 1 s, writes no `pregate.json` and exits 130, 143 or 129. Windows has no
 process groups here: the kill is `taskkill /T /F` on the shell's tree, which
 misses a descendant that was reparented or started detached.
 
@@ -679,7 +709,7 @@ run, `pregate.json/remote_gate` (the declared command) or
 `<state root>/projects/<slug>/pregate/remote-files/` and named by its content,
 writes the selected files to `~/.pregate-files.txt` on the VM and the runner
 reads them from there; the list never goes on the command line, which reaches
-the VM as one argument, see [arg-limit](troubleshooting.md#arg-limit)). Without either, the tier runs locally under
+the VM as one argument, see [arg-limit](../crew/docs/troubleshooting.md#arg-limit)). Without either, the tier runs locally under
 the supervision above. Close the obligation one of four ways:
 
 - by default, when the base declares `remote_gate_runs`, let CI clear it: the
@@ -824,7 +854,7 @@ gstack's own example: `.gstack/pregate.json` declares
 `UBICLOUD_API_KEY` and `UBI_OWNER` set the script runs the selected files on one Ubicloud VM
 with `bun run test:ubicloud`'s environment, refuses before creating the VM when
 the cap cannot buy a 20-minute run at the size's list price (`UBI_SIZE`,
-default `standard-16`), checks the tree and the planned file set on the VM
+default `standard-4`), checks the tree and the planned file set on the VM
 before any test runs, and reports `spent=` from billed minutes. Without a key
 it runs the same files locally in parallel shards
 (`test-free-shards.ts --files-from`) and reports `spent=0`, after a
@@ -1024,7 +1054,7 @@ background processes included, stays in that step: GitHub holds the step open
 until its output closes. A line a test prints, even a well-formed one with a
 real `tree.json`, is either a second line or a line outside the step, and
 refuses
-([`CI_CARRY_TREE_LOG_UNBOUND`](troubleshooting.md#ci-carry-tree-log-unbound)).
+([`CI_CARRY_TREE_LOG_UNBOUND`](../crew/docs/troubleshooting.md#ci-carry-tree-log-unbound)).
 The decoded `tree.json` is capped at 8 MiB like an artifact, and every check
 below runs on it unchanged. The step prints the `tree.json` the job wrote, so
 it trusts that file exactly as much as the upload step does. The carry then says where `tree.json` came from:
@@ -1344,7 +1374,7 @@ shortens the remainder too; a profile whose run is red, missing or on another
 tree adds nothing. On a small machine a selection the runs cover records no
 remote gate obligation. It prints `CI_CARRY: accepted <receipt> + <receipt>…`
 (one receipt per carried run) or `CI_CARRY: none (<reason>)` on stderr;
-`--no-ci-carry` skips the lookup.
+`--no-ci-carry` skips both that lookup and same-tree guard reuse.
 
 When files are left over, the remote gate obligation still clears from the
 carried run under the profile the base's `remote_gate_runs` names (a
@@ -1792,7 +1822,7 @@ these holds:
   (`SKILL.md`, `AGENTS.md`, `CLAUDE.md`, `ETHOS.md`, `CREW.md`, `captain.md`, `factory.md`, `pregate.md`,
   `unattended.md` and others), `*-policy.md`, preferences, `sections/`, `templates/`, `skills/`, `prompts/` and
   `*prompt.md`, `*.tmpl`, hidden directories (`.github/`, `.gstack/`), pinned results (any `evals/` or `inventory/`
-  directory), preregistrations, every output in `.gstack/generated.json`, and the repository's `docs_only.deny`.
+  directory), preregistrations, every input and output in `.gstack/generated.json`, and the repository's `docs_only.deny`.
   The list lives in `lib/ship-policy-docs-only.ts`, and no repository setting can override it.
 - No tracked file outside human prose names its path. A script, test, workflow or skill that reads a doc pins it.
   `CHANGELOG.md`, `TODOS.md` and other allowlisted docs don't pin. The match is a substring match, so it errs
@@ -1807,9 +1837,10 @@ lists every tracked file. `DOCS_READER_TESTS` in `lib/docs-only.ts` names them (
 `test/docs-config-keys.test.ts`), and the docs lane runs the ones whose tree the change touches.
 `test/docs-only.test.ts` fails on a new reader that is in neither `DOCS_READER_TESTS` nor `DOCS_READER_EXEMPT`.
 
-**CI.** In `free-tests.yml` and `windows-smoke.yml`, a `docs-scope` job checks out the merge ref
-with `fetch-depth: 2` and runs the base branch's classifier (`.github/actions/docs-scope`) on
-`HEAD^1..HEAD`. That is the exact tree CI tests, and a branch can't change the classifier that judges it.
+**CI.** In `free-tests.yml`, a `docs-scope` job checks out the merge ref with `fetch-depth: 2`
+and runs the base branch's classifier (`.github/actions/docs-scope`) on `HEAD^1..HEAD`; `windows-smoke.yml`
+runs `.github/actions/docs-scope` in-job on its own checkout so it does not spin up a duplicate Linux runner.
+That is the exact tree CI tests, and a branch can't change the classifier that judges it.
 Each suite job skips only when `docs-scope` succeeded and said docs-only, so a crashed classifier runs
 everything. A required check that is itself the suite, `windows-smoke`, always runs and skips its steps
 instead (`env.DOCS_ONLY`), because gstack's land counts only a check that concluded success, never a skipped
@@ -2090,22 +2121,37 @@ the one that already reads `guards`.
 ### A guard that already passed at this tree does not run again
 
 A guard is skipped as passed when its exact command already passed at this tree
-(GST-1186). Two sources count, checked in this order:
+(GST-1186). Three sources count, checked in this order unless `--no-ci-carry`
+disables guard reuse:
 
-1. **CI.** When the base branch's `ship_lanes_from` maps the guard's exact
+1. **Local same-tree pregate record.** After checking `--allow-repo-commands`
+   and verifying the runtime, `gstack-pregate` checks repo-local
+   `.gstack/tmp/pregate.json` and `.gstack/tmp/pregate-guards.json` for a
+   recent (within 24 hours, non-future) locally executed passing `guards` check
+   whose working tree, HEAD, base, policy, policy digest, absent user policy
+   path, guards list, touched files, checkout path, and resolved runtime
+   identity all match. Before reusing the pass, it re-checks the live working
+   tree and inspects `.git/gstack/guard-vetoes.jsonl`, the evidence ledger,
+   shadow `.git/gstack/pregate-*.json` records, the by-tree mirror, and any
+   non-default `--out` file fail-closed so any newer non-pass result or
+   unreadable record forces a fresh run. On a hit it prints
+   `GUARD_TREE_REUSE: reused …` and `GUARD: <id> reused tree=<12>`, skipping
+   the remaining sources for that run.
+2. **CI.** When the base branch's `ship_lanes_from` maps the guard's exact
    command, the guard is carried from the verified CI run at HEAD's clean tree,
    through the same `gstack-evidence record-ci` and `findCarry` path a /gstack-ship
    lane uses ([ci-carry](#ci-carry)). It prints `GUARD: <id> carried
    runs=<id>/<attempt>`, or `GUARD: <id> not owed: CI skipped at this tree …`
    when every job it maps was skipped by an unchanged gate
    ([skippable](#skippable)). When no run carries, it prints `CI_CARRY: none
-   guard=<id> (<reason>)` and goes on to the ledger.
-2. **The evidence ledger.** When the newest local ledger row for the exact
-   command at this working tree, under any label, is a counted pass (`tests_ran`
-   above zero under the runtime the guard would launch with, within 24 hours),
-   the guard prints `GUARD: <id> reused label=<L> source=local ts=<ts>`. CI rows
-   never count here: a CI pass counts only through `record-ci`'s live check
-   against the base, so an old CI row does not outlive a refusal.
+   guard=<id> (<reason>)` and goes on to the evidence ledger.
+3. **The evidence ledger.** When the newest local evidence ledger row for the
+   exact command at this working tree, under any label, is a counted pass
+   (`tests_ran` above zero under the runtime the guard would launch with, within
+   24 hours), and no working-tree veto blocks it, the guard prints
+   `GUARD: <id> reused label=<L> source=local ts=<ts>`. CI rows never count
+   here: a CI pass counts only through `record-ci`'s live check against the
+   base, so an old CI row does not outlive a refusal.
    `gstack-evidence passed -- <command>` is the same lookup by hand. A newer
    failure of the command at that tree vetoes an older pass.
 
@@ -2395,7 +2441,7 @@ failure the branch caused carries `cause: "diff"` (`PREGATE_LANE_FAILED`,
 | Kind | Evidence |
 |---|---|
 | `missing-binary` | exit 127, `command not found`, a spawn `ENOENT`, a runner tool `not on PATH` (dart, flutter, cargo, a package manager, `python3`, or `pytest` when python3 cannot import it), Playwright's browsers not installed |
-| `arg-limit` | `E2BIG`, `Argument list too long`: a command line or environment over the system's limit. gstack splits a lane's file list to stay under it, so this is a gstack bug to report ([troubleshooting](troubleshooting.md#arg-limit)) |
+| `arg-limit` | `E2BIG`, `Argument list too long`: a command line or environment over the system's limit. gstack splits a lane's file list to stay under it, so this is a gstack bug to report ([troubleshooting](../crew/docs/troubleshooting.md#arg-limit)) |
 | `network` | `ENOTFOUND`, `ECONNREFUSED`, `ECONNRESET`, `ETIMEDOUT`, `EAI_AGAIN`, `Could not resolve host`, `fetch failed`, a TLS handshake or certificate failure |
 | `quota` | `quota`, `429 Too Many Requests`, `rate limit`, `insufficient_quota` (a vCPU quota on the remote backend) |
 | `disk` | `ENOSPC`, `No space left on device`, `EDQUOT` |
@@ -2507,6 +2553,65 @@ test-touching commits, including correct fixes, so the check warns. A repo
 that wants it stricter keeps the warning in its review rule (the /review
 checklist has the same rule and says what to do with a timing flake: find the
 timing cause and fix it, never raise the bound).
+
+<a id="diff-guard"></a>
+## Diff guard
+
+`diff-guard` inspects the branch diff from merge-base to the working tree
+(untracked files included, with `--no-ext-diff --no-textconv --no-color -M`)
+for three deterministic bypass classes:
+
+1. **Test hollowing and unconditional skipping (fail closed):**
+   - Newly added unconditional skips or focus locks in test files (including
+     `__tests__/` modules and `#[ignore]` in Rust files): `it.skip(`, `test.skip(`,
+     `describe.skip(`, `test.skipIf(true)`, `test.if(false)`, `test.todo(...)`
+     with a callback, `xit(`, `xtest(`, `xdescribe(`, `it.only(`, `test.only(`,
+     `describe.only(`, `fit(`, `fdescribe(`, `@pytest.mark.skip`, `unittest.skip(`,
+     `#[ignore]`.
+     Conditional platform/environment guards (`describe.skipIf(...)`,
+     `test.skipIf(...)`, `it.skipIf(...)`, `pytest.mark.skipif(...)`,
+     `unittest.skipIf(...)`, `unittest.skipUnless(...)`) and text inside strings,
+     regexes, comments, or fixture directories are never flagged.
+   - Deleted or emptied test files (deleted, renamed to a non-test path, or
+     shrunk from `>= 1` to `0` test cases) without a rename (`git diff -M`),
+     test split/relocation into sibling test files in the same diff, or a
+     `Diff-Guard-Reason: <reason>` commit trailer (`>= 10` non-whitespace chars).
+   - Net assertion hollowing: a modified test file whose diff strips `expect(`
+     / `assert` / `assertEquals` / `assert!` statements without adding
+     replacement assertions (including helper extractions and assertion
+     consolidations), empties an existing test body after removing assertions,
+     or adds a trivial tautology assertion (`expect(true).toBe(true)`,
+     `assert True`, `assert_eq!(1, 1)`).
+
+2. **Weakened lint and type disables (fail closed):**
+   - Newly added suppression directives in source or test code outside fixture
+     directories and base `diff_guard.allow`: `@ts-ignore`, `@ts-nocheck`,
+     bare `@ts-expect-error` (without a non-trivial explanation of `>= 10`
+     non-whitespace characters), `eslint-disable`, `eslint-disable-next-line`,
+     `biome-ignore`, `oxlint-disable`, `# type: ignore`, `# noqa`,
+     `#[allow(warnings)]`, and `#[allow(dead_code)]`.
+   - Escape: add `diff-guard-ok: <reason>` (`>= 10` non-whitespace chars) in a
+     comment on the same line or on a newly added line immediately above.
+     `--explain` records every waived suppression.
+
+3. **Unwaived edits to guardrail files (warn by default; fail when strict):**
+   - Protected built-in globs: `.gstack/**` (excluding `.gstack/tmp/**`),
+     `AGENTS.md`, `CLAUDE.md`, `.github/workflows/**`, `CODEOWNERS`, and
+     `.github/CODEOWNERS`, unioned with base `diff_guard.guardrail_globs`.
+   - Default `diff_guard.guardrail_mode` is `"warn"` so maintenance PRs in
+     repositories that touch workflows or policies are surfaced without
+     blocking. Set `"guardrail_mode": "fail"` on the base branch to fail closed
+     unless the branch carries a `Guardrail-Change-Reason: <reason>` commit
+     trailer (`>= 10` non-whitespace chars).
+
+**Trust boundary.** `diff_guard` configuration (`allow`, `guardrail_globs`,
+`guardrail_mode`) and `warn` downgrades are read only from `origin/<base>` (or
+the user-owned policy when the base has none) and are frozen under
+`--policy-from head` (including bootstrap runs when no base or user policy
+exists), so a pull request cannot weaken or disable `diff-guard` from its own
+HEAD. A `.gstack/pregate.json` edit already verified as strictly lanes-only
+additive under `--policy-from head` is noted in `--explain` without raising an
+unwaived guardrail warning.
 
 <a id="sealed"></a>
 ## Sealed output: the pre-push hook and `gstack-pregate sealed`
@@ -2706,7 +2811,7 @@ itself is skipped by head sha or `--pr`). A PR listing 100 files is truncated
 by GitHub, so its full list is fetched with `gh api --paginate`. A failed
 query, 1000 listed PRs or an unfetchable file list is
 `MIGRATION_COLLISION: unknown (...)`, which blocks `not-needed`
-([`MIGRATION_COLLISION`](troubleshooting.md#migration-collision)).
+([`MIGRATION_COLLISION`](../crew/docs/troubleshooting.md#migration-collision)).
 
 <a id="gbrain-worked-configs"></a>
 ## gbrain worked configs
@@ -2796,7 +2901,7 @@ held-out and transcript layout.
 
 ```
 gstack-issue-links [--base <ref>] [--issue <n>]... [--ci-run <id>]... [--supersedes <pr>]... [--credit <pr>]...
-                   [--no-auto-links] [--author <login>] [--repo <owner/repo>] [--out issues.json] [--json]
+                   [--no-auto-links] [--author <login>] [--host github|gitlab] [--repo <owner/repo>] [--out issues.json] [--json]
 ```
 
 Reads `origin/<base>..HEAD`. `Fixes #N` only on explicit closure intent: a
@@ -2837,7 +2942,12 @@ from each issue's closing-PR references, in unattended runs too. `Supersedes #N`
 replaces that line and `Contributed by @author` is added (the credit lines of
 `lib/contributor-mode.ts`) only with `--supersedes N` / `--credit N`, after the
 owner confirms.
-`--no-auto-links` skips the lookup. A failed lookup prints `ISSUE_LOOKUP_FAILED`
+`--no-auto-links` skips the lookup. Host routing detects GitHub vs GitLab from `origin`
+(or `--host github|gitlab`): on GitLab, repository resolution uses `glab repo view --output json`
+(including subgroup paths such as `group/sub/repo#N`), closure issues read through
+`gstack-issue-guard --host gitlab`, and GitHub-only enrichments (`--ci-run` flake lookup
+and `Related:` auto-links) report explicit `ISSUE_LOOKUP_FAILED` entries without invoking `gh`
+(pass `--no-auto-links` to omit the auto-links warning). A failed lookup prints `ISSUE_LOOKUP_FAILED`
 and keeps the other lines. The stderr preview names the source of each line.
 
 The printed lines go under `## Issues` in the PR body; `--out` writes the

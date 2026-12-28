@@ -45,6 +45,7 @@ export type DiagFn = (req: {
   rx: number;
   protocol: DiagProtocol;
   payloadHex: string;
+  timeoutMs?: number;
 }) => Promise<DiagCommandResponse>;
 
 /**
@@ -126,7 +127,15 @@ export function parseKwpDtcs(responseHex: string): ReadDtc[] {
 
 async function ask(diag: DiagFn, t: ScanTarget, protocol: DiagProtocol, payloadHex: string) {
   try {
-    const res = await diag({ tx: t.tx, rx: t.rx, protocol, payloadHex });
+    const res = await diag({
+      // Never the functional 0x7DF: a list longer than one CAN frame needs flow
+      // control, which ECUs accept only on their own id.
+      tx: t.tx,
+      rx: t.rx,
+      protocol,
+      payloadHex,
+      timeoutMs: protocol === "OBD" ? 25_000 : 8_000,
+    });
     return { res, err: null as EdgeRequestError | Error | null };
   } catch (e) {
     return { res: null, err: e as Error };
@@ -211,7 +220,7 @@ export async function scanModule(diag: DiagFn, t: ScanTarget, bus?: BusProtocol 
 
   if (failure && !answered) return { target: t, outcome: "error", dtcs, message: failure };
   if (!answered && notes.length) {
-    return { target: t, outcome: "no_response", dtcs: [], message: "The module didn't respond." };
+    return { target: t, outcome: "no_response", dtcs: [], message: notes.join(" ") };
   }
   const merged = mergeDtcs(dtcs);
   if (merged.length > 0) {

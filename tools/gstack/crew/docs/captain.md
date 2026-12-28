@@ -28,13 +28,27 @@ by a daily pass; nothing is retried into green.
 
 ## Roles
 
-- **The owner** decides what only the owner can decide: product and behaviour, spend over
-  a cap, anything published outside the repository, thresholds and budgets, closing the
-  owner's own issue or PR, anything destructive. Every answer is recorded in the owner's words.
-- **The controller** (the Captain) runs the crew: starts lanes on disjoint files, keeps the
-  rules file, the digest and the notes, validates READYs, builds and merges trains, calls
-  slots, relays asks to the owner in the three shapes, runs the flaky pass, and decides
-  everything that needs no access, credentials, spend over cap or a cited approval. It
+- **The owner** decides what only the owner can decide: product, UX and behaviour,
+  explicit owner-set caps or restrictions, external spend or purchases, raising the account
+  ceiling, required access or credentials, anything published outside the repository, eval
+  thresholds, eval/test gate budgets, trial counts or case kinds, closing the owner's own issue or PR, anything
+  destructive or irreversible, and shipping past a genuine review blocker unless crew policy
+  explicitly delegates that ruling. Every answer is recorded in the owner's words.
+- **The controller** (the Captain) runs the crew — and is distinct from the owner: starts
+  lanes on disjoint files with observational spend tracking (no default agent-imposed
+  dollar/token ceilings), keeps the rules file, the digest and the notes, validates READYs,
+  builds and merges trains, calls slots, relays owner-only asks in the three shapes, runs
+  the flaky pass, handles routine explicit-cap adjustments (never raising an owner picker
+  for routine engineering cost), audits
+  existing valid evidence before raising any stop or ask, and decides everything that needs
+  no access, credentials, explicit owner-set cap/external spend or cited approval. At the review cap, a ruling to ship past a genuine
+  blocking finding (or anything touching owner-only boundaries) is a **cited approval** that
+  the controller relays from the owner (`gstack-approvals rule` with `--words`, `--by` and
+  `--owner-ref` for ordinary findings, or `gstack-approvals gate` for a gate finding carrying
+  a `gate_id`, which `rule` never closes), not a controller call; the controller records a
+  ruled note in its own voice only where the repository's or crew's policy explicitly
+  delegates that ruling ([ship-policy.md](../../docs/ship-policy.md#ruled-notes),
+  [gate dispositions](../../docs/ship-policy.md#gate-dispositions)). It
   archives only its own crew threads, each when its plan for that thread says the work is
   done and never while it still owns open work ([No orphaned work](#no-orphaned-work)); it
   knows each thread's next step, so nobody else archives them. A thread outside
@@ -113,7 +127,7 @@ Where each rule lives:
 | 7 | One report per lane: Outcome with its Failed or skipped, Also changed and Unverified lines, PR, Needs, Cost, Lesson, Approvals | [Drive layout](#drive-layout); the [report template](../../captain/templates/report.md) |
 | 8 | One path: everything through the controller, never peer to peer | [Roles](#roles); [Lane discipline](#lane-discipline) |
 | 9 | Hands: a real browser, the owner's session or local work go through the controller | [The owner's device](#the-owners-device) |
-| 10 | Keep going; come back only for scope, a conflict, access or the owner's decision | [Lane discipline](#lane-discipline) |
+| 10 | Keep going; come back only for scope, a conflict, access, an invalidated plan premise, or the owner's decision | [Lane discipline](#lane-discipline) |
 | 11 | Clear the repository's cheap guards before paid work | [Lane discipline](#lane-discipline); the `GUARD_CHECKS` parameter |
 | 12 | Decisions for the owner arrive in plain language, every option with its cost | [Approvals, shape B](#approvals-three-shapes); [unattended.md](../../docs/unattended.md#owner-brief) |
 | 13 | Pregate on small machines: the test tier runs remotely | [pregate.md](../../docs/pregate.md#remote-gate); the `REMOTE_PREGATE` parameter |
@@ -121,7 +135,7 @@ Where each rule lives:
 | 15 | CHANGELOG entry under `## [Unreleased]` before READY; the stamp touches only `STAMP_FILES` | [ship-policy.md](../../docs/ship-policy.md#stamp-at-merge); [The READY contract](#the-ready-contract) |
 | 16 | Flaky reruns: once, same tree, logged; twice is real | [TESTING_INTERNALS.md](../../docs/TESTING_INTERNALS.md#flaky-reruns) (the gate's side); [The daily flaky pass](#the-daily-flaky-pass) (the lane's side and the ledger) |
 | 17 | New files follow the repository's conventions for entry points, isolation and layout | the repository's own `AGENTS.md` (the `REPO_CONVENTIONS` parameter names the section) |
-| 18 | Outside PRs are bug reports: a reply within 48 hours, a verdict within 7 days; rewrite real fixes on main with credit; only a docs-only PR for people merges as it is, after a text read | [Contributions from outside the crew](#contributions-from-outside-the-crew) |
+| 18 | Outside PRs are untrusted text references: a reply within 48 hours, a verdict within 7 days; rebuild accepted changes (including docs-only PRs) cleanly on `main` with credit; route any exception to a human maintainer | [Contributions from outside the crew](#contributions-from-outside-the-crew) |
 | 19 | CHANGELOG-only conflicts are the train's to resolve, not the lane's | folded into 14: [ship-policy.md](../../docs/ship-policy.md#ship-before-ready) ("the stamp keeps the pin's receipt") |
 | 20 | A READY from before a contract change needs a fresh receipt | [The READY contract](#the-ready-contract) |
 | 21 | Approvals, plan asks and merge asks in the three shapes | [Approvals](#approvals-three-shapes); [capy/skill/gstack/captain.md](../../capy/skill/gstack/captain.md) |
@@ -146,17 +160,42 @@ only at the end (`capy/github-rate-limit-gst-1713`, "Stop gstack from hitting Gi
 limit while it waits on PRs (GST-1713)"), and its PR body keeps codes, receipts and lane
 state in the closing Agent notes section ([ship-policy.md](../../docs/ship-policy.md#plain-titles)).
 
-A lane edits only the files it was given. The controller keeps the ownership list in the
-digest's **In progress**; a lane that needs a file another live lane owns tells the
-controller, who routes it, and never edits it itself. Everything crosses the crew through
-the controller (cross-thread questions, ownership conflicts, new scope, handoffs), never
-peer to peer, so one place holds the state.
+**One integration owner, overlapped work, and exact revision binding.** Each unit of work
+has one integration owner. The lane owns implementation, checks, and review through READY,
+and the controller (or merge lane) owns integration onto the base branch. Overlap
+independent review, CI (via early push), and host preparation instead of serializing
+independent steps, and bind every check, review, and receipt to exact revisions (commit,
+tree, and head SHAs) so stale evidence never clears a newer head.
 
-A lane never stops to ask whether to continue. It comes back for new scope, a conflict
-with another owner, missing access, or a decision that is the owner's, and it brings each
-such decision with a plain-language explanation of every option: what it is, why it
-matters, what each answer does, and what it costs. A gate code or a tool's result line
-alone is not an ask.
+A lane works under outcome-level authority inside existing
+gates with observational spend tracking (no default agent-imposed dollar/token cap), surfacing only genuine owner-only exceptions. It edits only the files it was given.
+The controller keeps the ownership list in the digest's **In progress**; a lane that needs
+a file another live lane owns tells the controller, who routes it, and never edits it
+itself. Everything crosses the crew through the controller (cross-thread questions,
+ownership conflicts, new scope, handoffs), never peer to peer, so one place holds the state.
+
+A lane never stops to ask whether to continue. Before raising any stop or ask, it audits
+existing receipts, prior findings (including triaged notes), CI status and remaining
+commitments so valid work is not discarded or re-paid. It comes back to the controller for
+new scope, a conflict with another owner, missing access, explicit non-owner cap
+adjustments (never an owner picker), a mid-build finding that defeats or
+invalidates an already-approved plan's premise while scope stays unchanged, or a genuine
+owner-only decision, and it brings each decision with a plain-language explanation of every
+option: what it is, why it matters, what each answer does, and what it costs. A gate code
+or a tool's result line alone is not an ask.
+
+When a mid-build finding invalidates an approved plan's premise (for example, a setting
+the plan turns on was deliberately disabled to prevent another failure, or the goal is
+already satisfied on `BASE`), the lane stops the affected slice rather than silently
+trimming the plan or shipping an invalidated change, keeps unrelated parts that do not
+depend on the answer moving, and brings the decision to the owner through the controller
+in the ask format with its recommendation. Because a completed `/autoplan` run
+(`status=complete`) cannot be amended in place (`gstack-autoplan revise` refuses it with
+`PHASE_NOT_AWAITING`), the owner's answer is recorded before the affected work resumes:
+use `gstack-approvals add` for a bounded adjustment or drop (linking a
+[shelved-attempt write-up](../../docs/shelved-attempt.md) when the work is shelved), or
+start a fresh `/autoplan` run in a new `--out` directory and import its approval with
+`gstack-approvals import --autoplan` when the owner chooses a replacement design.
 
 A lane goes forward instead of stopping to fix. When one item goes bad (a page, a file,
 a test case, a line of a report), it sets that item aside, keeps the rest of the work
@@ -214,25 +253,20 @@ cheap:
 - **Start card.** Once the install check passes, a lane reads
   [lane-card.md](../../capy/skill/gstack/lane-card.md) instead of the rest of the gstack
   skill's SKILL.md. It still reads the SKILL.md sections on /gstack-ship before it ships.
-- **Tail check.** When a lane's spend passes twice the crew's median lane spend per merged
-  PR (about $50 at today's prices), it writes `handoffs/<code>/next.md` in the controller's
-  drive (what is done, what is left and what finishing costs) and tells the controller in
-  one line. The controller decides whether the lane continues, rotates to a fresh lane
-  that starts from that file, or parks. This sits below the crew's hard spend stop (a
-  per-PR figure in the controller's rules), where the lane stops and asks whether the PR
-  is still worth it. Spend is the
-  thread's credit meter, never a token count.
+- **Observational spend tracking.** Work under outcome-level authority within existing
+  gates with no agent-imposed dollar/token stops, 2x-median spend pauses, or routine
+  spend escalations. Audit existing receipts, prior findings (including triaged notes)
+  and CI before raising any blocker or explicit-cap ask, and never raise an owner picker
+  for routine internal engineering cost; only explicit owner-set caps, external spend
+  limits, or the nonblocking single-thread heads-up notice escalate to the owner. Spend
+  is tracked on the thread's list-price meter, never used as an automatic stop ceiling.
 - **Keep the PR to the end.** A lane keeps its PR until it merges or closes and hands
-  off only at that boundary, never mid-PR on a token count. When its own tokens pass
-  500M, it checks in with the controller once, then carries on unless told otherwise.
-  Standing threads that wake on every event (merge lanes, watchers, an automation's
-  standing thread) rotate at 250M own tokens or 3 days. Look at any subagent past 50M,
-  and never reuse one across PRs ([/runaway-stopper](../../runaway-stopper/SKILL.md)).
-  These lines are half their figures before 2026-11-15, because Capy's token counts have
-  read about half what they did since then for the same work. Why: every handoff wakes the
-  controller, whose tokens cost about 1.7 times a lane's, and handoffs are where orphaned
-  PRs came from. One PR went through four threads in eight hours (about 103k credits) on
-  per-thread token stops and was still a draft.
+  off only at that boundary, never mid-PR on a token count. Inspect threads and subagents
+  on concrete evidence of stalls or loops using
+  [/runaway-stopper](../../runaway-stopper/SKILL.md)'s observational telemetry (no default
+  token, age, empty-wake, or review-round stop ceilings), and never reuse a subagent
+  across PRs. Why: unnecessary token-count handoffs wake the controller and are where
+  orphaned PRs came from.
 - **Subagents earn their context.** A lane starts a subagent only for parallel work whose
   context can be thrown away, a fresh-eyes review, or a model from another family. It
   never starts one to run a step of its own procedure (a test run, a rebase, a report),
@@ -241,6 +275,21 @@ cheap:
   The brief names the compact result the subagent returns, such as a verdict line, a file
   path or a short list, and nothing else comes back. /gstack-ship is the lane's own procedure, so
   the lane runs it in its own thread; only /gstack-ship's reviewers are subagents.
+- **Task-class routing and complementary parallel work.** Keep routine Capy lanes, bounded
+  bugs, and production reviews (`specialist`, `red-team`, `adversarial-native`, `targeted`,
+  `docs`, Step 14.5) on `google/gemini-4-neon` (`xhigh`), with no automatic GPT-6.3 Astra
+  selection and no silent Astra/Sol fallback. Use `anthropic/claude-opus-5-5` solely for
+  mechanical Step 11 cross-family `outside-voice` (`COLLECT_SAME_FAMILY`) and `cyber_policy`
+  retry fallback. Explicit local Codex lanes (`gstack-crew --harness codex`) require a real
+  Codex execution host (not just a model label; when unavailable, keep the applicable existing
+  route and note the host gap rather than silently swapping). On hard problems that run
+  parallel voices, split them across complementary jobs — one implements the fix while the
+  other independently tries to break it (adversarial reproduction, verification, or review) —
+  never two duplicate implementations and never flipping models mid-run (bounded escalation
+  handoffs excepted). Preserve hard-task preflight and escalation, disjoint file ownership,
+  UX/UI specialist routing (`claude-fable-5-2`), family-independent `/gstack-ship`
+  cross-family review, eval subjects, frozen work, and existing spend limits
+  ([model-policy.md](../../docs/model-policy.md#task-class-routing-defaults)).
 
 ## New threads join the crew
 
@@ -264,12 +313,12 @@ the work's issue.
 Why: a crew thread once created a thread in another project directly. That thread ran
 outside every crew, so no Captain briefed it, tracked it or could archive it.
 
-**Finish before starting.** The Captain starts no new fix thread in a repository while
-more than 10 finished PRs (green, reviewed, waiting only to merge) sit in that
-repository's queue. It merges or closes them first, closing only as landed, superseded or
-dropped ([No orphaned work](#no-orphaned-work)). Severe hotfixes are exempt: security, data
-loss, a red main or a broken install. Why: a finished PR that waits goes stale and
-conflicting, and each new fix thread adds to a queue nobody is clearing.
+**Finish before starting.** The Captain drains finished PRs (green, reviewed, waiting
+only to merge) in a repository before starting routine new fix threads there. It merges
+or closes them first, closing only as landed, superseded or dropped
+([No orphaned work](#no-orphaned-work)). Severe hotfixes are exempt: security, data loss,
+a red main or a broken install. Why: a finished PR that waits goes stale and conflicting,
+and each new fix thread adds to a queue nobody is clearing.
 
 ## No orphaned work
 
@@ -302,7 +351,7 @@ went stale and conflicting, and started to look like junk.
   from GitHub and refuses while any is open, or while an issue in a working state (anything
   open but Backlog or Needs you) is still on the thread. It fails closed: stale, truncated or
   unreadable reads, failed gh reads and a PR state other than `OPEN`, `CLOSED` or `MERGED`
-  refuse too ([troubleshooting](../../docs/troubleshooting.md#archive-reads-stale)).
+  refuse too ([troubleshooting](troubleshooting.md#archive-reads-stale)).
   Every run prints a handoff stub (each open PR's branch, head and CI at that head, and the
   open issues) to paste into a successor brief. When an issue list has more than one page,
   read every page into `issues`.
@@ -435,6 +484,28 @@ short CEO and eng checklists (design and DX when scope has them), not those revi
 own methods, one gate revision and no carry check (docs/unattended.md). `--full` brings
 back a phase per area with two voices, each still working from a short brief (the native
 one also gets that phase's checklist).
+
+**When to escalate to `--full` or start with a discussion.** Routine features take
+`--kind feature` (the Capy default). Escalate to `--full` when the plan touches a
+high-risk area (money, billing or spend caps; auth or permissions; secrets or credentials;
+security boundaries; user data, storage or migrations; merge or release gates — matching
+the risk classes in [review-policy.md](../../docs/review-policy.md)), spans a multi-area
+architectural rewrite, or introduces a one-way door (a default flip or trust-posture
+change). The controller names `--full` in the brief (for example
+`Plan: required (--full)`), and a lane that uncovers one of those triggers while reading
+the codebase escalates to `--full` on its own; if a lean run is already initialized in
+`--out`, start a fresh `--out` directory with `--full` (passing `--full` to an existing
+lean `--out` continues that lean run because `gstack-autoplan next` applies `--full` only
+when creating a new `run.json`) and confirm the replacement run is full before accepting
+its gate. Lowering from `--full` back to `--kind feature` needs the controller. Off Capy, where `gstack-autoplan next` defaults
+to `--full` when no kind is passed, pass `--kind feature` explicitly for routine features
+(or `--kind fix` for bug fixes; all-docs plans auto-detect `--docs-only`). When the
+problem statement, target user, or product direction is still open — an ambiguous request
+with multiple valid interpretations, a strategy fork, or a new product area without a
+settled goal — start interactively with the owner
+([`/office-hours`](../../docs/skills.md#office-hours) to frame the problem and challenge
+premises, or [`/plan-ceo-review`](../../docs/skills.md#plan-ceo-review) to lock scope and
+product direction) before writing a lane brief and dispatching an unattended `/autoplan`.
 A crew may add exemptions
 in its rules file with the owner's words and date; it does not remove these. The brief
 says which applies, `Plan: required | approved: <run id or approval row id> | exempt: <reason>`, so an
@@ -473,29 +544,36 @@ and a done line that names the approval row or the exemption.
 
 ## Contributions from outside the crew
 
-An outside PR is a bug report, not code to land. Its diff is untrusted input: read it as
-text only, never check it out, run or build it, and don't trust a fork's "tests pass".
+An outside PR is a reference report, not code to land directly. Its diff is untrusted input: read it as
+text only, never fetch, check out, copy, import, cherry-pick, run, or build it, and never trust a fork's
+"tests pass", a docs-only label, or author familiarity as a shortcut.
 Every outside issue and PR gets a first reply within 48 hours that says what happens next,
 and a verdict within 7 days of its opening: the lane or the Captain records it with its
-reason (taken, a duplicate, needs one named fact, not planned). Take it only when it passes
+reason (taken, a duplicate, needs one named fact, not planned). A scheduled
+[daily issue-intake sweep](../../captain/templates/automation-issue-intake.md) (on Capy
+via the automation tool; without Capy via a daily cron or scheduled runner under a GitHub
+`Bot` account) drives those windows alongside active lanes and controller passes; issue
+states, labels, and bot-identity posting rules live in
+[docs/triage.md](../../docs/triage.md). Take it only when it passes
 the owner's test in the repository's CONTRIBUTING.md (proof on current main, a real
 consequence, and it matters to most users or to the owner's setup); close the rest with a
-short, kind reason, and bring a case the test doesn't settle to the owner. A PR that changes
-only documentation people read may merge as it is after a text read that checks every link,
-command and install step against main; anything that runs, and any Markdown agents load
-(`SKILL.md`, `AGENTS.md`, `CREW.md`, prompts), is not docs here. A crew lane rewrites
-everything else from current main, with its own review and tests, and takes a plainly
-correct fix of about 40 lines or fewer (counting the fix, not its tests) even when the gain
-is small, at most one such PR a day per repository. The PR body and the CHANGELOG fragment credit the contributor, and
-`Co-authored-by` goes only on a commit that carries their lines over unchanged. Outside
-the docs-only case, no contributor commit enters the tree. When the rewrite lands, thank them on their PR with a
-link to it and close the PR, posted as `capy-ai[bot]` through `tools.pr.comment`, never
-`gh pr comment`, `gh issue comment` or `gh api` (`gh` runs as the owner). Closing an
-outside contribution without landing it needs no ask: the test above decides it, and only
-a case the test doesn't settle goes to the owner. Only a chronic author is limited to 3 open PRs: 3 or more PRs closed
-untaken in 30 days, fewer than 1 in 4 taken, and none taken (merged or rebuilt) in the
-last 90 days; the note that closes an extra PR says the limit lifts once one is taken. The
-repository's own statement of these steps is
+short, kind reason, and bring a case the test doesn't settle to the owner. Every accepted
+outside contribution — including documentation-only and typo PRs, code, tests, and any
+Markdown agents load (`SKILL.md`, `AGENTS.md`, `CREW.md`, prompts) — is rebuilt
+independently by a crew lane on a fresh branch from `origin/main` with its own review and
+checks. A crew lane takes a plainly correct fix of about 40 lines or fewer (counting the
+fix, not its tests) even when the gain is small, at most one such PR a day per repository.
+No external branch or contributor commit enters the tree on a crew rebuild; any exception
+to merge an external PR directly requires explicit review and approval from an authorized
+human maintainer. The PR body and the CHANGELOG fragment credit the contributor by handle.
+When the rebuild lands, thank them on their PR with a link to it and close the PR, posted
+as `capy-ai[bot]` through `tools.pr.comment`, never `gh pr comment`, `gh issue comment`
+or `gh api` (`gh` runs as the owner). Closing an outside contribution without landing it
+needs no ask: the test above decides it, and only a case the test doesn't settle goes to
+the owner. Only a chronic author is limited to 3 open PRs: 3 or more PRs closed untaken in
+30 days, fewer than 1 in 4 taken, and none taken (rebuilt or approved by a human
+maintainer) in the last 90 days; the note that closes an extra PR says the limit lifts once
+one is taken. The repository's own statement of these steps is
 [CONTRIBUTING.md](../../CONTRIBUTING.md#how-a-contributors-pr-lands).
 
 Why: the owner, 2026-11: "i want us to rewrite / run our own review on all bug fixes
@@ -666,7 +744,7 @@ commits. Each PR merges at its own green head, and versions are set at release
    [the check](#no-orphaned-work).
 3. Release: before each regular stable cut (Monday and Thursday, 14:00 UTC), and in the same
    turn it lands a PR whose fragment carries `important:` (the READY says `rides the daily
-   cut`; [releases.md](../../docs/releases.md#the-daily-check)), the Captain runs
+   cut`; [release-cut.md](release-cut.md#the-daily-check)), the Captain runs
    `gstack-release-stamp open`, waits for the release PR's checks, then lands it with
    `gstack-ship-queue land --pr <n> --pin <head>` (no /gstack-ship receipt or READY note needed for a
    `release/<version>` head). The cut then tags the new version
@@ -681,7 +759,7 @@ What to do with each refusal (nothing was merged unless the code says so):
 | `QUEUE_RECEIPT_MISSING` / `QUEUE_RECEIPT_STALE` | lane | /gstack-ship at the pin |
 | `QUEUE_NOT_READY` | lane, or Captain | no READY note: `ready --pr <n> --no-screen` at the pin; `merge: train`: use the train; closed or retargeted PR: as named |
 | `QUEUE_LAND_CHECKS` | Captain, then lane | pending: `gstack-pr-wait <n> --until green` and rerun; red: back to the lane (rule 16 rerun for a flaky case); missing: dispatch the workflow on the branch |
-| `QUEUE_LAND_MERGED_CHECKS` | Captain, then lane | the message says the checks changed files land's git or gh calls read: hold, nothing goes back to the lane yet; restore each named path from a trusted copy, release the lock with `land --pr <n> --pin <sha>` (no `--allow-repo-commands`), and find out why the checks wrote there. Otherwise a `land.merged_checks` command failed, or the `land.merged_ci` run was red, on the pin merged onto main: one rerun for a flaky case (rule 16; for a red `land.merged_ci` run that is `gh run rerun <id>` then land, since land reuses that run), else back to the lane, which merges main (rule 19), fixes it, /gstack-ship, `ready`, new READY ([troubleshooting](../../docs/troubleshooting.md#queue-land-merged-checks)) |
+| `QUEUE_LAND_MERGED_CHECKS` | Captain, then lane | the message says the checks changed files land's git or gh calls read: hold, nothing goes back to the lane yet; restore each named path from a trusted copy, release the lock with `land --pr <n> --pin <sha>` (no `--allow-repo-commands`), and find out why the checks wrote there. Otherwise a `land.merged_checks` command failed, or the `land.merged_ci` run was red, on the pin merged onto main: one rerun for a flaky case (rule 16; for a red `land.merged_ci` run that is `gh run rerun <id>` then land, since land reuses that run), else back to the lane, which merges main (rule 19), fixes it, /gstack-ship, `ready`, new READY ([troubleshooting](troubleshooting.md#queue-land-merged-checks)) |
 | `QUEUE_LAND_NOT_CLEAN` | lane, or Captain | `CONFLICTING`, or the pin conflicts with main's tip on a stale base: the lane merges main (rule 19), /gstack-ship, `ready`; `UNKNOWN`: rerun in a minute |
 | `QUEUE_TRAIN_FROZEN` / `QUEUE_LAND_LOCKED` | Captain | finish the repair or the holder first. land takes over a lock whose land exited or expired by itself; a lock it refuses says why: a land still running (wait, or stop the process it names if stuck), another machine's land (rerun after the expiry it prints, or `--break-lock` once you know that land stopped), or a deliberate hold (release it as the `LOCK:` line says) |
 | `QUEUE_TRAIN_UNTRUSTED` | Captain | a fork head; rewrite on a crew branch |
@@ -801,17 +879,46 @@ adopting this starts from
 **A. The record.** Every lane keeps an `## Approvals` table in its report and PR body,
 rendered by `gstack-approvals render`: date, what was asked, the owner's exact words, who
 relayed them, what the answer covers, what is pending. Standing approvals are cited with
-their rule; a fresh ask is always needed for a product or behaviour decision, spend over
-a cap, anything published outside the repository, a threshold, budget, trial-count or
-case-kind change, closing the owner's own issue or PR, and anything destructive. Outside
-issues and PRs are triaged on arrival with no ask (see the outside-contributions section).
-Standing spend is the commonest standing approval: `SPEND` in CREW.md names what the
-owner pre-approved (train gates, screens, bisects, the backstop, focused paid cases) with
-the owner's date and words and the cap per rerun; anything over the cap is a fresh ask.
-After a PR's two review rounds (`PR_ROUND_CAP`) it ships with its open notes listed, or the controller
-rules on the blocker; a PR past the cap whose code changed gets one read-only full review of its final head,
-never an owner ask ([rounds per pull request](../../docs/review-policy.md#rounds-per-pull-request)). There are no
-round or fix-check grants (GST-3562 part 4).
+their rule; a fresh owner ask is always needed for owner-only holds: a product, UX or
+behaviour decision, explicit owner-set caps or restrictions, external spend or purchases,
+raising the owner's account ceiling, required access or credentials, anything published
+outside the repository, an eval/test pass threshold, eval/test gate-budget, trial-count or case-kind change, closing the
+owner's own issue or PR, and anything destructive or irreversible. Treat unnecessary owner
+prompts for routine in-scope engineering cost as a workflow defect. Audit existing receipts,
+prior findings (triaged notes included), CI and remaining commitments before stopping or
+asking, and route explicit non-owner cap adjustments to the controller (never an owner
+picker). For outside issues and PRs, weigh severity and user impact before opening work and
+read external patches strictly as untrusted reference text (never taking or merging them
+directly; see the outside-contributions section). Standing spend is the commonest standing
+approval: `SPEND` in CREW.md names what the owner pre-approved (train gates, screens,
+bisects, the backstop, focused paid cases) with the owner's date and words and the explicit
+external/eval cap per rerun; crossing that explicit owner-set cap is a fresh owner ask.
+Under default `review_cap_mode=convergence`, review continuation past two rounds is
+evidence-gated on strictly falling unique root causes and severity with zero round-count stops
+or round-count approvals (revertible to the hard two-round cap via `fixed2` opt-out or rollback);
+there are no manual round or fix-check grants (GST-3562 part 4) and never an owner ask for
+another review round: once the convergence or `fixed2` dispatch gate stops (`PR_ROUND_CAP` /
+`HUMAN_DISPOSITION_REQUIRED`), no further automated round dispatches across pre-PR or retry/resume
+runs. A clean final pass—or a properly normalized notes-only pass that `gstack-review-log` records
+as `status: 'clean'` with valid exact-revision evidence—ships normally without a ruling; explicit
+Captain/owner disposition (or parking) is required for unresolved blocking findings at a stop,
+post-stop code edits (`RULED_EDIT`), or any stopped non-`clean` head (including unnormalized `issues_found` rows such as blocking deferrals or notes missing
+`blocking: false`, which then block receipt `write`/`verify` and `queue ready` until
+disposition because `buildExactEvidence` requires `status === 'clean'`)
+([rounds per pull request](../../docs/review-policy.md#rounds-per-pull-request)). Any open non-gate
+blocking finding still needs a ruled note via `gstack-approvals rule`
+([ship-policy.md](../../docs/ship-policy.md#ruled-notes); a gate finding carrying a `gate_id`
+is never closed by `rule` and requires the owner's words via `gstack-approvals gate`,
+[gate dispositions](../../docs/ship-policy.md#gate-dispositions)): under policy, the controller may
+rule directly only where the repository's or crew's policy explicitly delegates that ruling
+without crossing owner-only boundaries, whereas shipping past a genuine blocking finding is
+a cited owner approval relayed with `--words`, `--by` and `--owner-ref`. In the CLI today,
+`gstack-approvals rule` enforces `--owner-ref` while a `/gstack-ship` run is open on the
+checkout (including `stopped`, `legacy` and `unreadable` run records;
+[troubleshooting](troubleshooting.md#approval-ruling-run-open)) and does not enforce
+`--owner-ref` once the run has ended (`finished` or `abandoned`), accepting `--words` with
+any non-gstack `--by`; controllers and lanes should still pass `--owner-ref` whenever
+relaying a cited owner approval to ship past a genuine blocker even after a run ends.
 
 **B. The plan ask** ([template](../../captain/templates/plan-ask.md)): before → after, why it
 matters, what caused this work, the big decisions, and what we need from you in the ask
@@ -842,7 +949,7 @@ the decision is about. An ask that cannot be put this way is not ready to send.
 
 Letters repeat across asks, so each ask's reply line starts with its choice id
 (`ui-craft-7f2a: do it`, `ui-craft-7f2a: A2`); a line carrying another ask's id is refused,
-not applied ([choice pages](../../docs/owner-answers.md#choice-pages)). For a plan gate,
+not applied ([choice pages](../../docs/choice-pages.md#choice-pages)). For a plan gate,
 `gstack-owner-brief render --html <file> --out <run dir>` writes the ask as one page with a
 Copy choices bar; share it through the person's Drive or a published preview, and pass
 their pasted line to `gstack-autoplan answer --reply` as written.
@@ -896,30 +1003,33 @@ rerun reports its spend.
 ## Spend ceilings and self-correction sweeps
 
 A crew that adds up its spend only after the week ends finds the waste a week late. Three
-standing habits catch it while it can still be stopped: a weekly ceiling, a daily spend
-audit with a stall check, and a blind self-audit by other model families. Which model a
-thread runs on is the biggest single lever; [model-policy.md](../../docs/model-policy.md#when-to-pay-for-the-frontier-tier)
-has the break-even check for paying the frontier tier.
+standing habits keep spend visible without agent-imposed pauses: explicit owner-configured
+ceilings when set, a daily observational spend audit, and a blind self-audit by other model families. Which model a
+thread runs on is the biggest single lever; [model-policy.md](../../docs/model-policy.md#task-class-routing-defaults)
+holds the task-class routing defaults and [when to pay for the frontier tier](../../docs/model-policy.md#when-to-pay-for-the-frontier-tier)
+has the break-even check.
 
-**The weekly ceiling.** The owner sets one weekly ceiling for the account and splits it
-into crew shares. Each controller copies the [spend-ceiling template](../../captain/templates/spend-ceiling.md)
-into its drive and names it in `CREW.md`'s `SPEND` parameter.
+**Observational spend tracking and explicit owner caps.** Crews track spend
+observationally with no agent-imposed weekly-share pauses or default dollar/token stops,
+while strictly preserving explicit owner-set caps, frozen study budgets, external spend
+limits, and provider/account ceilings. When the owner configures an explicit ceiling in
+the [spend-ceiling template](../../captain/templates/spend-ceiling.md), name it in
+`CREW.md`'s `SPEND` parameter.
 
 - Count the host's list-price cost per thread, archived threads included (on Capy,
   `cost.dollars`), never a billed or charged figure: a bring-your-own-key or subscription route bills little or
   nothing and hides the real spend.
-- Tell the owner at 75% and at 100% of the crew's share. At 100% the crew finishes its open
-  PRs and starts no new threads until the week resets. Severe hotfixes (security, data
-  loss, a red main, a broken install) are exempt.
-- Shares move between crews only zero-sum: one crew's share goes up only when another's
-  goes down by the same amount, and the total rises only on the owner's word.
-- Give the owner a heads-up before any one thread passes the template's single-thread
-  figure; below it, nobody asks or reports.
+- Audit existing receipts, prior findings (including triaged notes), CI and remaining work
+  before raising any blocker or explicit-cap ask, and never raise an owner picker for
+  routine internal engineering cost.
+- Give the owner a single nonblocking heads-up before any one thread crosses the
+  template's single-thread heads-up figure, and stop only on explicit owner-set caps,
+  frozen study caps, external spend limits, or provider/account ceilings.
 - Tripwire: a model the team expected to run on a seat plan (rather than a per-token key)
   running on any other route is reported the same day, because it means a setting moved.
 
-gstack cannot read a host's cost data, so the ceiling is a rule plus a copy-paste check in
-the template, not a meter.
+gstack cannot read a host's cost data, so spend tracking is a copy-paste audit check in
+the template, not an automatic stop meter.
 
 **The daily spend audit.** Once a day the controller, or an automation thread in its crew,
 runs the program in the [spend-audit template](../../captain/templates/spend-audit.md) and
@@ -932,8 +1042,9 @@ saves the filled template as `reports/spend-audit-<date>.md`:
    sit in their own column beside it and are never folded in, because almost every
    cache-heavy agent thread passes 100x once they are. The ratio is a starting point:
    calibrate it on one week of the crew's own threads before acting on it.
-3. Standing threads rotate at 250M own tokens or 3 days, as [Lane context](#lane-context)
-   says; the audit lists any thread past either.
+3. Run [/runaway-stopper](../../runaway-stopper/SKILL.md) observationally to list top
+   spend threads, cold/empty-wake ratios, and genuine stalls (no default 250M or 3-day
+   rotation stop).
 4. Stall check: every thread idle 8 hours or more gets one label: should have continued
    (send its next step), waiting on people (name who and for what) or parked on purpose
    (name what wakes it). A thread holding an open PR is never flagged for archiving
@@ -942,7 +1053,14 @@ saves the filled template as `reports/spend-audit-<date>.md`:
 Once a week the audit adds three lines that tie spend to what users got: the self-plumbing
 share (merged PRs that changed only the team's own tooling, out of all merged PRs), the
 owner's reaction on first use of each thing shipped to them that week, and the product
-outcomes published that week.
+outcomes published that week. Crew reporting and weekly retros also track four
+observational operational metrics—**approval wait**, **repeat defects**, **time to first
+usable result**, and **owner interruptions**—to surface workflow drag without adding any
+new mandatory gate or background daemon.
+
+### CI and runner cost audits
+
+Before merging workflow or ephemeral-VM changes, crews catch runner pricing regressions, missing `cancel-in-progress` concurrency, unpaginated CI history scripts, and oversized VM defaults offline with `/ci-audit` (`gstack-ci-audit static` and `gstack-ci-audit diff --base origin/main`). Record provider spend-alert verification in `.gstack/ci-audit.json` (`billing_alert.verified_at`) and refresh it at least every 90 days.
 
 **The blind self-audit.** At a cadence the crew sets, and after any run of reverts or red
 mains, the controller runs the [self-audit template](../../captain/templates/self-audit.md):

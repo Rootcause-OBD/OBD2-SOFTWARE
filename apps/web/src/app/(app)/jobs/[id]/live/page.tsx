@@ -2,9 +2,11 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Gauge } from "@/components/charts/Gauge";
 import { Sparkline } from "@/components/charts/LineChart";
 import { Oscilloscope } from "@/components/charts/Oscilloscope";
-import { Badge, Banner, Button, Card, EmptyState, Select, Spinner } from "@/components/ui";
+import { RecordingReplay, type ReadingsView } from "@/components/job/RecordingReplay";
+import { Badge, Banner, Button, ButtonLink, Card, EmptyState, Select, Spinner } from "@/components/ui";
 import { useAuth } from "@/context/auth";
 import { PID_WINDOW_MS, useEdge, type PidSeries } from "@/context/edge";
 import { useJob } from "@/context/job";
@@ -38,6 +40,9 @@ export default function LivePage() {
   const [charts, setCharts] = useState<number[]>(DEFAULT_CHARTS);
   const [windowMs, setWindowMs] = useState(60_000);
   const [paused, setPaused] = useState<number | null>(null);
+  const [view, setView] = useState<ReadingsView>("tiles");
+  // Bumped when a recording stops, so the replay below loads what was just saved.
+  const [savedAt, setSavedAt] = useState(0);
 
   // Recording to the job: one sample per PID per second, flushed every 5 s.
   const [recording, setRecording] = useState(false);
@@ -103,17 +108,42 @@ export default function LivePage() {
   const stop = async () => {
     setRecording(false);
     await flush();
+    setSavedAt(Date.now());
     void reload();
   };
 
   if (!job) return null;
   const open = job.status === "OPEN";
 
+  const viewSwitch = (
+    <div role="group" aria-label="Show readings as" className="inline-flex rounded-lg border border-line p-0.5">
+      {(["tiles", "gauges"] as const).map((v) => (
+        <button
+          key={v}
+          type="button"
+          aria-pressed={view === v}
+          onClick={() => setView(v)}
+          className={`min-h-[40px] rounded-md px-3 text-sm font-semibold ${view === v ? "bg-raised text-text" : "text-muted hover:text-text"}`}
+        >
+          {v === "tiles" ? "Tiles" : "Gauges"}
+        </button>
+      ))}
+    </div>
+  );
+  const replay = job.edge_session_id ? (
+    <RecordingReplay jobId={job.id} token={token} refreshKey={savedAt} view={view} />
+  ) : null;
+
   if (!connected) {
     return (
-      <EmptyState title="No live data" action={<Link href="/devices" className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center text-sm font-semibold text-accent-ink underline">Connect a device</Link>}>
-        Live data streams while a vehicle is connected. {edge.ready ? "Choose an adapter on Devices." : "The diagnostic daemon isn't connected."}
-      </EmptyState>
+      <div className="space-y-4">
+        <EmptyState title="No live data" action={<Link href="/devices" className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center text-sm font-semibold text-accent-ink underline">Connect a device</Link>}>
+          Live data streams while a vehicle is connected. {edge.ready ? "Choose an adapter on Devices." : "The diagnostic daemon isn't connected."}
+          {job.edge_session_id ? " Anything recorded to this job can be replayed below." : ""}
+        </EmptyState>
+        {replay ? <div className="flex justify-end">{viewSwitch}</div> : null}
+        {replay}
+      </div>
     );
   }
 
@@ -143,6 +173,7 @@ export default function LivePage() {
         subtitle={`${series.length} PID${series.length === 1 ? "" : "s"} streaming from ${edge.link?.adapter?.display_name ?? edge.link?.adapterId}`}
         actions={
           <>
+            {viewSwitch}
             <Select
               label="Window"
               hideLabel
@@ -172,6 +203,9 @@ export default function LivePage() {
                 </Button>
               )
             ) : null}
+            <ButtonLink href={job ? `/jobs/${job.id}/history` : "/jobs"} size="sm">
+              History
+            </ButtonLink>
           </>
         }
       >
@@ -182,7 +216,7 @@ export default function LivePage() {
               {buffer.current.length ? `, ${buffer.current.length} waiting` : ""}.
             </Banner>
           ) : recorded ? (
-            <Banner tone="ok">{formatNumber(recorded)} readings saved to this job. They appear in the report.</Banner>
+            <Banner tone="ok">{formatNumber(recorded)} readings saved to this job. Replay them below; they also appear in the report.</Banner>
           ) : null}
           {recordError ? <Banner tone="warn" title="Recording paused on an error; retrying">{recordError}</Banner> : null}
           {paused ? <Banner tone="neutral">Charts paused. Data is still being collected.</Banner> : null}
@@ -193,14 +227,35 @@ export default function LivePage() {
               {series.map((s) => {
                 const last = s.points.at(-1);
                 const charted = charts.includes(s.pid);
+                const toggleChart = () =>
+                  setCharts((c) => (charted ? c.filter((p) => p !== s.pid) : [...c, s.pid].slice(-MAX_CHARTS)));
+                if (view === "gauges") {
+                  let lo = Infinity;
+                  let hi = -Infinity;
+                  for (const p of s.points) {
+                    if (p.v < lo) lo = p.v;
+                    if (p.v > hi) hi = p.v;
+                  }
+                  return (
+                    <li key={s.pid}>
+                      <Gauge
+                        pid={s.pid}
+                        name={s.name}
+                        unit={s.unit}
+                        value={last?.v ?? null}
+                        seen={lo <= hi ? { lo, hi } : null}
+                        pressed={charted}
+                        onToggle={toggleChart}
+                      />
+                    </li>
+                  );
+                }
                 return (
                   <li key={s.pid}>
                     <button
                       type="button"
                       aria-pressed={charted}
-                      onClick={() =>
-                        setCharts((c) => (charted ? c.filter((p) => p !== s.pid) : [...c, s.pid].slice(-MAX_CHARTS)))
-                      }
+                      onClick={toggleChart}
                       className={`w-full rounded-lg border p-2.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-(--focus) ${
                         charted ? "border-blue-ink bg-raised" : "border-line bg-raised hover:border-faint"
                       }`}
@@ -239,6 +294,7 @@ export default function LivePage() {
           <Badge>Not supported</Badge> {charts.filter((p) => !bySeries.has(p)).map(pidLabel).join(", ")} isn&apos;t reported by this vehicle.
         </p>
       ) : null}
+      {recording ? null : replay}
     </div>
   );
 }

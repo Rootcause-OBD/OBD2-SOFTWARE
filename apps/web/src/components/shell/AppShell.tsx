@@ -16,13 +16,25 @@ import { APP_NAME } from "@/lib/config";
 import { TIER_LABEL } from "@/lib/entitlements";
 import { formatDateTime, relative } from "@/lib/format";
 
-const NAV = [
+function KeyIcon() {
+  return (
+    <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" className="inline-block align-[-2px]">
+      <circle cx="5" cy="8" r="3" />
+      <path d="M8 8h7M12.5 8v2.5M14.5 8v2" />
+    </svg>
+  );
+}
+
+const NAV: { href: string; label: string; icon: React.ReactNode }[] = [
   { href: "/home", label: "Home", icon: "⌂" },
-  { href: "/jobs", label: "Vehicles & jobs", icon: "▤" },
+  { href: "/jobs", label: "Jobs", icon: "▤" },
+  { href: "/vehicles", label: "Vehicles", icon: "▣" },
   { href: "/devices", label: "Devices", icon: "⎔" },
-  { href: "/key-programming", label: "Key programming", icon: "⚿" },
+  { href: "/key-programming", label: "Key programming", icon: <KeyIcon /> },
   { href: "/knowledge", label: "Knowledge", icon: "❖" },
+  { href: "/fleet", label: "Fleet", icon: "▦" },
   { href: "/workshop", label: "Workshop", icon: "⚙" },
+  { href: "/help", label: "Help", icon: "?" },
 ];
 
 const ADMIN_NAV = [
@@ -63,13 +75,56 @@ function NavLinks({ onNavigate }: { onNavigate?: () => void }) {
   );
 }
 
+/** What the top-bar chips show, for widths where they are hidden (sidebar below xl, phone menu). */
+function ShellStatus({ withJob, withLease = true, onNavigate, className }: { withJob?: boolean; withLease?: boolean; onNavigate?: () => void; className?: string }) {
+  const { me } = useAuth();
+  const { lease, ready } = useEdge();
+  const { active } = useActiveJob();
+  if (!me) return null;
+  const used = me.usage.ai_diagnoses_used;
+  const limit = me.entitlements.ai_diagnoses;
+  const row = "flex min-h-[44px] flex-col justify-center rounded-lg border border-line bg-raised px-3 text-xs leading-tight hover:border-muted";
+  return (
+    <div className={cx("space-y-2", className)}>
+      {withJob ? (
+        active ? (
+          <Link href={`/jobs/${active.id}`} onClick={onNavigate} className={row}>
+            <span className="truncate font-semibold">{active.vehicle_label || "Unnamed vehicle"}</span>
+            <span className="truncate font-mono text-[11px] text-muted">
+              {active.vin_redacted ?? "VIN not read"} {active.status === "CLOSED" ? "· closed" : ""}
+            </span>
+          </Link>
+        ) : (
+          <Link href="/jobs/new" onClick={onNavigate} className={cx(row, "border-dashed text-muted")}>
+            No vehicle · Start a job
+          </Link>
+        )
+      ) : null}
+      <Link href="/workshop/billing" onClick={onNavigate} className={row}>
+        <span className="font-semibold">{TIER_LABEL[me.entitlements.tier]} plan</span>
+        <span className="tabular text-[11px] text-muted">
+          AI {used}/{limit} this month
+        </span>
+      </Link>
+      {withLease && ready && lease ? (
+        <Link href="/devices#lease" onClick={onNavigate} className={row}>
+          <span className="font-semibold">Lease: {TIER_LABEL[lease.lease_tier]}</span>
+          <span className="text-[11px] text-muted">
+            {lease.expires_at ? `ends ${relative(new Date(lease.expires_at))}` : "read-only, no expiry"}
+          </span>
+        </Link>
+      ) : null}
+    </div>
+  );
+}
+
 function WorkshopSwitcher() {
   const { me, switchWorkspace } = useAuth();
   const [error, setError] = useState<string | null>(null);
   if (!me) return null;
   const label = (
     <span className="flex min-w-0 flex-col items-start leading-tight">
-      <span className="max-w-[88px] truncate sm:max-w-[160px]">{me.workspace.name}</span>{" "}
+      <span className="max-w-[56px] truncate sm:max-w-[160px]">{me.workspace.name}</span>{" "}
       <span className="text-[11px] font-normal text-muted">{(ROLE_LABEL[me.workspace.role as TeamRole] ?? me.workspace.role).toLowerCase()}</span>
       <span className="sr-only">. Switch workshop</span>
     </span>
@@ -132,9 +187,6 @@ function DeviceChip() {
   let tone = "bg-faint";
   let text = "Daemon";
   let sub = "";
-  // Phones have no room for the safety badge, so the chip says the mode there.
-  const phoneMode =
-    snapshot.phase === "ready" && link?.state === "CONNECTED" ? (link.safetyMode === "ACTIVE_CONFIRMED" ? "Active" : "Read-only") : null;
   if (snapshot.phase === "ready") {
     if (link?.state === "CONNECTED") {
       tone = "bg-ok";
@@ -169,27 +221,34 @@ function DeviceChip() {
     tone = "bg-warn";
     text = "Connecting…";
   }
+  const demo = mode === "browser-sim";
   return (
     <Link
       href="/devices"
-      className="flex min-h-[44px] min-w-0 max-w-[220px] items-center gap-2 rounded-lg border border-line bg-raised px-2.5 text-xs hover:border-muted"
+      // In demo mode a phone shows only the DEMO badge, and the chip must not
+      // shrink below it or the badge spills over the safety badge.
+      className={cx(
+        "flex min-h-[44px] max-w-[220px] items-center gap-2 rounded-lg border border-line bg-raised px-2.5 text-xs hover:border-muted",
+        demo ? "shrink-0 sm:min-w-0 sm:shrink" : "min-w-0",
+      )}
     >
-      <span aria-hidden className={cx("h-2.5 w-2.5 shrink-0 rounded-full", tone)} />
-      <span className="flex min-w-0 flex-col leading-tight">
+      <span aria-hidden className={cx("h-2.5 w-2.5 shrink-0 rounded-full", tone, demo && "hidden sm:block")} />
+      <span className={cx("flex min-w-0 flex-col leading-tight", demo && "sr-only sm:not-sr-only")}>
         <span className="truncate font-semibold">{text}</span>{" "}
-        {sub ? (
-          <span className="truncate text-[11px] text-muted">
-            {phoneMode ? (
-              <span className="sm:hidden">
-                <span className={phoneMode === "Active" ? "font-semibold text-warn" : "font-semibold text-ok"}>{phoneMode}</span> ·{" "}
-              </span>
-            ) : null}
-            {sub}
-          </span>
-        ) : null}
+        {sub ? <span className="truncate text-[11px] text-muted">{sub}</span> : null}
         <span className="sr-only">. Open Devices</span>
       </span>
-      {mode === "browser-sim" ? <Badge tone="warn">DEMO</Badge> : null}
+      {demo ? (
+        <>
+          {/* Wrappers carry the breakpoints: Badge's own inline-flex beats "hidden". */}
+          <span className="shrink-0 sm:hidden">
+            <Badge tone="warn" icon={false}>DEMO</Badge>
+          </span>
+          <span className="hidden shrink-0 sm:inline">
+            <Badge tone="warn">DEMO</Badge>
+          </span>
+        </>
+      ) : null}
     </Link>
   );
 }
@@ -216,10 +275,19 @@ function LeaseChip() {
 function SafetyBadge() {
   const { link } = useEdge();
   if (!link || link.state !== "CONNECTED") return null;
-  // Wrapped: Badge sets its own display, which beats a "hidden" class on it.
+  // Always shown, phones included: whether the session can change the vehicle
+  // matters most there. The short label keeps the top bar inside a phone screen
+  // (Badge's own inline-flex beats a "hidden" class, so it can't be hidden).
+  const active = link.safetyMode === "ACTIVE_CONFIRMED";
+  const full = active ? "Active (confirmed)" : "Silent (read-only)";
   return (
-    <span className="hidden sm:block">
-      {link.safetyMode === "ACTIVE_CONFIRMED" ? <Badge tone="warn">Active (confirmed)</Badge> : <Badge tone="ok">Silent (read-only)</Badge>}
+    <span title={`Safety mode: ${full}`} aria-label={`Safety mode: ${full}`} role="status">
+      <span aria-hidden="true" className="sm:hidden">
+        <Badge tone={active ? "warn" : "ok"} icon={false}>{active ? "Active" : "Read-only"}</Badge>
+      </span>
+      <span aria-hidden="true" className="hidden sm:inline">
+        <Badge tone={active ? "warn" : "ok"}>{full}</Badge>
+      </span>
     </span>
   );
 }
@@ -267,6 +335,22 @@ function UserMenu() {
               {me ? (ROLE_LABEL[me.workspace.role as TeamRole] ?? me.workspace.role).toLowerCase() : ""} at {me?.workspace.name}
             </p>
           </div>
+          <MenuItem
+            onSelect={() => {
+              close();
+              router.push("/settings");
+            }}
+          >
+            Account settings
+          </MenuItem>
+          <MenuItem
+            onSelect={() => {
+              close();
+              router.push("/audit");
+            }}
+          >
+            Activity log
+          </MenuItem>
           <MenuItem
             onSelect={() => {
               toggle();
@@ -335,7 +419,7 @@ function MobileNav() {
       {open ? createPortal(
         <div className="fixed inset-0 z-50 lg:hidden" role="dialog" aria-modal="true" aria-label="Menu">
           <div className="absolute inset-0 bg-black/60" onClick={() => setOpen(false)} />
-          <div ref={panel} className="absolute inset-y-0 left-0 w-72 overflow-y-auto border-r border-line bg-panel p-4">
+          <div ref={panel} className="absolute inset-y-0 left-0 w-72 max-w-[85vw] overflow-y-auto border-r border-line bg-panel p-4">
             <div className="mb-4 flex items-center justify-between">
               <BrandLockup />
               <Button variant="ghost" size="sm" onClick={() => setOpen(false)} aria-label="Close menu">
@@ -343,6 +427,7 @@ function MobileNav() {
               </Button>
             </div>
             <NavLinks onNavigate={() => setOpen(false)} />
+            <ShellStatus withJob onNavigate={() => setOpen(false)} className="mt-6 border-t border-line pt-4" />
           </div>
         </div>,
         document.body,
@@ -403,14 +488,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <BrandLockup />
         </Link>
         <NavLinks />
+        {/* The plan and lease chips only fit the top bar from xl up. */}
+        <ShellStatus withLease={false} className="mt-6 border-t border-line pt-4 xl:hidden" />
       </aside>
       <div className="min-w-0">
         <header className="no-print sticky top-0 z-30 border-b border-line bg-bg/95 backdrop-blur">
-          <div className="flex min-w-0 items-center gap-2 px-3 py-2 sm:px-4">
+          <div className="flex min-w-0 items-center gap-1.5 px-3 py-2 sm:gap-2 sm:px-4">
             <MobileNav />
             <WorkshopSwitcher />
             <VehicleChip />
-            <div className="ml-auto flex min-w-0 items-center gap-2">
+            <div className="ml-auto flex min-w-0 items-center gap-1.5 sm:gap-2">
               <DeviceChip />
               <LeaseChip />
               <SafetyBadge />

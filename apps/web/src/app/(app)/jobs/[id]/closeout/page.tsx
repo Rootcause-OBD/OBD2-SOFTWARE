@@ -216,7 +216,7 @@ export default function CloseoutPage() {
         <ul className="space-y-2 text-sm">
           <li className="flex gap-2">
             {codes.length ? <Badge tone="ok">Done</Badge> : <Badge tone="warn">Missing</Badge>}
-            <span>Codes recorded {codes.length ? `(${codes.join(", ")})` : <Link className="underline" href={`/jobs/${job.id}`}>scan now</Link>}</span>
+            <span>Codes recorded {codes.length ? `(${codes.join(", ")})` : <Link className="underline" href={`/jobs/${job.id}/scan`}>scan now</Link>}</span>
           </li>
           <li className="flex gap-2">
             {job.diagnosis ? <Badge tone="ok">Done</Badge> : <Badge>Optional</Badge>}

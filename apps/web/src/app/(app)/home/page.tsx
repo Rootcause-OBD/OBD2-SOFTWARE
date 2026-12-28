@@ -137,6 +137,22 @@ export default function HomePage() {
               <p className="text-sm text-muted">{edge.mode === "browser-sim" ? "Browser demo is off." : "Daemon not connected."}</p>
             )}
           </Card>
+          <Card title="Workshop">
+            <ul className="grid grid-cols-2 gap-2 text-sm">
+              {[
+                ["/vehicles", "Vehicles"],
+                ["/fleet", "Fleet"],
+                ["/help", "First scan"],
+                ["/settings", "Account"],
+              ].map(([href, label]) => (
+                <li key={href}>
+                  <Link href={href} className="inline-flex min-h-[44px] w-full items-center rounded-lg border border-line px-3 font-semibold hover:bg-raised">
+                    {label}
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          </Card>
           <Card title="This month" actions={<Link href="/workshop/billing" className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center text-sm font-semibold text-accent-ink underline">Plan</Link>}>
             <div className="space-y-3">
               <Meter label="AI diagnoses & questions" used={me.usage.ai_diagnoses_used} limit={me.entitlements.ai_diagnoses} />

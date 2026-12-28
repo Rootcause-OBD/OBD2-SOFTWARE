@@ -14,7 +14,7 @@ export const STATIC_SECURITY_HEADERS = [
 
 export interface CspOptions {
   nonce: string;
-  /** Any URL on the cloud API; only its origin is allowed. */
+  /** Any URL on the cloud API; only its origin is allowed. Empty when it is this origin (the /api/v1 rewrite). */
   apiUrl: string;
   /** The daemon's WebSocket URL; only its origin is allowed. */
   edgeUrl: string;
@@ -24,7 +24,7 @@ export interface CspOptions {
 
 /** The Content-Security-Policy for one page response. */
 export function contentSecurityPolicy({ nonce, apiUrl, edgeUrl, dev = false }: CspOptions): string {
-  const connect = ["'self'", new URL(apiUrl).origin, new URL(edgeUrl).origin, ...(dev ? ["ws:"] : [])];
+  const connect = ["'self'", ...(apiUrl ? [new URL(apiUrl).origin] : []), new URL(edgeUrl).origin, ...(dev ? ["ws:"] : [])];
   // No upgrade-insecure-requests: it would rewrite the daemon's ws:// to wss://.
   return [
     "default-src 'self'",

@@ -15,10 +15,10 @@ try {
   await page.waitForFunction(() => [...document.querySelectorAll('input')].some((i) => i.value === '6FPAAAJGSW8B12345'), null, { timeout: 15000 });
   await page.getByLabel('Vehicle', { exact: true }).fill('2004 Ford Falcon BA XR6 (sim)');
   await page.getByRole('button', { name: 'Start job and scan' }).click();
-  await page.waitForURL(/\/jobs\/[0-9a-f-]+\?scan=1/, { timeout: 20000 });
+  await page.waitForURL(/\/jobs\/[0-9a-f-]+\/scan\?scan=1/, { timeout: 20000 });
   await page.getByText('P0171').first().waitFor({ timeout: 30000 });
   await page.waitForTimeout(1000);
-  const jobPath = new URL(page.url()).pathname;
+  const jobPath = new URL(page.url()).pathname.replace(/\/scan$/, '');
   await page.getByRole('button', { name: 'Clear codes' }).click();
   await page.getByRole('alertdialog').waitFor();
   await shot(page, '21-clear-codes-safety-modal', false);

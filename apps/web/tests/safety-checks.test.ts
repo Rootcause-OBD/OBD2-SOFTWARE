@@ -30,8 +30,30 @@ describe("liveChecks (A-DES-3, Rule 5: fail closed)", () => {
     expect(c.find((x) => x.label.startsWith("Battery"))?.state).toBe("fail");
   });
 
-  it("accepts adapter voltage that has no sample time", () => {
+  it("treats adapter voltage with no sample time as unknown (matches daemon)", () => {
     const c = liveChecks("B", { speedKmh: 0, rpm: 0, batteryV: 12.6, speedAgeMs: 50, rpmAgeMs: 50, batteryAgeMs: null });
-    expect(c.find((x) => x.label.startsWith("Battery"))?.state).toBe("ok");
+    expect(c.find((x) => x.label.startsWith("Battery"))?.state).toBe("unknown");
+  });
+
+  it("uses the same max age for battery as for speed", () => {
+    const max = SAFETY_POLICY.tiers.B.max_speed_age_ms;
+    const stale = liveChecks("B", {
+      speedKmh: 0,
+      rpm: 0,
+      batteryV: 12.8,
+      speedAgeMs: 50,
+      rpmAgeMs: 50,
+      batteryAgeMs: max + 1,
+    });
+    expect(stale.find((x) => x.label.startsWith("Battery"))?.state).toBe("unknown");
+    const freshBat = liveChecks("B", {
+      speedKmh: 0,
+      rpm: 0,
+      batteryV: 12.8,
+      speedAgeMs: 50,
+      rpmAgeMs: 50,
+      batteryAgeMs: max,
+    });
+    expect(freshBat.find((x) => x.label.startsWith("Battery"))?.state).toBe("ok");
   });
 });

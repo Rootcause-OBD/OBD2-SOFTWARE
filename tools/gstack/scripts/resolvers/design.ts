@@ -146,22 +146,15 @@ console.log("GSTACK_STEP_OK");
 
 ## Phase 2: Design System Extraction
 
-Extract the actual design system the site uses (not what a DESIGN.md says, but what's rendered):
-
-One Aside script; every probe runs inside the page and returns a JSON string (element scans capped at 500 to stay inside the script budget):
+Extract the rendered design system (not what a DESIGN.md says, what the browser actually paints) with \`gstack-design-measure.ts\`. Always bind it to the browser engine selected above (\`--engine aside\` when using Aside, or \`--engine browse --browse-bin "$B"\` when the user chose headless Chromium so Aside is never opened):
 
 \`\`\`bash
-aside repl '
-const pg = await openTab("<url>");
-console.log("FONTS=" + await pg.evaluate(() => JSON.stringify([...new Set([...document.querySelectorAll("*")].slice(0, 500).map(e => getComputedStyle(e).fontFamily))])));
-console.log("COLORS=" + await pg.evaluate(() => JSON.stringify([...new Set([...document.querySelectorAll("*")].slice(0, 500).flatMap(e => [getComputedStyle(e).color, getComputedStyle(e).backgroundColor]).filter(c => c !== "rgba(0, 0, 0, 0)"))])));
-console.log("HEADINGS=" + await pg.evaluate(() => JSON.stringify([...document.querySelectorAll("h1,h2,h3,h4,h5,h6")].map(h => ({ tag: h.tagName, text: h.textContent.trim().slice(0, 50), size: getComputedStyle(h).fontSize, weight: getComputedStyle(h).fontWeight })))));
-console.log("TOUCH_TARGETS=" + await pg.evaluate(() => JSON.stringify([...document.querySelectorAll("a,button,input,[role=button]")].filter(e => { const r = e.getBoundingClientRect(); return r.width > 0 && (r.width < 44 || r.height < 44); }).map(e => ({ tag: e.tagName, text: (e.textContent || "").trim().slice(0, 30), w: Math.round(e.getBoundingClientRect().width), h: Math.round(e.getBoundingClientRect().height) })).slice(0, 20))));
-console.log("NAV=" + await pg.evaluate(() => JSON.stringify(performance.getEntriesByType("navigation")[0])));   // stringify IN the page: PerformanceEntry fields are getters and serialize to {} across the bridge
-await closeTab(pg);
-console.log("GSTACK_STEP_OK");
-'
+bun --no-env-file --config=/dev/null run ${toShellPath(ctx.paths.binDir)}/gstack-design-measure.ts site "<url>" "$REPORT_DIR/measure/$RUN_ID" --engine aside
 \`\`\`
+
+When running headless (\`$B\`), replace \`--engine aside\` with \`--engine browse --browse-bin "$B"\`. Phone slices resize the CSS viewport to 390x844 on both engines; for true \`mobile: true\` / touch / DPR emulation, use \`$B device\` on the fallback browser.
+
+Writes \`digest.md\`, \`digest.json\`, desktop/phone slices, and rest-vs-hover pairs: character-weighted typography and ink, area-weighted fills, headings, \`<44px\` touch targets, used vs unused \`@keyframes\`, \`:root\` variables, and a \`>=15%\` canvas/video/iframe blind-spot warning (inspect blind spots with \`crop\` and \`pick\`).
 
 Structure findings as an **Inferred Design System**: **fonts** with usage counts (flag >3 families), **colors** (flag >12 non-gray; note warm/cool/mixed), **heading scale** h1-h6 (flag skipped levels, unsystematic jumps), **spacing** samples (flag off-scale values).
 
@@ -175,16 +168,18 @@ For each page in scope, two Aside scripts. First the read: console hook, interac
 
 \`\`\`bash
 ${asideReplBin(ctx)} --out "$REPORT_DIR/screenshots" '
-const HOOK = \`(() => { window.__gstackErrs = window.__gstackErrs || []; const oe = console.error; console.error = (...a) => { window.__gstackErrs.push(a.map(String).join(" ")); oe.apply(console, a); }; window.addEventListener("error", e => window.__gstackErrs.push("uncaught: " + e.message)); window.addEventListener("unhandledrejection", e => window.__gstackErrs.push("unhandledrejection: " + (e.reason && e.reason.message || e.reason))); })()\`;
+const HOOK = () => { if (window.__gstackHooked) return; window.__gstackHooked = true; window.__gstackErrs = window.__gstackErrs || []; window.addEventListener("error", e => window.__gstackErrs.push("uncaught: " + (e.message || String(e.error)))); window.addEventListener("unhandledrejection", e => window.__gstackErrs.push("unhandledrejection: " + (e.reason && e.reason.message || e.reason))); };
 const pg = await openTab("about:blank");
-await pg._sendToTarget("Page.addScriptToEvaluateOnNewDocument", { source: HOOK });
-await pg.goto("<url>");
+await pg.goto("<url>", { waitUntil: "commit" });                 // Aside keeps raw CDP private: hook in at commit, then wait for load
+await pg.evaluate(HOOK).catch(() => {});
+await pg.waitForLoadState("load");
+await pg.evaluate(HOOK);
 const s = await snapshot(pg, { interactive: true });
 console.log(s.tree);
 const a = await annotatedScreenshot(pg);
 saveArtifact("{page}-annotated.png", Buffer.from(a.base64Image, "base64"));
 console.log("URL=" + pg.url());
-console.log("CONSOLE_ERRORS=" + JSON.stringify(await pg.evaluate(() => window.__gstackErrs)));
+console.log("CONSOLE_ERRORS=" + JSON.stringify((await pg.console.logs()).filter(l => l.level === "error").map(l => l.message).concat(await pg.evaluate(() => window.__gstackErrs || []))));
 console.log("NAV=" + await pg.evaluate(() => JSON.stringify(performance.getEntriesByType("navigation")[0])));
 await closeTab(pg);
 console.log("GSTACK_STEP_OK");
@@ -197,11 +192,10 @@ Then the responsive captures (mobile 375, tablet 768, desktop 1440):
 ${asideReplBin(ctx)} --out "$REPORT_DIR/screenshots" '
 const pg = await openTab("<url>");
 for (const [name, width, height] of [["mobile", 375, 812], ["tablet", 768, 1024], ["desktop", 1440, 900]]) {
-  await pg._sendToTarget("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 2, mobile: width < 1024 });
+  await pg.setViewportSize({ width, height });
   await sleep(300);
   saveArtifact(\`{page}-\${name}.jpg\`, await pg.screenshot({ type: "jpeg", quality: 60, fullPage: true }));
 }
-await pg._sendToTarget("Emulation.clearDeviceMetricsOverride", {});
 await closeTab(pg); console.log("GSTACK_STEP_OK");
 '
 \`\`\`
@@ -376,10 +370,12 @@ Walk 2-3 key user flows and evaluate the *feel*, not just the function. One flow
 
 \`\`\`bash
 ${asideReplBin(ctx)} --out "$REPORT_DIR/screenshots" '
-const HOOK = \`(() => { window.__gstackErrs = window.__gstackErrs || []; const oe = console.error; console.error = (...a) => { window.__gstackErrs.push(a.map(String).join(" ")); oe.apply(console, a); }; window.addEventListener("error", e => window.__gstackErrs.push("uncaught: " + e.message)); })()\`;
+const HOOK = () => { if (window.__gstackHooked) return; window.__gstackHooked = true; window.__gstackErrs = window.__gstackErrs || []; window.addEventListener("error", e => window.__gstackErrs.push("uncaught: " + (e.message || String(e.error)))); window.addEventListener("unhandledrejection", e => window.__gstackErrs.push("unhandledrejection: " + (e.reason && e.reason.message || e.reason))); };
 const pg = await openTab("about:blank");
-await pg._sendToTarget("Page.addScriptToEvaluateOnNewDocument", { source: HOOK });
-await pg.goto("<url>");
+await pg.goto("<url>", { waitUntil: "commit" });                 // Aside keeps raw CDP private: hook in at commit, then wait for load
+await pg.evaluate(HOOK).catch(() => {});
+await pg.waitForLoadState("load");
+await pg.evaluate(HOOK);
 await snapshot(pg, { interactive: true });                            // baseline for .diff; refs like [ref=e3] name every control
 saveArtifact("flow-<name>-step-1.jpg", await pg.screenshot({ type: "jpeg", quality: 60 }));
 await pg.locator("e3").click();                                        // perform the action — or pg.getByRole("button", { name: "Sign Up" })
@@ -387,7 +383,7 @@ await sleep(500);                                                      // or: aw
 const s = await snapshot(pg);
 console.log("DIFF_START"); console.log(s.diff); console.log("DIFF_END");   // what changed since the baseline
 console.log("URL=" + pg.url());
-console.log("CONSOLE_ERRORS=" + JSON.stringify(await pg.evaluate(() => window.__gstackErrs)));
+console.log("CONSOLE_ERRORS=" + JSON.stringify((await pg.console.logs()).filter(l => l.level === "error").map(l => l.message).concat(await pg.evaluate(() => window.__gstackErrs || []))));
 saveArtifact("flow-<name>-result.jpg", await pg.screenshot({ type: "jpeg", quality: 60 }));
 await closeTab(pg);
 console.log("GSTACK_STEP_OK");
@@ -510,7 +506,7 @@ section silently.
 2. Apply core design principles:
    - **Information hierarchy** — what does the user see first, second, third?
    - **Interaction states** — loading, empty, error, success, partial
-   - **Edge case paranoia** — what if the name is 47 chars? Zero results? Network fails?
+   - **Edge cases** — what if the name is 47 chars? Zero results? Network fails?
    - **Subtraction default** — "as little design as possible" (Rams). Every element earns its pixels.
    - **Design for trust** — every interface element builds or erodes user trust.
 
@@ -620,7 +616,7 @@ HARD RULES — first classify as MARKETING/LANDING PAGE vs APP UI vs HYBRID, the
 - APP UI: Calm surface hierarchy, dense but readable, utility language, minimal chrome
 - UNIVERSAL: CSS variables for colors, no default font stacks, one job per section, cards earn existence
 
-For each finding: what's wrong, what will happen if it ships unresolved, and the specific fix. Be opinionated. No hedging.`;
+For each finding: what's wrong, what will happen if it ships unresolved, and the specific fix.`;
 
     subagentPrompt = `Read the plan file at [plan-file-path]. You are an independent senior product designer reviewing this plan. You have NOT seen any prior review. Evaluate:
 

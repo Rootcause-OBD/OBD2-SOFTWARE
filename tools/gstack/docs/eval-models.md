@@ -6,19 +6,21 @@ family") writes them as data in `.gstack/eval-models.json`. `gstack-eval-plan`
 checks every arm against them: `arms`, `dry-run`, `pilot start`, and every
 call row of `price-gate`. gstack never reads these rules from prose in
 `CLAUDE.md` or any other document. Plan: field list 2, W9
-(`docs/designs/field-list-2-2026-10-16/PLAN.md`).
+(`docs/archive/field-list-2-2026-10-16/PLAN.md`).
 
 ## The file
 
 ```json
 {
   "schema_version": 1,
-  "allow": ["claude-*", "gpt-*"],
+  "allow": ["claude-*", "gemini-*", "gpt-*"],
   "deny": ["gpt-5.4-mini"],
   "scopes": { "full": { "deny": ["claude-fable-*"] } },
   "families": {
     "claude-opus": ["claude-opus-5-5", "claude-opus-5", "claude-opus-4-8"],
     "claude-fable": ["claude-fable-5-2", "claude-fable-5-1"],
+    "gemini-neon": ["gemini-4-neon"],
+    "gpt-astra": ["gpt-6.3-astra", "gpt-6.2-astra"],
     "gpt-sol": ["gpt-6.2-sol", "gpt-6.1-sol"]
   }
 }

@@ -27,6 +27,7 @@
         "design-motion",
         "design-review",
         "design-shotgun",
+        "design-taste",
         "plan-design-review"
       ]
     },
@@ -60,6 +61,7 @@
         "gstack-upgrade",
         "land-and-deploy",
         "landing-report",
+        "merge-queue",
         "modernize",
         "setup-deploy"
       ]
@@ -70,6 +72,8 @@
         "benchmark",
         "benchmark-models",
         "captain",
+        "ci-audit",
+        "complexity-killer",
         "context-restore",
         "context-save",
         "eval-plan",
@@ -88,11 +92,13 @@
         "deslop-shared-libs",
         "devex-review",
         "diagram",
+        "digital-twin",
         "document-generate",
         "guard",
         "make-pdf",
         "plan-devex-review",
         "plan-tune",
+        "port",
         "qa-only",
         "spec",
         "test-audit",

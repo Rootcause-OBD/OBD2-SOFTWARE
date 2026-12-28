@@ -22,9 +22,12 @@ from typing import Any
 
 from app.services.plans import load_plans
 
-# The key ID put on every token. Change it (with CLOUD_SIGNING_PRIVATE_KEY_HEX) when
+# Edge/lease/pairing key ID. Change it (with CLOUD_SIGNING_PRIVATE_KEY_HEX) when
 # rotating keys; see docs/runbooks/signing-key-rotation.md.
 PINNED_KID = os.environ.get("CLOUD_SIGNING_KID", "cloud-2026-11").strip() or "cloud-2026-11"
+# Session tokens may use a separate seed (SESSION_SIGNING_PRIVATE_KEY_HEX) so
+# device-trust keys stay pinned in the daemon while sessions rotate. Without one,
+# sessions are signed by the edge key and carry its kid (see _session_kid()).
 DEFAULT_LEASE_TTL_S = 72 * 3600  # Community / read-only offline lease
 PAID_LEASE_TTL_S = 12 * 3600  # Paid features: shorter so cancel/downgrade bites sooner
 DEFAULT_PAIRING_TTL_S = 120  # 2-minute browser pairing token (<= 300s MAX_PAIRING_SECS)
@@ -59,12 +62,42 @@ def _b64url_decode(data: str) -> bytes:
     return base64.urlsafe_b64decode(data + pad)
 
 
-def _key_hex() -> str:
+def _edge_key_hex() -> str:
     return os.environ.get("CLOUD_SIGNING_PRIVATE_KEY_HEX", "").strip()
 
 
+def _dedicated_session_key_hex() -> str:
+    return os.environ.get("SESSION_SIGNING_PRIVATE_KEY_HEX", "").strip()
+
+
+def _session_key_hex() -> str:
+    return _dedicated_session_key_hex() or _edge_key_hex()
+
+
+def _session_kid() -> str:
+    """The kid on session tokens, resolved at call time.
+
+    Without a dedicated session key, sessions are signed by the edge key, so they
+    carry the edge kid (``PINNED_KID``); keeping a second copy of that name would
+    drift on rotation. A dedicated key must have its own kid: two different keys
+    under one kid make the JWKS ambiguous, so that is a configuration error.
+    """
+    if not _dedicated_session_key_hex():
+        return PINNED_KID
+    kid = os.environ.get("SESSION_SIGNING_KID", "").strip()
+    if not kid:
+        raise SigningKeyError(
+            "SESSION_SIGNING_KID must be set when SESSION_SIGNING_PRIVATE_KEY_HEX is"
+        )
+    if kid == PINNED_KID:
+        raise SigningKeyError(
+            "SESSION_SIGNING_KID must differ from the edge key's CLOUD_SIGNING_KID"
+        )
+    return kid
+
+
 def has_signing_key() -> bool:
-    raw = _key_hex()
+    raw = _edge_key_hex()
     if len(raw) != 64:
         return False
     try:
@@ -74,39 +107,60 @@ def has_signing_key() -> bool:
     return True
 
 
-def _load_ed25519_private_key():
+def _load_private_key(key_hex: str, env_name: str):
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-    key_hex = _key_hex()
     if not key_hex:
-        raise SigningKeyError(
-            "CLOUD_SIGNING_PRIVATE_KEY_HEX is not set; refusing to sign or verify"
-        )
+        raise SigningKeyError(f"{env_name} is not set; refusing to sign or verify")
     try:
         seed = bytes.fromhex(key_hex)
     except ValueError as exc:
-        raise SigningKeyError("CLOUD_SIGNING_PRIVATE_KEY_HEX is not valid hex") from exc
+        raise SigningKeyError(f"{env_name} is not valid hex") from exc
     if len(seed) != 32:
-        raise SigningKeyError(
-            f"CLOUD_SIGNING_PRIVATE_KEY_HEX must be 32 bytes (64 hex chars), got {len(seed)}"
-        )
+        raise SigningKeyError(f"{env_name} must be 32 bytes (64 hex chars), got {len(seed)}")
     return Ed25519PrivateKey.from_private_bytes(seed)
 
 
-def get_public_jwk() -> dict[str, Any]:
-    """Returns the active Ed25519 public key in JWK format (no raw_hex helper)."""
+def _load_ed25519_private_key():
+    """Edge/lease/pairing key (pinned in the daemon)."""
+    return _load_private_key(_edge_key_hex(), "CLOUD_SIGNING_PRIVATE_KEY_HEX")
+
+
+def _load_session_private_key():
+    """Cloud API session key (optional separate seed; falls back to the edge key)."""
+    env_name = (
+        "SESSION_SIGNING_PRIVATE_KEY_HEX"
+        if _dedicated_session_key_hex()
+        else "CLOUD_SIGNING_PRIVATE_KEY_HEX"
+    )
+    return _load_private_key(_session_key_hex(), env_name)
+
+
+def _jwk_for(priv, kid: str) -> dict[str, Any]:
     from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
-    priv = _load_ed25519_private_key()
     pub_raw = priv.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
     return {
         "kty": "OKP",
         "crv": "Ed25519",
-        "kid": PINNED_KID,
+        "kid": kid,
         "use": "sig",
         "alg": "EdDSA",
         "x": _b64url(pub_raw),
     }
+
+
+def get_public_jwk() -> dict[str, Any]:
+    """Returns the edge Ed25519 public key in JWK format (daemon pin)."""
+    return _jwk_for(_load_ed25519_private_key(), PINNED_KID)
+
+
+def list_public_jwks() -> list[dict[str, Any]]:
+    """JWKS: the edge key, plus the session key when it is a separate key."""
+    keys = [get_public_jwk()]
+    if _dedicated_session_key_hex():
+        keys.append(_jwk_for(_load_session_private_key(), _session_kid()))
+    return keys
 
 
 def public_key_raw() -> bytes:
@@ -115,12 +169,17 @@ def public_key_raw() -> bytes:
     return _load_ed25519_private_key().public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
 
 
-def _sign_payload(header: dict[str, Any], payload: dict[str, Any]) -> str:
+def _sign_payload(
+    header: dict[str, Any],
+    payload: dict[str, Any],
+    *,
+    session: bool = False,
+) -> str:
     signing_input = (
         f"{_b64url(json.dumps(header, separators=(',', ':')).encode())}."
         f"{_b64url(json.dumps(payload, separators=(',', ':')).encode())}"
     )
-    priv = _load_ed25519_private_key()
+    priv = _load_session_private_key() if session else _load_ed25519_private_key()
     sig = priv.sign(signing_input.encode("ascii"))
     return f"{signing_input}.{_b64url(sig)}"
 
@@ -297,7 +356,11 @@ def issue_pairing_jwt(tenant_id: str, user_id: str, origin: str) -> dict[str, An
 
 
 def issue_session_jwt(
-    tenant_id: str, user_id: str, ttl_s: int = DEFAULT_SESSION_TTL_S
+    tenant_id: str,
+    user_id: str,
+    ttl_s: int = DEFAULT_SESSION_TTL_S,
+    *,
+    token_version: int = 0,
 ) -> dict[str, Any]:
     now = int(time.time())
     effective_ttl = min(max(ttl_s, 1), DEFAULT_SESSION_TTL_S)
@@ -307,11 +370,14 @@ def issue_session_jwt(
         "sub": user_id,
         "user_id": user_id,
         "tenant_id": tenant_id,
+        "tv": int(token_version),
         "nbf": now,
         "iat": now,
         "exp": now + effective_ttl,
     }
-    token = _sign_payload({"alg": "EdDSA", "typ": "JWT", "kid": PINNED_KID}, payload)
+    token = _sign_payload(
+        {"alg": "EdDSA", "typ": "JWT", "kid": _session_kid()}, payload, session=True
+    )
     return {"access_token": token, "token_type": "bearer", "expires_at": payload["exp"]}
 
 
@@ -332,7 +398,11 @@ def verify_session_jwt(token: str) -> dict[str, Any]:
         raise SigningKeyError("malformed session token") from exc
     if header.get("alg") != "EdDSA":
         raise SigningKeyError("unsupported session token algorithm")
-    pub = _load_ed25519_private_key().public_key()
+    # Only the current session key's kid: every issued session token names it,
+    # and a token labelled for another key can't verify against this one anyway.
+    if header.get("kid") != _session_kid():
+        raise SigningKeyError("unknown session token kid")
+    pub = _load_session_private_key().public_key()
     assert isinstance(pub, Ed25519PublicKey)
     signing_input = f"{header_b64}.{payload_b64}".encode("ascii")
     try:

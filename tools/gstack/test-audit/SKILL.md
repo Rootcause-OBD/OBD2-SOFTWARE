@@ -2,7 +2,7 @@
 name: test-audit
 preamble-tier: 2
 version: 1.0.0
-description: "Find low-value or duplicate tests and the test-only code they keep alive. Use for: audit the test suite, find low-value tests. (gstack)"
+description: "Find low-value or duplicate tests and the test-only code they keep alive. Report-only unless you approve a batch. Use for: audit the test suite. (gstack)"
 triggers:
   - audit the test suite
   - find low-value tests
@@ -22,7 +22,7 @@ allowed-tools:
 
 ## Shared preamble (load first)
 
-This skill follows gstack shared preamble `f8d13c870224` (Claims Need Evidence, ground rules, state root, completion status and AskUserQuestion pointer). A section or subsection here with a shared heading replaces the shared one. Unless the next line loaded that file: if your Read of that file, headed by this id, is still in context, do not read it again; otherwise Read `~/.claude/skills/gstack/test-audit/sections/preamble.md` in full before the command below.
+This skill follows gstack shared preamble `45dd687aefbf` (Claims Need Evidence, ground rules, state root, completion status and AskUserQuestion pointer). A section or subsection here with a shared heading replaces the shared one. Unless the next line loaded that file: if your Read of that file, headed by this id, is still in context, do not read it again; otherwise Read `~/.claude/skills/gstack/test-audit/sections/preamble.md` in full before the command below.
 
 !`~/.claude/skills/gstack/bin/gstack-skill-load preamble ~/.claude/skills/gstack/test-audit/sections/preamble.md`
 
@@ -108,6 +108,10 @@ Retention bar: keep a test that independently enforces a public API, protocol, c
 
 Retirement card, complete before any edit: `test`, `detects`, `non_test_callers`, `search_command`, `stronger_proof`, `history`, `unlocks`, `validation`. Caller check for a symbol matching `^[A-Za-z_][A-Za-z0-9_]*$` (otherwise "caller check unavailable: unsupported symbol"): `git grep -n -F -w -e '<symbol>' -- . ':!test/' ':!tests/' ':!spec/' ':!**/__tests__/**' ':!**/*.test.*' ':!**/*.spec.*' ':!**/*_test.*' ':!**/test_*.py'`; record the command, exclusions and hit count. The evidence is grep-only (no re-exports, dynamic dispatch or generated code), so production code is retired only when the repo's typecheck/build or dead-code tool passes with it removed in a scratch worktree.
 
+## Stateful test guidance (advisory — no new gate)
+
+Alongside normal local test-value inspection, before drawing a handoff trace, name all three from source: (1) the changed handoff, (2) two actors or paths relying on the same outcome, and (3) one concrete consequence of disagreement (lost/duplicated work, wrong permission, incorrect durable result, or external effect). If you cannot name all three from source, skip the diagram silently; ordinary inspection stays. Read-only observations and local display caches alone do not qualify. When all three hold, trace one object from source (`file:line`), interrupt at each handoff to check what survives and what resumes, and require executable evidence before deleting safeguards, recovery paths, or their tests. When handoff interleavings compose, define externally observable invariants and a small independent code-level reference model before patching or rewriting tests. Run deterministic virtual-time interleavings for (a) conflict + expiry, (b) cancellation + retries, (c) starvation under continuous traffic, and (d) restart recovery as applicable. Minimize failing traces into permanent regression tests (red on broken, green on fix). On the first repeat failure class (same invariant failing after a fix), stop spot fixes and switch to reference-model comparison.
+
 ## Step 1: Scope and seeds
 
 ```bash
@@ -122,7 +126,7 @@ DEFAULT_BRANCH=$(git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null |
 echo "REPORT: $REPORT"
 echo "DEFAULT_BRANCH: ${DEFAULT_BRANCH:-unknown}"
 git ls-files | grep -cE '(^|/)(tests?|spec|__tests__)/|(^|/)test_[^/]+\.py$|_test\.(go|py|rb|ts|js|exs)$|\.(test|spec)\.[jt]sx?$|_spec\.rb$|Test\.(java|kt)$' | sed 's/^/TESTFILES:/'
-ls -t "$GSTACK_STATE_ROOT"/projects/$SLUG/*-"$BRANCH"-eng-review-test-plan-*.md 2>/dev/null | head -1 | sed 's/^/SEED_PLAN:/'
+~/.claude/skills/gstack/bin/gstack-test-plan-find --kind eng-review --branch-only -- "$SLUG" "$BRANCH" | sed 's/^/SEED_PLAN:/'
 ```
 
 - Scope is the paths given, else the whole repository. With more than 300 test files
@@ -152,6 +156,20 @@ printf '%s\n' "$FILES" | while IFS= read -r f; do [ -n "$f" ] || continue; print
 Add seed candidates to the shortlist. A `SUPPRESSED` test is never a candidate: record
 its path and `reason="..."` for the appendix. A shortlist line is a lead, not a verdict;
 a source grep may be the declared contract the retention bar keeps.
+
+Optional zero-LLM mutation pre-filter: when a fast scoped test command is known for
+TS/JS/Python source files, run `gstack-test-knockout` to stub each top-level function
+body one at a time in a throwaway copy (never mutating the working tree) and flag
+functions whose tests still pass (`SURVIVED`):
+
+```bash
+~/.claude/skills/gstack/bin/gstack-test-knockout --file <source-file-under-test> --cmd "<tests>" --deadline 120000 --json
+```
+
+Use `--diff <ref>` instead of `--file` to check changed source files. Any `SURVIVED`
+function is a concrete weak-coverage or tautological-test lead for Step 3 before
+spending model reads (functions only called during module load or top-level CLI entry
+report `SURVIVED` by design because the guard arms after import).
 
 ## Step 3: Evidence
 
