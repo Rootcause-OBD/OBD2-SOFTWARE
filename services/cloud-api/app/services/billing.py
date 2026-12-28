@@ -599,6 +599,10 @@ def _is_for_replaced_subscription(
     touch the plan the other pays for.
     """
     current = tenant.stripe_subscription_id
+    if _is_unpaid_checkout(obj):
+        # If it is paid later, the subscription's own update takes over.
+        status = (tenant.stripe_subscription_status or "none").lower()
+        return bool(current) and subscription_id != current and status not in NOTHING_PAID_STATUSES
     if event_type == "invoice.payment_failed":
         # Also one-off invoices, and retries for a subscription that has ended.
         return subscription_id is None or subscription_id != current
@@ -650,6 +654,11 @@ def record_event(
     )
 
 
+def _is_unpaid_checkout(obj: dict[str, Any]) -> bool:
+    """A Checkout can complete before its payment does (bank debits, for example)."""
+    return obj.get("object") == "checkout.session" and obj.get("payment_status") == "unpaid"
+
+
 def _subscription_status(obj: dict[str, Any], default: str = "active") -> str:
     status = obj.get("status")
     # A Checkout Session's own status ("complete", "open") isn't the subscription's.
@@ -658,6 +667,8 @@ def _subscription_status(obj: dict[str, Any], default: str = "active") -> str:
     sub = obj.get("subscription")
     if isinstance(sub, dict) and isinstance(sub.get("status"), str):
         return str(sub["status"])
+    if _is_unpaid_checkout(obj):
+        return "incomplete"
     return default
 
 
@@ -708,13 +719,6 @@ def apply_stripe_event(session: Session, event: dict[str, Any]) -> dict[str, Any
             "stored_created": int(tenant.billing_event_created or 0),
         }
 
-    if obj.get("object") == "checkout.session":
-        # Bind IDs first so later subscription events can resolve the tenant.
-        if customer_id:
-            tenant.stripe_customer_id = customer_id
-        if subscription_id:
-            tenant.stripe_subscription_id = subscription_id
-
     if (
         event_type in {"invoice.paid", "invoice.payment_succeeded"}
         and obj.get("object") == "invoice"
@@ -730,6 +734,13 @@ def apply_stripe_event(session: Session, event: dict[str, Any]) -> dict[str, Any
         log.info("ignored %s for a subscription tenant %s replaced", event_type, tenant.id)
         record_event(session, event_id, event_type, tenant.id, event)
         return {"status": "ignored", "event_id": event_id, "tenant_id": str(tenant.id)}
+
+    if obj.get("object") == "checkout.session":
+        # Bind IDs first so later subscription events can resolve the tenant.
+        if customer_id:
+            tenant.stripe_customer_id = customer_id
+        if subscription_id:
+            tenant.stripe_subscription_id = subscription_id
 
     is_invoice = event_type.startswith("invoice.")
     snapshot = obj

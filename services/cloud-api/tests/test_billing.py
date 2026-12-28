@@ -1097,16 +1097,17 @@ class _Stripe:
         )
         return self._post(event)
 
-    def checkout(self, at: int) -> dict:
+    def checkout(self, at: int, sub: str | None = None, paid: bool = True) -> dict:
         """Stripe leaves line_items out of checkout.session.completed."""
         event = _checkout_event(
             tenant_id=self.tenant_id,
             price_ids=[],
             customer=self.customer,
-            subscription=self.sub,
+            subscription=sub or self.sub,
             created=self.t0 + at,
         )
         del event["data"]["object"]["line_items"]
+        event["data"]["object"]["payment_status"] = "paid" if paid else "unpaid"
         return self._post(event)
 
     def invoice(self, typ: str, at: int, prices: tuple[str, ...] = (), **obj) -> dict:
@@ -1210,6 +1211,22 @@ def test_unpaid_first_payment_unlocks_nothing_until_it_is_paid(
     shop.subscription("updated", at=2)
     assert shop.subscription("created", at=2, status="incomplete")["status"] == "stale"
     assert shop.entitlements["tier"] == "WORKSHOP"
+
+
+def test_checkout_that_finished_unpaid_unlocks_nothing_until_it_is_paid(shop: _Stripe):
+    shop.checkout(at=2, paid=False)
+    shop.subscription("created", at=0, status="incomplete")
+    assert (shop.row["tier"], shop.row["status"]) == ("COMMUNITY", "incomplete")
+    shop.invoice("payment_failed", at=3)
+    assert (shop.row["tier"], shop.row["status"]) == ("COMMUNITY", "incomplete")
+    shop.subscription("updated", at=4)
+    assert (shop.row["tier"], shop.row["status"]) == ("WORKSHOP", "active")
+
+
+def test_an_unpaid_second_checkout_does_not_replace_the_paid_plan(shop: _Stripe):
+    shop.subscription("created", at=0)
+    assert shop.checkout(at=5, sub="sub_x", paid=False)["status"] == "ignored"
+    assert (shop.row["tier"], shop.row["status"]) == ("WORKSHOP", "active")
 
 
 def test_an_unpaid_second_subscription_does_not_replace_the_paid_one(shop: _Stripe):
