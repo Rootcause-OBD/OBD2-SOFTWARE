@@ -94,7 +94,6 @@ export function DtcCard() {
       }
       results.push(...elsewhere);
       stopRef.current = null;
-      setScanning(null);
       setScanNotes(given ? scanNotes : notes);
       setScan({ at: Date.now(), results });
       // A code read now ends an earlier confirmed clear; only another clear can confirm it again.
@@ -120,6 +119,8 @@ export function DtcCard() {
           setSaveError(e instanceof Error ? e.message : "Couldn't save the codes to the job.");
         }
       }
+      // Only now can another scan start: two at once could save, or confirm a clear, out of order.
+      setScanning(null);
       return results;
     },
     [job, targets, virtual, family, registryModules, edge, setScan, setCleared, update, scanNotes],

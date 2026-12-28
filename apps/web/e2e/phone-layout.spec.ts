@@ -137,6 +137,26 @@ test("a scan that reads a code ends an earlier confirmed clear for good", async 
   await expect.poll(flag).toBeNull();
 });
 
+test("another scan can't start until the last one is saved", async ({ page, context }) => {
+  await useStandIns(context);
+  let save = () => {};
+  const held = new Promise<void>((done) => (save = done));
+  await context.route(/:8000\/api\/v1\/jobs\/j1$/, async (r) => {
+    if (r.request().method() === "PATCH") await held;
+    await r.fallback();
+  });
+  await connectDemoCar(page);
+  await page.goto("/jobs/j1");
+  const saving = page.waitForRequest((r) => r.method() === "PATCH" && r.url().endsWith("/jobs/j1"));
+  const scan = page.getByRole("button", { name: /scan all modules|scan again/i }).first();
+  await scan.click();
+  await saving;
+  await expect(page.getByText(/^Scanned .* answered$/)).toBeVisible();
+  await expect(scan).toBeDisabled();
+  save();
+  await expect(scan).toBeEnabled();
+});
+
 test("closing still shows as closed when the browser refuses storage", async ({ page, context }) => {
   await useStandIns(context);
   await context.addInitScript(() => {
