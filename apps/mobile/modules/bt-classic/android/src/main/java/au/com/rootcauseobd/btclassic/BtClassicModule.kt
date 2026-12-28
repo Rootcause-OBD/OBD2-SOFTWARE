@@ -30,8 +30,15 @@ internal object SendGuard {
     0x34, 0x35, 0x36, 0x37, 0x38, 0x3B, 0x3D, 0x85, 0x87,
   )
 
+  /** One command and its closing CR, which is how the dongle ends a command. */
+  private val ONE_COMMAND = Regex("^[\\x20-\\x7E]*\r$")
+
+  /** Checks exactly what will be written; returns the reason to refuse it, or null. */
   fun check(raw: String): String? {
-    val cmd = raw.replace(Regex("\\s+"), "").uppercase()
+    // A CR inside the text would start a second command that nothing checked, and a
+    // missing one would join this text to the next write.
+    if (!ONE_COMMAND.matches(raw)) return "Send one command at a time."
+    val cmd = raw.replace(" ", "").removeSuffix("\r").uppercase()
     if (cmd.isEmpty()) return "Empty command."
     if (cmd.startsWith("AT") || cmd.startsWith("ST")) {
       return if (AT_ALLOWED.matches(cmd)) null

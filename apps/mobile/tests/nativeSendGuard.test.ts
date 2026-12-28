@@ -43,6 +43,20 @@ describe("native Bluetooth SendGuard matches the policy and the JS guard", () =>
     expect(kt?.[1]).toBe(js?.[1]);
   });
 
+  it("checks one whole command, closing CR included, before writing it", () => {
+    const m = kotlin.match(/ONE_COMMAND = Regex\("([^"]+)"\)/);
+    expect(m?.[1]).toBeDefined();
+    const one = new RegExp(m![1].replace(/\\\\/g, "\\"));
+    for (const ok of ["0100\r", "01 0C\r", "ATZ\r"]) expect(one.test(ok)).toBe(true);
+    for (const bad of ["01\r04\r", "01\n04\r", "0100", "0100\r\r", "0100\r\n"]) {
+      expect(one.test(bad)).toBe(false);
+    }
+    const check = kotlin.slice(kotlin.indexOf("fun check("), kotlin.indexOf("private fun obdShapeOk"));
+    expect(check.indexOf("ONE_COMMAND.matches(raw)")).toBeGreaterThan(0);
+    expect(check.indexOf("ONE_COMMAND.matches(raw)")).toBeLessThan(check.indexOf("val cmd"));
+    expect(kotlin).toMatch(/SendGuard\.check\(text\)[\s\S]{0,250}outputStream\.write\(text\.toByteArray/);
+  });
+
   it("allows the same OBD request shapes as sendGuard.ts", () => {
     // Mirror of obdShapeOk in the Kotlin file, checked against the JS guard on
     // every mode and a spread of lengths.

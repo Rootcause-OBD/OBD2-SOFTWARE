@@ -42,7 +42,10 @@ function obdShapeOk(hex: string): boolean {
 }
 
 export function checkCommand(raw: string): GuardResult {
-  const cmd = raw.replace(/\s+/g, "").toUpperCase();
+  // A line break ends a command on the dongle, so one inside the text would start a
+  // second command that nothing checked.
+  if (/[^\x20-\x7E]/.test(raw)) return { ok: false, reason: "Send one command at a time." };
+  const cmd = raw.replace(/ /g, "").toUpperCase();
   if (cmd.length === 0) return { ok: false, reason: "Empty command." };
   if (cmd.startsWith("AT") || cmd.startsWith("ST")) {
     return AT_ALLOWED.test(cmd)

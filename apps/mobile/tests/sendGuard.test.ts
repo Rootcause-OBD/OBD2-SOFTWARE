@@ -42,6 +42,11 @@ describe("send guard (allow-list, D2)", () => {
     (cmd) => expect(checkCommand(cmd).ok).toBe(false),
   );
 
+  it.each(["01\r04", "01\n04", "0100\r04", "ATZ\r04", "0100\r", "01\t00", "01\u00a000"])(
+    "refuses %j, which could hold a second command",
+    (cmd) => expect(checkCommand(cmd).ok).toBe(false),
+  );
+
   it.each(["", "zz", "0", "01", "0101020304050607", "0203", "0300", "0901", "1902FF", "2201F190", "3E00"])(
     "refuses unknown or malformed request %p",
     (cmd) => expect(checkCommand(cmd).ok).toBe(false),
