@@ -98,6 +98,7 @@ fn rust_messages() -> Vec<EdgeMessage> {
         AdapterStatus {
             adapter_id: p("virtual-e90"),
             battery_v: Some(12.6),
+            protocol: Some(p("ISO15765_29_500")),
             request_id: None,
             state: p("CONNECTED"),
             type_: AdapterStatusType::AdapterStatus,

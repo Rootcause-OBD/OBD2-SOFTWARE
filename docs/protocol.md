@@ -2,7 +2,7 @@
 
 # Edge WebSocket protocol reference
 
-Protocol version **1.2.0**. Every message exchanged over the local edge WebSocket (ws://127.0.0.1:8765). Tagged union on `type`. Source of truth for the generated Rust types (typify) and Zod validators (json-schema-to-zod). Edit this file, then run `just codegen`.
+Protocol version **1.3.0**. Every message exchanged over the local edge WebSocket (ws://127.0.0.1:8765). Tagged union on `type`. Source of truth for the generated Rust types (typify) and Zod validators (json-schema-to-zod). Edit this file, then run `just codegen`.
 
 Every message is a JSON object with a `type` field naming one of the messages below. Requests carry a client-generated `request_id`; the response, or an `ErrorResponse`, echoes it. Gated diagnostic services are listed in [`safety_policy.json`](../packages/schemas/safety_policy.json); error hints are in [`error_hints.json`](../packages/schemas/error_hints.json).
 
@@ -89,12 +89,13 @@ Request -> AdapterStatus.
 
 Response to Connect/Disconnect, or pushed unsolicited (request_id null) when an adapter changes state.
 
-| Field        | Type                | Notes |
-| ------------ | ------------------- | ----- |
-| `request_id` | `RequestId` or null |       |
-| `adapter_id` | string              |       |
-| `state`      | `AdapterState`      |       |
-| `battery_v`  | number or null      |       |
+| Field        | Type                | Notes                                                                                                                                              |
+| ------------ | ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `request_id` | `RequestId` or null |                                                                                                                                                    |
+| `adapter_id` | string              |                                                                                                                                                    |
+| `state`      | `AdapterState`      |                                                                                                                                                    |
+| `battery_v`  | number or null      |                                                                                                                                                    |
+| `protocol`   |                     | The bus protocol in use, when AUTO was requested and the daemon found the vehicle's (since 1.3.0; sent only to clients that speak 1.3.0 or later). |
 
 ### CanFrameBatch
 

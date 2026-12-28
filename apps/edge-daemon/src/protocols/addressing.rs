@@ -5,6 +5,11 @@
 use crate::hal::{CanFilter, CAN_SFF_MAX};
 
 pub const OBD_FUNCTIONAL: u32 = 0x7DF;
+/// ISO 15765-4 29-bit functional OBD request (normal fixed addressing).
+pub const OBD_FUNCTIONAL_29: u32 = 0x18DB_33F1;
+/// The engine's standard emissions response ids.
+pub const OBD_ENGINE_RX: u32 = 0x7E8;
+pub const OBD_ENGINE_RX_29: u32 = 0x18DA_F110;
 pub const BMW_TESTER_ID: u32 = 0x6F1;
 pub const BMW_TESTER_ADDR: u8 = 0xF1;
 pub const BMW_RESPONSE_BASE: u32 = 0x600;
@@ -13,7 +18,8 @@ pub const BMW_RESPONSE_BASE: u32 = 0x600;
 pub enum CanAddressing {
     /// ISO 15765-4 normal addressing.
     Normal { tx: u32, rx: u32, extended: bool },
-    /// ISO 15765-4 functional OBD request (0x7DF) answered by one ECU on `rx`.
+    /// ISO 15765-4 functional OBD request answered by one ECU on `rx`: 0x7DF,
+    /// or 0x18DB33F1 when `rx` is a 29-bit id.
     Functional { rx: u32 },
     /// BMW D-CAN extended addressing to ECU address `ecu`.
     BmwExtended { ecu: u8 },
@@ -37,18 +43,31 @@ impl CanAddressing {
         Self::Functional { rx }
     }
 
+    /// Functional OBD request answered by the engine, on 11- or 29-bit ids.
+    pub fn obd_engine(extended: bool) -> Self {
+        Self::obd_functional(if extended {
+            OBD_ENGINE_RX_29
+        } else {
+            OBD_ENGINE_RX
+        })
+    }
+
     pub fn tx_id(&self) -> u32 {
         match *self {
             Self::Normal { tx, .. } => tx,
-            Self::Functional { .. } => OBD_FUNCTIONAL,
+            Self::Functional { rx } => functional_id(rx),
             Self::BmwExtended { .. } => BMW_TESTER_ID,
         }
     }
 
     /// Where the tester's Flow Control goes. For functional requests that is
-    /// the responder's physical request id (ISO 15765-4: response id - 8).
+    /// the responder's physical request id (ISO 15765-4: response id - 8 on
+    /// 11-bit; source and target address swapped on 29-bit).
     pub fn flow_control_id(&self) -> u32 {
         match *self {
+            Self::Functional { rx } if rx > CAN_SFF_MAX => {
+                (rx & 0xFFFF_0000) | ((rx & 0xFF) << 8) | ((rx >> 8) & 0xFF)
+            }
             Self::Functional { rx } => rx - 8,
             _ => self.tx_id(),
         }
@@ -62,7 +81,11 @@ impl CanAddressing {
     }
 
     pub fn is_extended(&self) -> bool {
-        matches!(self, Self::Normal { extended: true, .. })
+        match *self {
+            Self::Normal { extended, .. } => extended,
+            Self::Functional { rx } => rx > CAN_SFF_MAX,
+            Self::BmwExtended { .. } => false,
+        }
     }
 
     /// Address byte the tester puts first in every frame.
@@ -92,8 +115,16 @@ impl CanAddressing {
         match *self {
             Self::BmwExtended { ecu } => ((BMW_TESTER_ID << 8) | u32::from(ecu), self.rx_id()),
             Self::Normal { tx, rx, .. } => (tx, rx),
-            Self::Functional { rx } => (OBD_FUNCTIONAL, rx),
+            Self::Functional { rx } => (functional_id(rx), rx),
         }
+    }
+}
+
+fn functional_id(rx: u32) -> u32 {
+    if rx > CAN_SFF_MAX {
+        OBD_FUNCTIONAL_29
+    } else {
+        OBD_FUNCTIONAL
     }
 }
 
@@ -122,6 +153,18 @@ mod tests {
         let n = CanAddressing::normal(0x7E0, 0x7E8);
         assert_eq!((n.tx_id(), n.rx_id(), n.tx_prefix()), (0x7E0, 0x7E8, None));
         assert!(!n.is_extended());
+    }
+
+    #[test]
+    fn functional_obd_on_29_bit_ids() {
+        let f = CanAddressing::obd_engine(true);
+        assert_eq!(
+            (f.tx_id(), f.rx_id(), f.flow_control_id()),
+            (0x18DB_33F1, 0x18DA_F110, 0x18DA_10F1)
+        );
+        assert!(f.is_extended() && f.rx_filter().extended);
+        assert_eq!(f.token_ids(), (0x18DB_33F1, 0x18DA_F110));
+        assert!(!CanAddressing::obd_engine(false).is_extended());
     }
 
     #[test]

@@ -217,9 +217,27 @@ pub fn versions_compatible(ours: &str, theirs: &str) -> bool {
     }
 }
 
+/// Whether `version` is at least `major.minor` within the same major version.
+pub fn version_at_least(version: &str, major: u64, minor: u64) -> bool {
+    parse_semver(version).is_some_and(|(a, b, _)| a == major && b >= minor)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn newer_fields_go_only_to_clients_that_know_them() {
+        for (version, yes) in [
+            ("1.2.9", false),
+            ("1.3.0", true),
+            ("1.10.0", true),
+            ("2.0.0", false),
+            ("1.3", false),
+        ] {
+            assert_eq!(version_at_least(version, 1, 3), yes, "{version}");
+        }
+    }
 
     #[test]
     fn policy_loads_and_validates() {

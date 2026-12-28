@@ -47,7 +47,10 @@ export type DiagFn = (req: {
   payloadHex: string;
 }) => Promise<DiagCommandResponse>;
 
-/** Standard emissions endpoint for the connection, independent of VIN or make. */
+/**
+ * Standard emissions endpoint for the connection, independent of VIN or make.
+ * On AUTO the daemon reports the protocol it found; if it found none, 11-bit is tried.
+ */
 export function emissionsAddress(protocol: BusProtocol | null | undefined): { tx: number; rx: number } {
   return protocol === "ISO15765_29_500" || protocol === "ISO15765_29_250"
     ? { tx: 0x18da10f1, rx: 0x18daf110 }

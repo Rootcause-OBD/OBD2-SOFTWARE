@@ -437,6 +437,9 @@ pub struct AdapterStatus {
     pub adapter_id: AdapterStatusAdapterId,
     #[serde(deserialize_with = "::std::option::Option::deserialize")]
     pub battery_v: ::std::option::Option<f64>,
+    ///The bus protocol in use, when AUTO was requested and the daemon found the vehicle's (since 1.3.0; sent only to clients that speak 1.3.0 or later).
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub protocol: ::std::option::Option<BusProtocol>,
     #[serde(deserialize_with = "::std::option::Option::deserialize")]
     pub request_id: ::std::option::Option<RequestId>,
     pub state: AdapterState,
@@ -5100,7 +5103,7 @@ pub mod error {
 }
 
 /// Wire protocol version, from `x-protocol-version` in edge_ws.schema.json.
-pub const PROTOCOL_VERSION: &str = "1.2.0";
+pub const PROTOCOL_VERSION: &str = "1.3.0";
 
 /// Each request type and the response type it expects (`x-request-response`).
 /// Any request may also be answered with `ErrorResponse`.

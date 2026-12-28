@@ -71,7 +71,10 @@ export interface LinkState {
   state: "CONNECTED" | "DISCONNECTED" | "ERROR" | "CONNECTING";
   batteryV: number | null;
   safetyMode: SafetyMode;
+  /** The protocol in use: what the daemon found for AUTO, else what was requested. */
   protocol: BusProtocol;
+  /** What the technician picked; reconnects use this, so AUTO looks again. */
+  requestedProtocol: BusProtocol;
   since: number;
 }
 
@@ -373,12 +376,13 @@ export function EdgeProvider({ children }: { children: React.ReactNode }) {
       setAlerts([]);
       latestRef.current = new Map();
       pidHistory.current = new Map();
-      setLink({ adapter, adapterId, state: "CONNECTING", batteryV: null, safetyMode, protocol, since: Date.now() });
+      setLink({ adapter, adapterId, state: "CONNECTING", batteryV: null, safetyMode, protocol, requestedProtocol: protocol, since: Date.now() });
       const attempt = ++linkIntent.current;
       try {
         const res = await client.request(
           { type: "ConnectRequest", adapter_id: adapterId, protocol, baud_rate: null, safety_mode: safetyMode },
-          20_000,
+          // An ELM's automatic search tries every bus, slow ones included.
+          protocol === "AUTO" ? 30_000 : 20_000,
         );
         // Disconnected (or reconnected elsewhere) while this connect was in flight: drop it.
         if (attempt !== linkIntent.current) return;
@@ -390,11 +394,16 @@ export function EdgeProvider({ children }: { children: React.ReactNode }) {
             "Check the cable and ignition, then try again.",
           );
         }
-        setLink({ adapter, adapterId, state: "CONNECTED", batteryV: res.battery_v, safetyMode, protocol, since: Date.now() });
+        setLink({ adapter, adapterId, state: "CONNECTED", batteryV: res.battery_v, safetyMode, protocol: res.protocol ?? protocol, requestedProtocol: protocol, since: Date.now() });
         saveLink({ adapterId, protocol });
       } catch (e) {
         if (attempt !== linkIntent.current) return;
         setLink(null);
+        if (e instanceof EdgeRequestError && e.code === "CLIENT_TIMEOUT") {
+          // The daemon may still finish this connect. It answers in order, so this
+          // releases the adapter then; if the connect fails, there's nothing to release.
+          client.request({ type: "DisconnectRequest", adapter_id: adapterId }).catch(() => undefined);
+        }
         const err =
           e instanceof EdgeRequestError ? e : new EdgeRequestError("ADAPTER_ERROR", String(e), "Try again.");
         setLinkError(err);
