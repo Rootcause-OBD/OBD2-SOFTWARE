@@ -152,7 +152,7 @@ jobs:
           git -C "$GSTACK_ROOT" checkout --detach 12bd33b648db98b981b480572bec1ac9eae34177
           cd "$GSTACK_ROOT"
           ./setup --host claude --no-browser --no-harness-auto --quiet
-      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: steps.gstack-cache.outputs.cache-hit != 'true'
         with:
           path: ~/.claude/skills/gstack
