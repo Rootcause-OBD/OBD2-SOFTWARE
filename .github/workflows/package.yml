@@ -99,7 +99,7 @@ jobs:
       - name: Service logs
         if: failure()
         run: sudo journalctl -u obd2-edge-daemon.service --no-pager | tail -n 100
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: edge-daemon-linux
           path: dist/*.tar.gz*
@@ -202,11 +202,11 @@ jobs:
           if (Get-NetTCPConnection -LocalPort 8765 -State Listen -ErrorAction SilentlyContinue) { throw "port 8765 still listening" }
       - name: Checksums
         run: Get-ChildItem dist\*.msi | ForEach-Object { "$((Get-FileHash $_ -Algorithm SHA256).Hash.ToLower())  $($_.Name)" | Out-File "$_.sha256" -Encoding ascii }
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: edge-daemon-windows
           path: dist/*
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: edge-daemon-windows-binaries
           path: |
@@ -252,7 +252,7 @@ jobs:
             [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path)) | Out-Null
             [IO.File]::WriteAllBytes($path, [Text.Encoding]::UTF8.GetBytes("RootCause unsigned fixture: $file"))
           }
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.name }}
           path: ${{ runner.temp }}/${{ matrix.upload-root }}/
@@ -306,7 +306,7 @@ jobs:
               --passphrase-fd 0 --armor --detach-sign "$f"
           done
           rm -rf "$GNUPGHOME"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: edge-daemon-linux-signed
           path: dist/*
@@ -352,7 +352,7 @@ jobs:
           & $sign $msi
           Remove-Item "Cert:\CurrentUser\My\$($cert.Thumbprint)"
           Get-ChildItem dist\*.msi | ForEach-Object { "$((Get-FileHash $_ -Algorithm SHA256).Hash.ToLower())  $($_.Name)" | Out-File "$_.sha256" -Encoding ascii }
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: edge-daemon-windows-signed
           path: dist/*
