@@ -38,9 +38,9 @@
     "@types/jest": "^30.0.0",
     "@types/node": "^22.20.5",
     "@types/react": "~19.2.18",
-    "babel-preset-expo": "~58.0.27",
+    "babel-preset-expo": "~58.0.32",
     "jest": "^30.5.2",
-    "jest-expo": "~58.0.16",
+    "jest-expo": "~58.0.18",
     "typescript": "^5.9.3"
   }
 }
