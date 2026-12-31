@@ -11,7 +11,7 @@ description = "Generates Rust protocol types from packages/schemas (A-DX-3). Run
 workspace = true
 
 [dependencies]
-typify = { version = "0.10.1", default-features = false }
+typify = { version = "0.11.0", default-features = false }
 schemars = "0.8.22"
 serde_json = "1"
 syn = { version = "2", features = ["full"] }
